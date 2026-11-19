@@ -1,0 +1,49 @@
+# Design notes
+
+## One source of truth
+
+All state changes live in `server/domain/tasks.ts`. The REST API (browser) and the MCP server (Claude Code) both call it, so a rule can't be enforced on one side and skipped on the other. Everything Claude reads is rendered by `server/domain/render.ts`. The UI previews call the same functions, so "what you see" and "what Claude gets" are the same bytes.
+
+## State machine
+
+```
+draft ──(you: send to Claude)──▶ draft·queued ──(claude: claim_task)──▶ planning
+planning ──(claude: submit_plan)──▶ waiting_for_me
+waiting_for_me ──(you: request changes)──▶ planning
+waiting_for_me ──(you: accept, all questions answered)──▶ plan_accepted
+plan_accepted ──(claude: start_implementation)──▶ in_progress
+in_progress ──(claude: submit_plan, a change)──▶ waiting_for_me
+in_progress ──(claude: submit_for_review)──▶ needs_review
+needs_review ──(you: mark done)──▶ done
+needs_review ──(you: request changes)──▶ planning
+```
+
+## Guards
+
+- **Claim:** `claim_task` works only on released drafts. It is a single conditional UPDATE, so two sessions can't both claim a task.
+- **Submitting a plan:** `submit_plan` is refused in these cases:
+  - while the task is `waiting_for_me`, so a waiting plan can't change silently;
+  - while the user has a message Claude hasn't read;
+  - from revision 2 on, without a `changes` summary.
+
+  Every submission creates a new revision, which needs acceptance again.
+- **Accept:** refused while any question in the open revision has no answer.
+- **Starting implementation:** `start_implementation` is the only path to `in_progress`. It requires an accepted revision whose questions all have sent answers.
+- **Editing:**
+  - Task text and images can change only while the task is a draft.
+  - Answers and comments are drafts until a message carries them. After that they're frozen.
+- **Question numbers** continue across revisions, so "Q3" always means one question. Claude is told the next number.
+
+## What gets sent back
+
+A reply (`revise`, `accept`, `review_changes`) is built from your draft answers and comments:
+1. The preview returns the text and a hash of it.
+2. Sending passes the hash back.
+3. The server rebuilds the text and refuses with 412 if the hash differs.
+4. The stored body is what MCP returns, verbatim, between `BEGIN/END MESSAGE FROM USER` markers.
+
+Unsent drafts and helper conversations are never part of anything Claude reads.
+
+## Waiting
+
+Claude Code cuts off silent HTTP tool calls after 5 minutes and moves calls longer than 2 minutes into the background. So `wait_for_activity` returns after at most 110 seconds, and the `work` prompt calls it in a loop. A change in the project wakes it immediately.

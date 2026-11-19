@@ -1,0 +1,134 @@
+import { useEffect, useState } from 'react';
+import { api, useLoad } from './api.ts';
+import { TaskList } from './pages/TaskList.tsx';
+import { TaskForm } from './pages/TaskForm.tsx';
+import { TaskDetailPage } from './pages/TaskDetail.tsx';
+import type { Kind } from '../../server/domain/types.ts';
+
+export type Route =
+  | { page: 'home' }
+  | { page: 'project'; project: string }
+  | { page: 'new'; project: string; kind: Kind }
+  | { page: 'task'; id: number }
+  | { page: 'edit'; id: number };
+
+function parse(hash: string): Route {
+  const parts = hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
+  if (parts[0] === 'p' && parts[1]) {
+    if (parts[2] === 'new') return { page: 'new', project: parts[1], kind: parts[3] === 'feature' ? 'feature' : 'issue' };
+    return { page: 'project', project: parts[1] };
+  }
+  if (parts[0] === 't' && Number(parts[1])) {
+    return parts[2] === 'edit' ? { page: 'edit', id: Number(parts[1]) } : { page: 'task', id: Number(parts[1]) };
+  }
+  return { page: 'home' };
+}
+
+export const href = {
+  project: (p: string) => `#/p/${encodeURIComponent(p)}`,
+  newTask: (p: string, kind: Kind) => `#/p/${encodeURIComponent(p)}/new/${kind}`,
+  task: (id: number) => `#/t/${id}`,
+  edit: (id: number) => `#/t/${id}/edit`,
+};
+
+export function go(to: string) {
+  window.location.hash = to;
+}
+
+const LAST_PROJECT = 'pm.lastProject';
+
+function rememberProject(p: string) {
+  try {
+    localStorage.setItem(LAST_PROJECT, p);
+  } catch {
+    // storage unavailable; not important
+  }
+}
+
+function lastProject(): string | null {
+  try {
+    return localStorage.getItem(LAST_PROJECT);
+  } catch {
+    return null;
+  }
+}
+
+export function App() {
+  const [route, setRoute] = useState<Route>(() => parse(window.location.hash));
+  const { data: projects } = useLoad(() => api.projects(), []);
+
+  useEffect(() => {
+    const onHash = () => setRoute(parse(window.location.hash));
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  const current = route.page === 'project' || route.page === 'new' ? route.project : null;
+  useEffect(() => {
+    if (current) rememberProject(current);
+  }, [current]);
+
+  // Home: jump to the last project used, or the first one.
+  useEffect(() => {
+    if (route.page !== 'home' || !projects?.length) return;
+    const last = lastProject();
+    const target = projects.find((p) => p.name === last) ?? projects[0];
+    window.location.replace(href.project(target.name));
+  }, [route, projects]);
+
+  const totalNeedsYou = projects?.reduce((n, p) => n + p.needs_you, 0) ?? 0;
+  useEffect(() => {
+    document.title = totalNeedsYou ? `(${totalNeedsYou}) Plan desk` : 'Plan desk';
+  }, [totalNeedsYou]);
+
+  return (
+    <div className="shell">
+      <header className="topbar">
+        <a className="brand" href="#/">
+          Plan desk
+        </a>
+        {projects && projects.length > 0 && (
+          <nav className="projects" aria-label="Projects">
+            {projects.map((p) => (
+              <a key={p.id} href={href.project(p.name)} className={p.name === current ? 'project active' : 'project'}>
+                {p.name}
+                {p.needs_you > 0 && (
+                  <span className="count" title={`${p.needs_you} waiting for you`}>
+                    {p.needs_you}
+                  </span>
+                )}
+              </a>
+            ))}
+          </nav>
+        )}
+      </header>
+      <main className="main">
+        {route.page === 'home' && projects && projects.length === 0 && <Welcome />}
+        {route.page === 'project' && <TaskList project={route.project} />}
+        {route.page === 'new' && <TaskForm project={route.project} kind={route.kind} />}
+        {route.page === 'edit' && <TaskForm taskId={route.id} />}
+        {route.page === 'task' && <TaskDetailPage id={route.id} />}
+      </main>
+    </div>
+  );
+}
+
+function Welcome() {
+  const mcpUrl = `${window.location.origin}/mcp`;
+  return (
+    <section className="welcome">
+      <h1>No projects yet</h1>
+      <p>Projects appear here when Claude Code registers a repository.</p>
+      <ol>
+        <li>
+          Connect Claude Code once:
+          <pre className="cmd">claude mcp add --transport http --scope user pm {mcpUrl}</pre>
+        </li>
+        <li>
+          Open Claude Code in your repository and run <code>/pm:work</code>. It registers the repo here.
+        </li>
+        <li>Create issues and features in that project. Claude plans them and waits for you.</li>
+      </ol>
+    </section>
+  );
+}

@@ -1,0 +1,103 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { api } from '../api.ts';
+import { Markdown } from './Markdown.tsx';
+
+interface Turn {
+  role: 'user' | 'helper';
+  text: string;
+  answer?: string | null;
+}
+
+interface Props {
+  taskId: number;
+  questionId: number;
+  start: 'explain' | 'suggest';
+  onUse: (answer: string) => void;
+  onClose: () => void;
+}
+
+/** Explains a question or drafts an answer. Lives only in the browser; nothing here is sent to Claude. */
+export function HelperPanel({ taskId, questionId, start, onUse, onClose }: Props) {
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [input, setInput] = useState('');
+  const startedRef = useRef(false);
+
+  async function ask(mode: 'explain' | 'suggest' | 'ask', message?: string) {
+    setBusy(true);
+    setError(null);
+    const history = turns.map((t) => ({ role: t.role, text: t.text }));
+    const shown: Turn[] = message ? [...turns, { role: 'user', text: message }] : mode === 'suggest' ? [...turns, { role: 'user', text: 'Suggest an answer.' }] : turns;
+    setTurns(shown);
+    try {
+      const r = await api.helper(taskId, { mode, questionId, message, history });
+      setTurns([...shown, { role: 'helper', text: r.text, answer: r.answer }]);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (startedRef.current) return;
+    startedRef.current = true;
+    void ask(start);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function followUp(e: FormEvent) {
+    e.preventDefault();
+    const msg = input.trim();
+    if (!msg || busy) return;
+    setInput('');
+    void ask('ask', msg);
+  }
+
+  return (
+    <div className="helper" aria-live="polite">
+      <div className="helper-head">
+        <span>Helper</span>
+        <span className="muted small">Only you see this. Nothing here is sent to Claude.</span>
+        <button type="button" className="linkish" onClick={onClose}>
+          Close
+        </button>
+      </div>
+      {turns.map((t, i) =>
+        t.role === 'user' ? (
+          <p key={i} className="helper-you">
+            {t.text}
+          </p>
+        ) : (
+          <div key={i} className="helper-reply">
+            {t.answer ? (
+              <>
+                <div className="suggestion">
+                  <Markdown>{t.answer}</Markdown>
+                  <button type="button" className="button small" onClick={() => onUse(t.answer!)}>
+                    Use as my answer
+                  </button>
+                </div>
+                <Markdown>{t.text.replace(/^[\s\S]*?WHY:\s*/, '')}</Markdown>
+              </>
+            ) : (
+              <Markdown>{t.text}</Markdown>
+            )}
+          </div>
+        ),
+      )}
+      {busy && <p className="muted">Asking the helper… this takes a few seconds.</p>}
+      {error && <p className="error">{error}</p>}
+      <form className="helper-ask" onSubmit={followUp}>
+        <input value={input} onChange={(e) => setInput(e.target.value)} placeholder="Ask a follow-up" disabled={busy} />
+        <button type="submit" className="button small" disabled={busy || !input.trim()}>
+          Ask
+        </button>
+        <button type="button" className="button small" disabled={busy} onClick={() => ask('suggest')}>
+          Suggest an answer
+        </button>
+      </form>
+    </div>
+  );
+}

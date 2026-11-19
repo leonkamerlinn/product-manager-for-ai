@@ -1,0 +1,173 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { api, fileUrl } from '../api.ts';
+import { go, href } from '../App.tsx';
+import type { Attachment, Kind } from '../../../server/domain/types.ts';
+
+const ACCEPTED = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+
+interface Props {
+  project?: string;
+  kind?: Kind;
+  taskId?: number;
+}
+
+/** Create a task, or edit a draft before Claude claims it. */
+export function TaskForm(props: Props) {
+  const editing = props.taskId !== undefined;
+  const [project, setProject] = useState(props.project ?? '');
+  const [kind, setKind] = useState<Kind>(props.kind ?? 'issue');
+  const [title, setTitle] = useState('');
+  const [body, setBody] = useState('');
+  const [existing, setExisting] = useState<Attachment[]>([]);
+  const [files, setFiles] = useState<{ file: File; url: string }[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!editing) return;
+    api.task(props.taskId!).then((d) => {
+      setProject(d.project.name);
+      setKind(d.task.kind);
+      setTitle(d.task.title);
+      setBody(d.task.body);
+      setExisting(d.attachments);
+    });
+  }, [editing, props.taskId]);
+
+  function addFiles(list: Iterable<File>) {
+    const picked = [...list].filter((f) => ACCEPTED.includes(f.type));
+    const rejected = [...list].length - picked.length;
+    setError(rejected ? 'Only PNG, JPEG, GIF and WebP images can be attached.' : null);
+    setFiles((prev) => [...prev, ...picked.map((file) => ({ file, url: URL.createObjectURL(file) }))]);
+  }
+
+  // Paste screenshots anywhere on the page.
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const images = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith('image/'));
+      if (images.length) {
+        e.preventDefault();
+        addFiles(images);
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, []);
+
+  async function submit(e: FormEvent, release: boolean) {
+    e.preventDefault();
+    if (!title.trim()) {
+      setError('Give the task a title.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      // Upload images before releasing, so Claude never sees a half-finished task.
+      const id = editing
+        ? (await api.updateTask(props.taskId!, { title, body, kind })).id
+        : (await api.createTask({ project, kind, title, body, released: false })).id;
+      for (const f of files) await api.upload(id, f.file);
+      if (release) await api.release(id, true);
+      go(href.task(id));
+    } catch (err) {
+      setError((err as Error).message);
+      setBusy(false);
+    }
+  }
+
+  async function removeExisting(a: Attachment) {
+    await api.deleteAttachment(a.id);
+    setExisting((prev) => prev.filter((x) => x.id !== a.id));
+  }
+
+  return (
+    <form
+      className="task-form"
+      onSubmit={(e) => submit(e, false)}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragging(false);
+        addFiles(e.dataTransfer.files);
+      }}
+    >
+      <a className="back" href={editing ? href.task(props.taskId!) : href.project(project)}>
+        {editing ? 'Back to task' : project}
+      </a>
+      <h1>{editing ? 'Edit draft' : kind === 'issue' ? 'New issue' : 'New feature'}</h1>
+
+      <div className="segmented" role="radiogroup" aria-label="Kind">
+        {(['issue', 'feature'] as const).map((k) => (
+          <button key={k} type="button" role="radio" aria-checked={kind === k} className={kind === k ? 'on' : ''} onClick={() => setKind(k)}>
+            {k === 'issue' ? 'Issue: a small fix' : 'Feature: bigger work'}
+          </button>
+        ))}
+      </div>
+
+      <label className="field">
+        <span>Title</span>
+        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Login button does nothing on Safari" autoFocus />
+      </label>
+
+      <label className="field">
+        <span>Description</span>
+        <textarea
+          value={body}
+          onChange={(e) => setBody(e.target.value)}
+          rows={9}
+          placeholder="What you saw, what you expected, and anything Claude should know. Markdown works."
+        />
+      </label>
+
+      <div className={dragging ? 'dropzone over' : 'dropzone'}>
+        <p>
+          Screenshots: paste, drop here, or{' '}
+          <button type="button" className="linkish" onClick={() => inputRef.current?.click()}>
+            choose files
+          </button>
+          .
+        </p>
+        <input ref={inputRef} type="file" accept={ACCEPTED.join(',')} multiple hidden onChange={(e) => e.target.files && addFiles(e.target.files)} />
+        {(existing.length > 0 || files.length > 0) && (
+          <ul className="thumbs">
+            {existing.map((a) => (
+              <li key={`e${a.id}`}>
+                <img src={fileUrl(a.id)} alt={a.filename} />
+                <button type="button" onClick={() => removeExisting(a)} aria-label={`Remove ${a.filename}`}>
+                  Remove
+                </button>
+              </li>
+            ))}
+            {files.map((f, i) => (
+              <li key={f.url}>
+                <img src={f.url} alt={f.file.name} />
+                <button type="button" onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))} aria-label={`Remove ${f.file.name}`}>
+                  Remove
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      {error && <p className="error">{error}</p>}
+
+      <div className="form-actions">
+        <button type="button" className="button primary" disabled={busy} onClick={(e) => submit(e, true)}>
+          Save and send to Claude
+        </button>
+        <button type="submit" className="button" disabled={busy}>
+          Save as draft
+        </button>
+      </div>
+      <p className="muted small">Drafts stay private until you send them. Claude can't see them.</p>
+    </form>
+  );
+}

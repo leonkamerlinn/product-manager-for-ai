@@ -1,0 +1,204 @@
+// The success scenario from PROMPT, end to end: REST (the UI) + MCP (Claude Code).
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { request } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { startServer } from '../server/app.ts';
+
+let server: Server;
+let base: string;
+let mcp: Client;
+
+// 1x1 transparent PNG
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+  'base64',
+);
+
+before(async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'pm-flow-'));
+  server = await startServer({ dataDir, port: 0, helper: async () => 'stub helper reply' });
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  mcp = new Client({ name: 'flow-test', version: '1.0.0' });
+  await mcp.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`)));
+});
+
+after(async () => {
+  await mcp.close();
+  server.closeAllConnections();
+  await new Promise((r) => server.close(r));
+});
+
+async function api(method: string, path: string, body?: unknown) {
+  const res = await fetch(base + path, {
+    method,
+    headers: body ? { 'content-type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text();
+  return { status: res.status, data: data as any };
+}
+
+async function tool(name: string, args: Record<string, unknown>) {
+  const r = (await mcp.callTool({ name, arguments: args })) as { content: any[]; isError?: boolean };
+  const text = r.content.filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+  return { text, isError: !!r.isError, content: r.content };
+}
+
+function rawRequest(headers: Record<string, string>, method = 'GET', path = '/api/projects'): Promise<number> {
+  const url = new URL(base + path);
+  return new Promise((resolve, reject) => {
+    const req = request({ host: url.hostname, port: url.port, path, method, headers }, (res) => {
+      res.resume();
+      resolve(res.statusCode!);
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+test('the full loop: plan, wait, feedback, revise, accept, implement', async () => {
+  // Claude registers the repo.
+  assert.equal((await tool('register_project', { name: 'demo' })).isError, false);
+
+  // The user creates two tasks, one with a screenshot.
+  const a = (await api('POST', '/api/tasks', { project: 'demo', kind: 'issue', title: 'Login button dead', body: 'Nothing happens on click.', released: true })).data;
+  const up = await fetch(`${base}/api/tasks/${a.id}/attachments`, {
+    method: 'POST',
+    headers: { 'content-type': 'image/png', 'x-filename': encodeURIComponent('login bug.png') },
+    body: PNG,
+  });
+  assert.equal(up.status, 201);
+  const b = (await api('POST', '/api/tasks', { project: 'demo', kind: 'feature', title: 'Dark mode', body: '', released: true })).data;
+
+  // Claude sees both as work to do.
+  const waited = await tool('wait_for_activity', { project: 'demo', timeout_seconds: 5 });
+  assert.match(waited.text, new RegExp(`#${a.id}\\b`));
+  assert.match(waited.text, new RegExp(`#${b.id}\\b`));
+
+  // Claude plans A with two questions and waits.
+  assert.equal((await tool('claim_task', { task_id: a.id })).isError, false);
+  const submitted = await tool('submit_plan', {
+    task_id: a.id,
+    plan: '1. Reproduce in Safari\n2. Fix the click handler in LoginForm',
+    questions: [
+      { text: 'Which browsers must work?', options: ['Safari only', 'All evergreen'], recommendation: 'All evergreen' },
+      { text: 'Keep the current button style?' },
+    ],
+  });
+  assert.equal(submitted.isError, false, submitted.text);
+
+  // Claude cannot touch the waiting plan or start implementing.
+  const sneaky = await tool('submit_plan', { task_id: a.id, plan: 'changed silently', questions: [] });
+  assert.equal(sneaky.isError, true);
+  assert.match(sneaky.text, /waiting for the user/);
+  assert.equal((await tool('start_implementation', { task_id: a.id })).isError, true);
+
+  // While A waits, Claude plans B in the background.
+  await tool('claim_task', { task_id: b.id });
+  assert.equal((await tool('submit_plan', { task_id: b.id, plan: 'Add a theme toggle', questions: [] })).isError, false);
+
+  // The user answers one question and comments.
+  let detail = (await api('GET', `/api/tasks/${a.id}`)).data;
+  assert.equal(detail.task.status, 'waiting_for_me');
+  const [q1, q2] = detail.revisions[0].questions;
+  assert.equal((await api('PUT', `/api/questions/${q1.id}/answer`, { text: 'All evergreen browsers' })).status, 200);
+  await api('POST', `/api/tasks/${a.id}/comments`, { body: 'Step 2: also add a regression test.' });
+
+  // Preview, then a stale send is refused.
+  const stale = (await api('GET', `/api/tasks/${a.id}/preview?kind=revise`)).data;
+  await api('POST', `/api/tasks/${a.id}/comments`, { body: 'And check the keyboard Enter key.' });
+  assert.equal((await api('POST', `/api/tasks/${a.id}/send`, { kind: 'revise', hash: stale.hash })).status, 412);
+  const preview = (await api('GET', `/api/tasks/${a.id}/preview?kind=revise`)).data;
+  assert.deepEqual(preview.blockers, []);
+  const sent = await api('POST', `/api/tasks/${a.id}/send`, { kind: 'revise', hash: preview.hash });
+  assert.equal(sent.status, 200);
+
+  // Claude reads exactly what the user saw, plus the screenshot.
+  const got = await tool('get_task', { task_id: a.id });
+  assert.ok(got.text.includes(preview.body), 'Claude receives the previewed text verbatim');
+  assert.ok(got.content.some((c) => c.type === 'image' && c.mimeType === 'image/png'));
+  assert.match(got.text, /login bug\.png/);
+
+  // Claude revises with one new question.
+  const rev2 = await tool('submit_plan', {
+    task_id: a.id,
+    plan: '1. Reproduce\n2. Fix handler\n3. Regression test incl. Enter key',
+    questions: [{ text: 'Run the test in CI too?' }],
+    changes: 'Added regression test and Enter key check',
+  });
+  assert.equal(rev2.isError, false, rev2.text);
+
+  // Accept is blocked until every question is answered.
+  detail = (await api('GET', `/api/tasks/${a.id}`)).data;
+  const q3 = detail.revisions[1].questions[0];
+  const blocked = (await api('GET', `/api/tasks/${a.id}/preview?kind=accept`)).data;
+  assert.ok(blocked.blockers.length > 0);
+  assert.equal((await api('POST', `/api/tasks/${a.id}/send`, { kind: 'accept', hash: blocked.hash })).status, 409);
+  await api('PUT', `/api/questions/${q3.id}/answer`, { text: 'Yes, in CI' });
+  const accept = (await api('GET', `/api/tasks/${a.id}/preview?kind=accept`)).data;
+  assert.equal((await api('POST', `/api/tasks/${a.id}/send`, { kind: 'accept', hash: accept.hash })).status, 200);
+
+  // Claude pulls the accepted plan and every answer.
+  const brief = await tool('start_implementation', { task_id: a.id });
+  assert.equal(brief.isError, false, brief.text);
+  assert.match(brief.text, /Regression test incl\. Enter key/);
+  assert.match(brief.text, /All evergreen browsers/);
+  assert.match(brief.text, /Yes, in CI/);
+  assert.ok(!brief.text.includes(q2.text + '\n   Answer'), 'unanswered rev-1 question has no answer');
+
+  await tool('report_progress', { task_id: a.id, note: 'Handler fixed' });
+  await tool('submit_for_review', { task_id: a.id, summary: 'Fixed; test added' });
+  assert.equal((await api('POST', `/api/tasks/${a.id}/done`)).status, 200);
+  assert.equal((await api('GET', `/api/tasks/${a.id}`)).data.task.status, 'done');
+});
+
+test('the UI can preview exactly what Claude sees', async () => {
+  const t = (await api('POST', '/api/tasks', { project: 'demo', kind: 'issue', title: 'View check', body: 'x', released: true })).data;
+  const view = (await api('GET', `/api/tasks/${t.id}/claude-view`)).data;
+  const got = await tool('get_task', { task_id: t.id });
+  assert.equal(got.text.split('\n\n')[0], view.text.split('\n\n')[0]);
+  assert.ok(got.text.includes(view.text));
+});
+
+test('the helper answers but never sends anything to Claude', async () => {
+  const t = (await api('POST', '/api/tasks', { project: 'demo', kind: 'issue', title: 'Helper check', body: 'x', released: true })).data;
+  await tool('claim_task', { task_id: t.id });
+  await tool('submit_plan', { task_id: t.id, plan: 'p', questions: [{ text: 'Q?' }] });
+  const q = (await api('GET', `/api/tasks/${t.id}`)).data.revisions[0].questions[0];
+  const r = await api('POST', `/api/tasks/${t.id}/helper`, { questionId: q.id, mode: 'explain' });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.text, 'stub helper reply');
+  const d = (await api('GET', `/api/tasks/${t.id}`)).data;
+  assert.equal(d.messages.length, 0);
+  assert.equal(d.comments.length, 0);
+  assert.equal(d.revisions[0].questions[0].answer, null);
+});
+
+test('requests from other hosts or origins are refused', async () => {
+  assert.equal(await rawRequest({ host: 'evil.example' }), 403);
+  assert.equal(await rawRequest({ host: '127.0.0.1', origin: 'http://evil.example' }, 'POST', '/api/tasks'), 403);
+});
+
+test('Claude Code gets the rules and the /pm:work prompt', async () => {
+  assert.match(mcp.getInstructions() ?? '', /Never implement a task until start_implementation succeeds/);
+  const { prompts } = await mcp.listPrompts();
+  assert.ok(prompts.some((p) => p.name === 'work'));
+  const work = await mcp.getPrompt({ name: 'work', arguments: { project: 'demo' } });
+  const body = (work.messages[0].content as { text: string }).text;
+  assert.match(body, /"demo"/);
+  assert.ok((mcp.getInstructions() ?? '').length < 4096, 'instructions fit Claude Code\'s cap');
+});
+
+test('unreleased drafts are invisible to Claude', async () => {
+  const t = (await api('POST', '/api/tasks', { project: 'demo', kind: 'issue', title: 'Secret draft', body: '' })).data;
+  const list = await tool('list_tasks', { project: 'demo' });
+  assert.ok(!list.text.includes('Secret draft'));
+  assert.equal((await tool('get_task', { task_id: t.id })).isError, true);
+});

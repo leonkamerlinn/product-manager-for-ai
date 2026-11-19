@@ -1,0 +1,163 @@
+import { useEffect, useState } from 'react';
+import { api, ApiError, type Preview } from '../api.ts';
+import type { MessageKind, TaskDetail } from '../../../server/domain/types.ts';
+
+const KIND_LABEL: Record<MessageKind, string> = {
+  revise: 'Request changes',
+  accept: 'Accept plan',
+  review_changes: 'Request changes',
+};
+
+interface Props {
+  detail: TaskDetail;
+  /** Saves any answer still being typed, so the preview includes it. */
+  flush: () => Promise<void>;
+}
+
+/**
+ * The reply to Claude. Every send goes through a preview of the exact text,
+ * and the server refuses the send if that text changed after you saw it.
+ */
+export function ReplyPanel({ detail, flush }: Props) {
+  const { task } = detail;
+  const [kind, setKind] = useState<MessageKind | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState<string | null>(null);
+
+  async function open(k: MessageKind) {
+    setError(null);
+    setNotice(null);
+    setSent(null);
+    setBusy(true);
+    try {
+      await flush();
+      setPreview(await api.preview(task.id, k));
+      setKind(k);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Keep an open preview in sync with the server, and say so when it changes.
+  useEffect(() => {
+    if (!kind || !preview) return;
+    let cancelled = false;
+    api.preview(task.id, kind).then((p) => {
+      if (cancelled || p.hash === preview.hash) return;
+      setPreview(p);
+      setNotice('The message changed. This is the current text.');
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail]);
+
+  async function send() {
+    if (!kind || !preview) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.send(task.id, kind, preview.hash);
+      setSent(kind === 'accept' ? 'Accepted. Claude can start implementing.' : 'Sent to Claude.');
+      setKind(null);
+      setPreview(null);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 412) {
+        setPreview(await api.preview(task.id, kind));
+        setNotice('The message changed since you opened it. Check the current text and send again.');
+      } else {
+        setError((e as Error).message);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function markDone() {
+    setBusy(true);
+    try {
+      await api.done(task.id);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const canReply = task.status === 'waiting_for_me' || task.status === 'needs_review';
+
+  return (
+    <section className="reply" aria-label="Reply to Claude">
+      <h2>Reply to Claude</h2>
+      {sent && <p className="ok">{sent}</p>}
+
+      {!canReply && !sent && <p className="muted">Nothing to send right now.</p>}
+
+      {canReply && !preview && (
+        <div className="reply-actions">
+          {task.status === 'waiting_for_me' ? (
+            <>
+              <button type="button" className="button primary" disabled={busy} onClick={() => open('accept')}>
+                Accept plan
+              </button>
+              <button type="button" className="button" disabled={busy} onClick={() => open('revise')}>
+                Request changes
+              </button>
+            </>
+          ) : (
+            <>
+              <button type="button" className="button primary" disabled={busy} onClick={markDone}>
+                Mark done
+              </button>
+              <button type="button" className="button" disabled={busy} onClick={() => open('review_changes')}>
+                Request changes
+              </button>
+            </>
+          )}
+          <p className="muted small">You'll see the exact message before anything is sent.</p>
+        </div>
+      )}
+
+      {preview && kind && (
+        <div className="outbox">
+          <div className="outbox-head">
+            <strong>{KIND_LABEL[kind]}</strong>
+            <span className="muted small">This exact text goes to Claude</span>
+          </div>
+          {notice && <p className="notice">{notice}</p>}
+          {preview.body ? <pre className="outbox-text">{preview.body}</pre> : null}
+          {preview.blockers.length > 0 && (
+            <ul className="blockers">
+              {preview.blockers.map((b) => (
+                <li key={b}>{b}</li>
+              ))}
+            </ul>
+          )}
+          <div className="reply-actions">
+            <button type="button" className="button primary" disabled={busy || preview.blockers.length > 0} onClick={send}>
+              {kind === 'accept' ? 'Accept and send' : 'Send to Claude'}
+            </button>
+            <button
+              type="button"
+              className="button"
+              onClick={() => {
+                setKind(null);
+                setPreview(null);
+              }}
+            >
+              Keep editing
+            </button>
+          </div>
+        </div>
+      )}
+
+      {error && <p className="error">{error}</p>}
+    </section>
+  );
+}

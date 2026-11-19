@@ -1,0 +1,132 @@
+export const STATUSES = [
+  'draft',
+  'planning',
+  'waiting_for_me',
+  'plan_accepted',
+  'in_progress',
+  'needs_review',
+  'done',
+] as const;
+export type Status = (typeof STATUSES)[number];
+
+export type Kind = 'issue' | 'feature';
+export type RevisionState = 'open' | 'accepted' | 'changes_requested' | 'superseded';
+export type MessageKind = 'revise' | 'accept' | 'review_changes';
+export type ProgressKind = 'note' | 'review_summary';
+
+export interface Project {
+  id: number;
+  name: string;
+  created_at: string;
+}
+
+export interface Task {
+  id: number;
+  project_id: number;
+  kind: Kind;
+  title: string;
+  body: string;
+  status: Status;
+  released: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Attachment {
+  id: number;
+  task_id: number;
+  filename: string;
+  stored_name: string;
+  mime: string;
+  size: number;
+  created_at: string;
+}
+
+export interface Revision {
+  id: number;
+  task_id: number;
+  number: number;
+  plan: string;
+  changes: string | null;
+  state: RevisionState;
+  created_at: string;
+}
+
+export interface Question {
+  id: number;
+  revision_id: number;
+  idx: number;
+  text: string;
+  options: string[];
+  recommendation: string | null;
+}
+
+export interface Answer {
+  question_id: number;
+  text: string;
+  updated_at: string;
+  sent_message_id: number | null;
+}
+
+export interface Comment {
+  id: number;
+  task_id: number;
+  body: string;
+  created_at: string;
+  sent_message_id: number | null;
+}
+
+export interface Message {
+  id: number;
+  task_id: number;
+  revision_id: number | null;
+  kind: MessageKind;
+  body: string;
+  created_at: string;
+  delivered_at: string | null;
+}
+
+export interface Progress {
+  id: number;
+  task_id: number;
+  kind: ProgressKind;
+  text: string;
+  created_at: string;
+}
+
+export interface QuestionWithAnswer extends Question {
+  answer: Answer | null;
+}
+
+export interface RevisionDetail extends Revision {
+  questions: QuestionWithAnswer[];
+}
+
+export interface TaskDetail {
+  task: Task;
+  project: Project;
+  attachments: Attachment[];
+  revisions: RevisionDetail[];
+  comments: Comment[];
+  messages: Message[];
+  progress: Progress[];
+}
+
+export interface ActionItem {
+  task_id: number;
+  title: string;
+  kind: Kind;
+  status: Status;
+  next_step: string;
+}
+
+export interface ClaudeView {
+  text: string;
+  images: { filename: string; mime: string; path: string }[];
+}
+
+export interface QuestionInput {
+  text: string;
+  options?: string[];
+  recommendation?: string;
+}

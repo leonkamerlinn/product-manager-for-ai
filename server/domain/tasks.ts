@@ -1,0 +1,727 @@
+// The single source of truth for task state. Both the REST API (UI) and the MCP
+// server (Claude) call these functions, so every guard applies to both.
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+import { EventEmitter } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import {
+  hashText,
+  nextStepFor,
+  renderBrief,
+  renderClaudeView,
+  renderMessage,
+  type QA,
+} from './render.ts';
+import type {
+  ActionItem,
+  Answer,
+  Attachment,
+  ClaudeView,
+  Comment,
+  Kind,
+  Message,
+  MessageKind,
+  Progress,
+  Project,
+  Question,
+  QuestionInput,
+  Revision,
+  RevisionDetail,
+  Status,
+  Task,
+  TaskDetail,
+} from './types.ts';
+
+export type ErrorCode = 'not_found' | 'invalid_state' | 'invalid_input' | 'conflict';
+
+export class DomainError extends Error {
+  readonly code: ErrorCode;
+  constructor(code: ErrorCode, message: string) {
+    super(message);
+    this.code = code;
+    this.name = 'DomainError';
+  }
+}
+
+export interface ChangeEvent {
+  taskId: number | null;
+  projectId: number;
+}
+
+export const IMAGE_TYPES: Record<string, string> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/gif': '.gif',
+  'image/webp': '.webp',
+};
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+
+export interface TaskSummary extends Task {
+  project: string;
+  revision_count: number;
+  attachment_count: number;
+  unread_by_claude: number;
+}
+
+export interface ProjectSummary extends Project {
+  task_count: number;
+  needs_you: number;
+}
+
+export interface Preview {
+  kind: MessageKind;
+  body: string;
+  hash: string;
+  blockers: string[];
+}
+
+const now = () => new Date().toISOString();
+
+export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
+  const uploadsDir = resolve(opts.uploadsDir);
+  mkdirSync(uploadsDir, { recursive: true });
+  const events = new EventEmitter();
+  events.setMaxListeners(200);
+
+  // ---------- small SQL helpers ----------
+  const one = <T>(sql: string, ...p: SQLInputValue[]) => db.prepare(sql).get(...p) as T | undefined;
+  const all = <T>(sql: string, ...p: SQLInputValue[]) => db.prepare(sql).all(...p) as unknown as T[];
+  const run = (sql: string, ...p: SQLInputValue[]) => db.prepare(sql).run(...p);
+  const insert = (sql: string, ...p: SQLInputValue[]) => Number(run(sql, ...p).lastInsertRowid);
+
+  function tx<T>(fn: () => T): T {
+    db.exec('BEGIN');
+    try {
+      const result = fn();
+      db.exec('COMMIT');
+      return result;
+    } catch (e) {
+      db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+
+  function emit(task: Task | null, projectId?: number) {
+    events.emit('change', { taskId: task?.id ?? null, projectId: task?.project_id ?? projectId } as ChangeEvent);
+  }
+
+  // ---------- reads ----------
+  function getTask(id: number): Task {
+    const t = one<Task>('SELECT * FROM tasks WHERE id = ?', id);
+    if (!t) throw new DomainError('not_found', `Task ${id} not found.`);
+    return t;
+  }
+
+  function getProject(name: string): Project {
+    const p = one<Project>('SELECT * FROM projects WHERE name = ?', name);
+    if (!p) throw new DomainError('not_found', `Project "${name}" not found. Call register_project first.`);
+    return p;
+  }
+
+  function questionsOf(revisionId: number): (Question & { answer: Answer | null })[] {
+    const rows = all<Question & { options: string | null }>(
+      'SELECT * FROM questions WHERE revision_id = ? ORDER BY idx',
+      revisionId,
+    );
+    return rows.map((q) => ({
+      ...q,
+      options: q.options ? (JSON.parse(q.options as unknown as string) as string[]) : [],
+      answer: one<Answer>('SELECT * FROM answers WHERE question_id = ?', q.id) ?? null,
+    }));
+  }
+
+  function revisionsOf(taskId: number): RevisionDetail[] {
+    return all<Revision>('SELECT * FROM revisions WHERE task_id = ? ORDER BY number', taskId).map((r) => ({
+      ...r,
+      questions: questionsOf(r.id),
+    }));
+  }
+
+  function unreadCount(taskId: number): number {
+    return one<{ n: number }>('SELECT COUNT(*) AS n FROM messages WHERE task_id = ? AND delivered_at IS NULL', taskId)!.n;
+  }
+
+  function getTaskDetail(id: number): TaskDetail {
+    const task = getTask(id);
+    return {
+      task,
+      project: one<Project>('SELECT * FROM projects WHERE id = ?', task.project_id)!,
+      attachments: all<Attachment>('SELECT * FROM attachments WHERE task_id = ? ORDER BY id', id),
+      revisions: revisionsOf(id),
+      comments: all<Comment>('SELECT * FROM comments WHERE task_id = ? ORDER BY id', id),
+      messages: all<Message>('SELECT * FROM messages WHERE task_id = ? ORDER BY id', id),
+      progress: all<Progress>('SELECT * FROM progress WHERE task_id = ? ORDER BY id', id),
+    };
+  }
+
+  function lastQuestionNumber(taskId: number): number {
+    return (
+      one<{ n: number | null }>(
+        'SELECT MAX(q.idx) AS n FROM questions q JOIN revisions r ON q.revision_id = r.id WHERE r.task_id = ?',
+        taskId,
+      )!.n ?? 0
+    );
+  }
+
+  /** `inView`: the text being built contains the user's messages, so they count as read. */
+  function nextStep(task: Task, inView = false): string {
+    const latest = one<{ n: number | null; c: number }>(
+      'SELECT MAX(number) AS n, COUNT(*) AS c FROM revisions WHERE task_id = ?',
+      task.id,
+    )!;
+    return nextStepFor({
+      status: task.status,
+      released: !!task.released,
+      revisionCount: latest.c,
+      latestRevisionNumber: latest.n,
+      hasUnreadMessages: !inView && unreadCount(task.id) > 0,
+      nextQuestionNumber: lastQuestionNumber(task.id) + 1,
+    });
+  }
+
+  function attachmentPath(a: Attachment): string {
+    return resolve(uploadsDir, a.stored_name);
+  }
+
+  function requireStatus(task: Task, allowed: Status[], why: string): void {
+    if (!allowed.includes(task.status)) {
+      throw new DomainError('invalid_state', `${why} (task ${task.id} is "${task.status}").`);
+    }
+  }
+
+  function setStatus(task: Task, status: Status): void {
+    run('UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?', status, now(), task.id);
+  }
+
+  function requireText(value: string | undefined, field: string): string {
+    const v = (value ?? '').trim();
+    if (!v) throw new DomainError('invalid_input', `${field} must not be empty.`);
+    return v;
+  }
+
+  // ---------- projects ----------
+  function registerProject(name: string): Project {
+    const n = requireText(name, 'Project name');
+    if (n.length > 200) throw new DomainError('invalid_input', 'Project name is too long.');
+    const existing = one<Project>('SELECT * FROM projects WHERE name = ?', n);
+    if (existing) return existing;
+    const id = insert('INSERT INTO projects (name, created_at) VALUES (?, ?)', n, now());
+    const p = one<Project>('SELECT * FROM projects WHERE id = ?', id)!;
+    emit(null, p.id);
+    return p;
+  }
+
+  function listProjects(): ProjectSummary[] {
+    return all<ProjectSummary>(`
+      SELECT p.*,
+        (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id) AS task_count,
+        (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.status IN ('waiting_for_me', 'needs_review')) AS needs_you
+      FROM projects p ORDER BY p.name`);
+  }
+
+  // ---------- user actions ----------
+  function createTask(input: { project: string; kind: Kind; title: string; body?: string; released?: boolean }): Task {
+    const project = getProject(input.project);
+    if (input.kind !== 'issue' && input.kind !== 'feature') {
+      throw new DomainError('invalid_input', 'Kind must be "issue" or "feature".');
+    }
+    const title = requireText(input.title, 'Title');
+    const t = now();
+    const id = insert(
+      'INSERT INTO tasks (project_id, kind, title, body, status, released, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      project.id,
+      input.kind,
+      title,
+      input.body ?? '',
+      'draft',
+      input.released ? 1 : 0,
+      t,
+      t,
+    );
+    const task = getTask(id);
+    emit(task);
+    return task;
+  }
+
+  function updateTask(id: number, patch: { title?: string; body?: string; kind?: Kind }): Task {
+    const task = getTask(id);
+    requireStatus(task, ['draft'], 'The task can only be edited before Claude claims it; add a comment instead');
+    if (patch.kind && patch.kind !== 'issue' && patch.kind !== 'feature') {
+      throw new DomainError('invalid_input', 'Kind must be "issue" or "feature".');
+    }
+    const title = patch.title !== undefined ? requireText(patch.title, 'Title') : task.title;
+    run(
+      'UPDATE tasks SET title = ?, body = ?, kind = ?, updated_at = ? WHERE id = ?',
+      title,
+      patch.body ?? task.body,
+      patch.kind ?? task.kind,
+      now(),
+      id,
+    );
+    const updated = getTask(id);
+    emit(updated);
+    return updated;
+  }
+
+  function setReleased(id: number, released: boolean): Task {
+    const task = getTask(id);
+    requireStatus(task, ['draft'], 'Only drafts can be released or held back');
+    run('UPDATE tasks SET released = ?, updated_at = ? WHERE id = ?', released ? 1 : 0, now(), id);
+    const updated = getTask(id);
+    emit(updated);
+    return updated;
+  }
+
+  function deleteTask(id: number): void {
+    const task = getTask(id);
+    requireStatus(task, ['draft'], 'Only drafts can be deleted');
+    const files = all<Attachment>('SELECT * FROM attachments WHERE task_id = ?', id);
+    run('DELETE FROM tasks WHERE id = ?', id);
+    for (const f of files) {
+      try {
+        unlinkSync(attachmentPath(f));
+      } catch {
+        // file already gone; nothing to clean up
+      }
+    }
+    emit(task);
+  }
+
+  function addAttachment(taskId: number, file: { filename: string; mime: string; data: Buffer }): Attachment {
+    const task = getTask(taskId);
+    requireStatus(task, ['draft'], 'Images can only be added before Claude claims the task');
+    const ext = IMAGE_TYPES[file.mime];
+    if (!ext) throw new DomainError('invalid_input', 'Only PNG, JPEG, GIF and WebP images are supported.');
+    if (file.data.length === 0) throw new DomainError('invalid_input', 'The image is empty.');
+    if (file.data.length > MAX_IMAGE_BYTES) throw new DomainError('invalid_input', 'Images must be 10 MB or smaller.');
+    const stored = `${randomUUID()}${ext}`;
+    writeFileSync(resolve(uploadsDir, stored), file.data);
+    const filename = (file.filename || `image${ext}`).replace(/[\r\n]/g, ' ').slice(0, 200);
+    const id = insert(
+      'INSERT INTO attachments (task_id, filename, stored_name, mime, size, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      taskId,
+      filename,
+      stored,
+      file.mime,
+      file.data.length,
+      now(),
+    );
+    emit(task);
+    return one<Attachment>('SELECT * FROM attachments WHERE id = ?', id)!;
+  }
+
+  function deleteAttachment(id: number): void {
+    const a = one<Attachment>('SELECT * FROM attachments WHERE id = ?', id);
+    if (!a) throw new DomainError('not_found', `Image ${id} not found.`);
+    const task = getTask(a.task_id);
+    requireStatus(task, ['draft'], 'Images can only be removed before Claude claims the task');
+    run('DELETE FROM attachments WHERE id = ?', id);
+    try {
+      unlinkSync(attachmentPath(a));
+    } catch {
+      // already gone
+    }
+    emit(task);
+  }
+
+  function getAttachment(id: number): Attachment & { path: string } {
+    const a = one<Attachment>('SELECT * FROM attachments WHERE id = ?', id);
+    if (!a) throw new DomainError('not_found', `Image ${id} not found.`);
+    return { ...a, path: attachmentPath(a) };
+  }
+
+  function saveAnswer(questionId: number, text: string): Answer | null {
+    const q = one<Question>('SELECT * FROM questions WHERE id = ?', questionId);
+    if (!q) throw new DomainError('not_found', `Question ${questionId} not found.`);
+    const rev = one<Revision>('SELECT * FROM revisions WHERE id = ?', q.revision_id)!;
+    const task = getTask(rev.task_id);
+    const existing = one<Answer>('SELECT * FROM answers WHERE question_id = ?', questionId);
+    if (rev.state !== 'open' || task.status !== 'waiting_for_me' || existing?.sent_message_id) {
+      throw new DomainError('invalid_state', 'This answer was already sent and can no longer be changed.');
+    }
+    if (!text.trim()) {
+      run('DELETE FROM answers WHERE question_id = ?', questionId);
+      emit(task);
+      return null;
+    }
+    run(
+      `INSERT INTO answers (question_id, text, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(question_id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at`,
+      questionId,
+      text,
+      now(),
+    );
+    emit(task);
+    return one<Answer>('SELECT * FROM answers WHERE question_id = ?', questionId)!;
+  }
+
+  function addComment(taskId: number, body: string): Comment {
+    const task = getTask(taskId);
+    requireStatus(task, ['waiting_for_me', 'needs_review'], 'Comments can be written while a plan or a result waits for your review');
+    const text = requireText(body, 'Comment');
+    const id = insert('INSERT INTO comments (task_id, body, created_at) VALUES (?, ?, ?)', taskId, text, now());
+    emit(task);
+    return one<Comment>('SELECT * FROM comments WHERE id = ?', id)!;
+  }
+
+  function draftComment(id: number): Comment {
+    const c = one<Comment>('SELECT * FROM comments WHERE id = ?', id);
+    if (!c) throw new DomainError('not_found', `Comment ${id} not found.`);
+    if (c.sent_message_id) throw new DomainError('invalid_state', 'This comment was already sent and can no longer be changed.');
+    return c;
+  }
+
+  function updateComment(id: number, body: string): Comment {
+    const c = draftComment(id);
+    run('UPDATE comments SET body = ? WHERE id = ?', requireText(body, 'Comment'), id);
+    emit(getTask(c.task_id));
+    return one<Comment>('SELECT * FROM comments WHERE id = ?', id)!;
+  }
+
+  function deleteComment(id: number): void {
+    const c = draftComment(id);
+    run('DELETE FROM comments WHERE id = ?', id);
+    emit(getTask(c.task_id));
+  }
+
+  // ---------- the outbox: what goes back to Claude ----------
+  interface Built extends Preview {
+    task: Task;
+    revision: RevisionDetail | undefined;
+    commentIds: number[];
+  }
+
+  function build(taskId: number, kind: MessageKind): Built {
+    const task = getTask(taskId);
+    const revisions = revisionsOf(taskId);
+    const latest = revisions.at(-1);
+    const comments = all<Comment>('SELECT * FROM comments WHERE task_id = ? AND sent_message_id IS NULL ORDER BY id', taskId);
+    const blockers: string[] = [];
+    let qa: QA[] = [];
+    let revision: RevisionDetail | undefined;
+
+    if (kind === 'revise' || kind === 'accept') {
+      revision = revisions.find((r) => r.state === 'open');
+      if (task.status !== 'waiting_for_me' || !revision) {
+        blockers.push('There is no plan waiting for your review.');
+      } else {
+        qa = revision.questions.map((q) => ({ idx: q.idx, text: q.text, answer: q.answer?.text.trim() ? q.answer.text : null }));
+        if (kind === 'revise' && !comments.length && !qa.some((q) => q.answer)) {
+          blockers.push('Add a comment or answer a question so Claude knows what to change.');
+        }
+        if (kind === 'accept') {
+          const missing = qa.filter((q) => !q.answer).map((q) => `Q${q.idx}`);
+          if (missing.length) blockers.push(`Answer every question before accepting (${missing.join(', ')} unanswered).`);
+        }
+      }
+    } else {
+      revision = latest;
+      if (task.status !== 'needs_review') blockers.push('Changes can be requested once Claude submits its work for review.');
+      else if (!comments.length) blockers.push('Add a comment describing what needs to change.');
+    }
+
+    const body = blockers.length && !revision
+      ? ''
+      : renderMessage(kind, { revisionNumber: revision?.number ?? null, qa, comments: comments.map((c) => c.body) });
+    return { kind, body, hash: hashText(body), blockers, task, revision, commentIds: comments.map((c) => c.id) };
+  }
+
+  function previewMessage(taskId: number, kind: MessageKind): Preview {
+    const { body, hash, blockers } = build(taskId, kind);
+    return { kind, body, hash, blockers };
+  }
+
+  function sendMessage(taskId: number, kind: MessageKind, hash: string): Message {
+    const b = build(taskId, kind);
+    if (b.blockers.length) throw new DomainError('invalid_state', b.blockers.join(' '));
+    if (b.hash !== hash) {
+      throw new DomainError('conflict', 'The message changed since you previewed it. Review the updated text and send again.');
+    }
+    const message = tx(() => {
+      const id = insert(
+        'INSERT INTO messages (task_id, revision_id, kind, body, created_at) VALUES (?, ?, ?, ?, ?)',
+        taskId,
+        b.revision?.id ?? null,
+        kind,
+        b.body,
+        now(),
+      );
+      for (const cid of b.commentIds) run('UPDATE comments SET sent_message_id = ? WHERE id = ?', id, cid);
+      if (kind === 'revise' || kind === 'accept') {
+        for (const q of b.revision!.questions) {
+          if (q.answer?.text.trim()) run('UPDATE answers SET sent_message_id = ? WHERE question_id = ?', id, q.id);
+        }
+      }
+      if (kind === 'revise') {
+        run("UPDATE revisions SET state = 'changes_requested' WHERE id = ?", b.revision!.id);
+        setStatus(b.task, 'planning');
+      } else if (kind === 'accept') {
+        run("UPDATE revisions SET state = 'superseded' WHERE task_id = ? AND state = 'accepted'", taskId);
+        run("UPDATE revisions SET state = 'accepted' WHERE id = ?", b.revision!.id);
+        setStatus(b.task, 'plan_accepted');
+      } else {
+        setStatus(b.task, 'planning');
+      }
+      return one<Message>('SELECT * FROM messages WHERE id = ?', id)!;
+    });
+    emit(b.task);
+    return message;
+  }
+
+  function markDone(taskId: number): Task {
+    const task = getTask(taskId);
+    requireStatus(task, ['needs_review'], 'A task can be marked done after Claude submits it for review');
+    setStatus(task, 'done');
+    emit(task);
+    return getTask(taskId);
+  }
+
+  // ---------- views ----------
+  function listTasks(project: string): TaskSummary[] {
+    const p = getProject(project);
+    return all<TaskSummary>(
+      `SELECT t.*, ? AS project,
+        (SELECT COUNT(*) FROM revisions r WHERE r.task_id = t.id) AS revision_count,
+        (SELECT COUNT(*) FROM attachments a WHERE a.task_id = t.id) AS attachment_count,
+        (SELECT COUNT(*) FROM messages m WHERE m.task_id = t.id AND m.delivered_at IS NULL) AS unread_by_claude
+       FROM tasks t WHERE t.project_id = ? ORDER BY t.id DESC`,
+      p.name,
+      p.id,
+    );
+  }
+
+  function claudeView(taskId: number): ClaudeView {
+    const detail = getTaskDetail(taskId);
+    const text = renderClaudeView(detail, attachmentPath, nextStep(detail.task, true));
+    return {
+      text,
+      images: detail.attachments.map((a) => ({ filename: a.filename, mime: a.mime, path: attachmentPath(a) })),
+    };
+  }
+
+  // ---------- Claude actions (MCP) ----------
+  function visibleToClaude(task: Task): void {
+    if (task.status === 'draft' && !task.released) {
+      throw new DomainError('invalid_state', `Task ${task.id} has not been released to Claude yet.`);
+    }
+  }
+
+  function claudeListTasks(project: string, status?: Status): ActionItem[] {
+    const p = getProject(project);
+    const rows = status
+      ? all<Task>('SELECT * FROM tasks WHERE project_id = ? AND status = ? ORDER BY id', p.id, status)
+      : all<Task>('SELECT * FROM tasks WHERE project_id = ? ORDER BY id', p.id);
+    return rows
+      .filter((t) => !(t.status === 'draft' && !t.released))
+      .map((t) => ({ task_id: t.id, title: t.title, kind: t.kind, status: t.status, next_step: nextStep(t) }));
+  }
+
+  function claudeGetTask(taskId: number): ClaudeView {
+    const task = getTask(taskId);
+    visibleToClaude(task);
+    const view = claudeView(taskId);
+    const marked = run('UPDATE messages SET delivered_at = ? WHERE task_id = ? AND delivered_at IS NULL', now(), taskId);
+    if (Number(marked.changes) > 0) emit(task);
+    return view;
+  }
+
+  function claimTask(taskId: number): Task {
+    const task = getTask(taskId);
+    visibleToClaude(task);
+    const r = run(
+      "UPDATE tasks SET status = 'planning', updated_at = ? WHERE id = ? AND status = 'draft' AND released = 1",
+      now(),
+      taskId,
+    );
+    if (Number(r.changes) !== 1) {
+      throw new DomainError('invalid_state', `Task ${taskId} is not a queued draft (status "${task.status}"); it may already be claimed.`);
+    }
+    const updated = getTask(taskId);
+    emit(updated);
+    return updated;
+  }
+
+  function submitPlan(taskId: number, input: { plan: string; questions?: QuestionInput[]; changes?: string }): Revision {
+    const task = getTask(taskId);
+    visibleToClaude(task);
+    if (task.status === 'waiting_for_me') {
+      throw new DomainError(
+        'invalid_state',
+        `Task ${taskId} has a plan waiting for the user. Do not change it; work on another task until the user replies.`,
+      );
+    }
+    requireStatus(task, ['planning', 'plan_accepted', 'in_progress'], 'Plans can be submitted for claimed tasks only');
+    if (unreadCount(taskId) > 0) {
+      throw new DomainError('invalid_state', `The user sent feedback on task ${taskId} that you have not read. Call get_task first.`);
+    }
+    const plan = requireText(input.plan, 'Plan');
+    const questions = (input.questions ?? []).map((q, i) => ({
+      text: requireText(q.text, `Question ${i + 1}`),
+      options: (q.options ?? []).map((o) => o.trim()).filter(Boolean),
+      recommendation: q.recommendation?.trim() || null,
+    }));
+    const prev = one<{ n: number | null }>('SELECT MAX(number) AS n FROM revisions WHERE task_id = ?', taskId)!.n ?? 0;
+    const changes = input.changes?.trim() || null;
+    if (prev > 0 && !changes) {
+      throw new DomainError('invalid_input', `Describe what changed since revision ${prev} in \`changes\`.`);
+    }
+    // Question numbers continue across revisions, so "Q3" always means one question.
+    const firstIdx = lastQuestionNumber(taskId) + 1;
+    const revision = tx(() => {
+      run("UPDATE revisions SET state = 'superseded' WHERE task_id = ? AND state = 'open'", taskId);
+      const id = insert(
+        'INSERT INTO revisions (task_id, number, plan, changes, state, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        taskId,
+        prev + 1,
+        plan,
+        changes,
+        'open',
+        now(),
+      );
+      questions.forEach((q, i) =>
+        insert(
+          'INSERT INTO questions (revision_id, idx, text, options, recommendation) VALUES (?, ?, ?, ?, ?)',
+          id,
+          firstIdx + i,
+          q.text,
+          q.options.length ? JSON.stringify(q.options) : null,
+          q.recommendation,
+        ),
+      );
+      setStatus(task, 'waiting_for_me');
+      return one<Revision>('SELECT * FROM revisions WHERE id = ?', id)!;
+    });
+    emit(task);
+    return revision;
+  }
+
+  function startImplementation(taskId: number): string {
+    const task = getTask(taskId);
+    visibleToClaude(task);
+    if (task.status === 'waiting_for_me') {
+      throw new DomainError('invalid_state', `The plan for task ${taskId} is waiting for the user's review and answers. You cannot start yet; work on another task.`);
+    }
+    requireStatus(task, ['plan_accepted', 'in_progress'], 'Implementation can only start after the user accepts the plan');
+    const detail = getTaskDetail(taskId);
+    const accepted = detail.revisions.filter((r) => r.state === 'accepted').at(-1);
+    if (!accepted) throw new DomainError('invalid_state', `Task ${taskId} has no accepted plan.`);
+    const unanswered = accepted.questions.filter((q) => !q.answer?.sent_message_id);
+    if (unanswered.length) {
+      throw new DomainError('invalid_state', `Accepted plan has unanswered questions (${unanswered.map((q) => `Q${q.idx}`).join(', ')}).`);
+    }
+    const acceptMessage = detail.messages.filter((m) => m.kind === 'accept' && m.revision_id === accepted.id).at(-1);
+    const brief = renderBrief(detail, accepted, acceptMessage);
+    tx(() => {
+      // The brief carries the acceptance message verbatim, so Claude has now read it.
+      run('UPDATE messages SET delivered_at = ? WHERE task_id = ? AND delivered_at IS NULL', now(), taskId);
+      if (task.status === 'plan_accepted') setStatus(task, 'in_progress');
+    });
+    emit(task);
+    return brief;
+  }
+
+  function reportProgress(taskId: number, note: string): Progress {
+    const task = getTask(taskId);
+    requireStatus(task, ['in_progress'], 'Progress can be reported while implementing');
+    const id = insert(
+      "INSERT INTO progress (task_id, kind, text, created_at) VALUES (?, 'note', ?, ?)",
+      taskId,
+      requireText(note, 'Note'),
+      now(),
+    );
+    emit(task);
+    return one<Progress>('SELECT * FROM progress WHERE id = ?', id)!;
+  }
+
+  function submitForReview(taskId: number, summary: string): Task {
+    const task = getTask(taskId);
+    requireStatus(task, ['in_progress'], 'Only tasks in progress can be submitted for review');
+    const text = requireText(summary, 'Summary');
+    tx(() => {
+      insert("INSERT INTO progress (task_id, kind, text, created_at) VALUES (?, 'review_summary', ?, ?)", taskId, text, now());
+      setStatus(task, 'needs_review');
+    });
+    emit(task);
+    return getTask(taskId);
+  }
+
+  function actionable(project: string): ActionItem[] {
+    const p = getProject(project);
+    const tasks = all<Task>('SELECT * FROM tasks WHERE project_id = ? ORDER BY id', p.id);
+    const ranked: { rank: number; item: ActionItem }[] = [];
+    for (const t of tasks) {
+      let rank = 0;
+      if (t.status === 'planning') rank = unreadCount(t.id) > 0 ? 1 : 4;
+      else if (t.status === 'plan_accepted') rank = 2;
+      else if (t.status === 'in_progress') rank = 3;
+      else if (t.status === 'draft' && t.released) rank = 5;
+      if (rank) {
+        ranked.push({ rank, item: { task_id: t.id, title: t.title, kind: t.kind, status: t.status, next_step: nextStep(t) } });
+      }
+    }
+    return ranked.sort((a, b) => a.rank - b.rank || a.item.task_id - b.item.task_id).map((r) => r.item);
+  }
+
+  async function waitForActivity(project: string, timeoutMs: number, signal?: AbortSignal): Promise<ActionItem[]> {
+    const p = getProject(project);
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const items = actionable(project);
+      if (items.length) return items;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0 || signal?.aborted) return [];
+      await new Promise<void>((done) => {
+        const finish = () => {
+          clearTimeout(timer);
+          events.off('change', onChange);
+          signal?.removeEventListener('abort', finish);
+          done();
+        };
+        const onChange = (e: ChangeEvent) => {
+          if (e.projectId === p.id) finish();
+        };
+        const timer = setTimeout(finish, remaining);
+        events.on('change', onChange);
+        signal?.addEventListener('abort', finish, { once: true });
+      });
+    }
+  }
+
+  return {
+    events,
+    // projects
+    registerProject,
+    listProjects,
+    // user
+    createTask,
+    updateTask,
+    setReleased,
+    deleteTask,
+    addAttachment,
+    deleteAttachment,
+    getAttachment,
+    saveAnswer,
+    addComment,
+    updateComment,
+    deleteComment,
+    previewMessage,
+    sendMessage,
+    markDone,
+    listTasks,
+    getTaskDetail,
+    claudeView,
+    // claude
+    claudeListTasks,
+    claudeGetTask,
+    claimTask,
+    submitPlan,
+    startImplementation,
+    reportProgress,
+    submitForReview,
+    actionable,
+    waitForActivity,
+  };
+}
+
+export type Domain = ReturnType<typeof createDomain>;

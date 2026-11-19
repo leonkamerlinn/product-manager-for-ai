@@ -1,0 +1,305 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openDb } from '../server/db.ts';
+import { createDomain, DomainError } from '../server/domain/tasks.ts';
+
+function setup() {
+  const uploadsDir = mkdtempSync(join(tmpdir(), 'pm-test-'));
+  const domain = createDomain(openDb(':memory:'), { uploadsDir });
+  domain.registerProject('demo');
+  return domain;
+}
+
+function errorCode(fn: () => unknown): string | undefined {
+  try {
+    fn();
+  } catch (e) {
+    if (e instanceof DomainError) return e.code;
+    throw e;
+  }
+  return undefined;
+}
+
+type D = ReturnType<typeof setup>;
+
+function queuedTask(d: D, title = 'Fix login button') {
+  return d.createTask({ project: 'demo', kind: 'issue', title, body: 'It does nothing on Safari.', released: true });
+}
+
+function waitingTask(d: D, questions = ['Which browsers?', 'Keep old style?']) {
+  const t = queuedTask(d);
+  d.claimTask(t.id);
+  d.submitPlan(t.id, { plan: '1. Reproduce\n2. Fix handler', questions: questions.map((text) => ({ text })) });
+  return t;
+}
+
+function questionIds(d: D, taskId: number): number[] {
+  const detail = d.getTaskDetail(taskId);
+  const open = detail.revisions.at(-1)!;
+  return open.questions.map((q) => q.id);
+}
+
+test('registerProject is idempotent', () => {
+  const d = setup();
+  const a = d.registerProject('demo');
+  const b = d.registerProject('demo');
+  assert.equal(a.id, b.id);
+});
+
+test('createTask rejects an unknown project', () => {
+  const d = setup();
+  assert.equal(errorCode(() => d.createTask({ project: 'nope', kind: 'issue', title: 'x', body: '' })), 'not_found');
+});
+
+test('claude cannot claim a draft that is not released', () => {
+  const d = setup();
+  const t = d.createTask({ project: 'demo', kind: 'feature', title: 'Dark mode', body: '' });
+  assert.equal(errorCode(() => d.claimTask(t.id)), 'invalid_state');
+});
+
+test('claiming a released draft moves it to planning, and only once', () => {
+  const d = setup();
+  const t = queuedTask(d);
+  assert.equal(d.claimTask(t.id).status, 'planning');
+  assert.equal(errorCode(() => d.claimTask(t.id)), 'invalid_state');
+});
+
+test('task text is editable until claimed', () => {
+  const d = setup();
+  const t = queuedTask(d);
+  d.updateTask(t.id, { title: 'Fix login button on Safari' });
+  d.claimTask(t.id);
+  assert.equal(errorCode(() => d.updateTask(t.id, { title: 'again' })), 'invalid_state');
+});
+
+test('submitting a plan creates revision 1 with questions and waits for the user', () => {
+  const d = setup();
+  const t = waitingTask(d);
+  const detail = d.getTaskDetail(t.id);
+  assert.equal(detail.task.status, 'waiting_for_me');
+  assert.equal(detail.revisions.length, 1);
+  assert.equal(detail.revisions[0].number, 1);
+  assert.deepEqual(detail.revisions[0].questions.map((q) => q.text), ['Which browsers?', 'Keep old style?']);
+});
+
+test('claude cannot change a plan that is waiting for the user', () => {
+  const d = setup();
+  const t = waitingTask(d);
+  assert.equal(errorCode(() => d.submitPlan(t.id, { plan: 'sneaky change', questions: [] })), 'invalid_state');
+});
+
+test('claude cannot start implementation before the plan is accepted', () => {
+  const d = setup();
+  const t = waitingTask(d);
+  assert.equal(errorCode(() => d.startImplementation(t.id)), 'invalid_state');
+});
+
+test('accept is blocked while a question is unanswered', () => {
+  const d = setup();
+  const t = waitingTask(d);
+  const [q1] = questionIds(d, t.id);
+  d.saveAnswer(q1, 'Safari and Chrome');
+  const preview = d.previewMessage(t.id, 'accept');
+  assert.ok(preview.blockers.length > 0);
+  assert.equal(errorCode(() => d.sendMessage(t.id, 'accept', preview.hash)), 'invalid_state');
+});
+
+test('revise message contains the answers and comments verbatim', () => {
+  const d = setup();
+  const t = waitingTask(d);
+  const [q1] = questionIds(d, t.id);
+  d.saveAnswer(q1, 'Only Safari 18+');
+  d.addComment(t.id, 'Step 2 is too vague — name the handler.');
+  const preview = d.previewMessage(t.id, 'revise');
+  assert.deepEqual(preview.blockers, []);
+  assert.match(preview.body, /Which browsers\?/);
+  assert.match(preview.body, /Only Safari 18\+/);
+  assert.match(preview.body, /Step 2 is too vague — name the handler\./);
+});
+
+test('sending a revise request moves the task to planning and freezes the drafts', () => {
+  const d = setup();
+  const t = waitingTask(d);
+  const [q1] = questionIds(d, t.id);
+  d.saveAnswer(q1, 'Only Safari 18+');
+  const c = d.addComment(t.id, 'Please add a test.');
+  const preview = d.previewMessage(t.id, 'revise');
+  const msg = d.sendMessage(t.id, 'revise', preview.hash);
+  assert.equal(msg.body, preview.body);
+  const detail = d.getTaskDetail(t.id);
+  assert.equal(detail.task.status, 'planning');
+  assert.equal(detail.revisions[0].state, 'changes_requested');
+  assert.equal(errorCode(() => d.saveAnswer(q1, 'changed my mind')), 'invalid_state');
+  assert.equal(errorCode(() => d.updateComment(c.id, 'edited')), 'invalid_state');
+});
+
+test('sending with a stale preview hash is refused', () => {
+  const d = setup();
+  const t = waitingTask(d);
+  d.addComment(t.id, 'first');
+  const preview = d.previewMessage(t.id, 'revise');
+  d.addComment(t.id, 'second, added in another tab');
+  assert.equal(errorCode(() => d.sendMessage(t.id, 'revise', preview.hash)), 'conflict');
+});
+
+test('claude must read the feedback before submitting the next revision', () => {
+  const d = setup();
+  const t = waitingTask(d);
+  d.addComment(t.id, 'Add a test.');
+  d.sendMessage(t.id, 'revise', d.previewMessage(t.id, 'revise').hash);
+  assert.equal(errorCode(() => d.submitPlan(t.id, { plan: 'v2', questions: [], changes: 'Added a test' })), 'invalid_state');
+  d.claudeGetTask(t.id);
+  d.submitPlan(t.id, { plan: 'v2', questions: [], changes: 'Added a test' });
+  assert.equal(d.getTaskDetail(t.id).task.status, 'waiting_for_me');
+});
+
+test('question numbers continue across revisions, and Claude is told the next number', () => {
+  const d = setup();
+  const t = waitingTask(d); // Q1, Q2
+  d.addComment(t.id, 'Ask about tests too.');
+  d.sendMessage(t.id, 'revise', d.previewMessage(t.id, 'revise').hash);
+  const view = d.claudeGetTask(t.id);
+  assert.match(view.text, /numbered from Q3/);
+  d.submitPlan(t.id, { plan: 'v2', questions: [{ text: 'Add tests?' }], changes: 'asked about tests' });
+  const rev2 = d.getTaskDetail(t.id).revisions[1];
+  assert.deepEqual(rev2.questions.map((q) => q.idx), [3]);
+});
+
+test('a second revision must say what changed', () => {
+  const d = setup();
+  const t = waitingTask(d);
+  d.addComment(t.id, 'Add a test.');
+  d.sendMessage(t.id, 'revise', d.previewMessage(t.id, 'revise').hash);
+  d.claudeGetTask(t.id);
+  assert.equal(errorCode(() => d.submitPlan(t.id, { plan: 'v2', questions: [] })), 'invalid_input');
+});
+
+test('claude sees sent messages verbatim and never sees drafts', () => {
+  const d = setup();
+  const t = waitingTask(d);
+  d.addComment(t.id, 'Sent comment.');
+  const msg = d.sendMessage(t.id, 'revise', d.previewMessage(t.id, 'revise').hash);
+  const view = d.claudeGetTask(t.id);
+  assert.ok(view.text.includes(msg.body));
+  // a later draft must not leak
+  d.claudeGetTask(t.id);
+  d.submitPlan(t.id, { plan: 'v2', questions: [{ text: 'Q?' }], changes: 'x' });
+  d.addComment(t.id, 'UNSENT DRAFT');
+  assert.ok(!d.claudeGetTask(t.id).text.includes('UNSENT DRAFT'));
+});
+
+test('getTask marks messages as delivered', () => {
+  const d = setup();
+  const t = waitingTask(d);
+  d.addComment(t.id, 'x');
+  d.sendMessage(t.id, 'revise', d.previewMessage(t.id, 'revise').hash);
+  assert.equal(d.getTaskDetail(t.id).messages[0].delivered_at, null);
+  d.claudeGetTask(t.id);
+  assert.notEqual(d.getTaskDetail(t.id).messages[0].delivered_at, null);
+});
+
+test('the claude view includes image paths', () => {
+  const d = setup();
+  const t = queuedTask(d);
+  d.addAttachment(t.id, { filename: 'shot.png', mime: 'image/png', data: Buffer.from([137, 80, 78, 71]) });
+  const view = d.claudeGetTask(t.id);
+  assert.equal(view.images.length, 1);
+  assert.ok(view.text.includes(view.images[0].path));
+});
+
+test('only images are accepted as attachments', () => {
+  const d = setup();
+  const t = queuedTask(d);
+  assert.equal(errorCode(() => d.addAttachment(t.id, { filename: 'a.txt', mime: 'text/plain', data: Buffer.from('hi') })), 'invalid_input');
+});
+
+test('accepting moves to plan_accepted; start_implementation returns the plan and answers', () => {
+  const d = setup();
+  const t = waitingTask(d);
+  const [q1, q2] = questionIds(d, t.id);
+  d.saveAnswer(q1, 'Safari only');
+  d.saveAnswer(q2, 'Yes, keep it');
+  d.sendMessage(t.id, 'accept', d.previewMessage(t.id, 'accept').hash);
+  assert.equal(d.getTaskDetail(t.id).task.status, 'plan_accepted');
+  const brief = d.startImplementation(t.id);
+  assert.match(brief, /1\. Reproduce/);
+  assert.match(brief, /Safari only/);
+  assert.match(brief, /Yes, keep it/);
+  assert.equal(d.getTaskDetail(t.id).task.status, 'in_progress');
+  assert.equal(d.startImplementation(t.id), brief);
+});
+
+test('a plan with no questions can be accepted directly', () => {
+  const d = setup();
+  const t = waitingTask(d, []);
+  const preview = d.previewMessage(t.id, 'accept');
+  assert.deepEqual(preview.blockers, []);
+  d.sendMessage(t.id, 'accept', preview.hash);
+  assert.equal(d.getTaskDetail(t.id).task.status, 'plan_accepted');
+});
+
+test('a mid-implementation plan change goes back to the user', () => {
+  const d = setup();
+  const t = waitingTask(d, []);
+  d.sendMessage(t.id, 'accept', d.previewMessage(t.id, 'accept').hash);
+  d.startImplementation(t.id);
+  d.submitPlan(t.id, { plan: 'v2 with a migration', questions: [], changes: 'Needs a DB migration' });
+  assert.equal(d.getTaskDetail(t.id).task.status, 'waiting_for_me');
+});
+
+test('review: submit for review, then request changes or mark done', () => {
+  const d = setup();
+  const t = waitingTask(d, []);
+  d.sendMessage(t.id, 'accept', d.previewMessage(t.id, 'accept').hash);
+  d.startImplementation(t.id);
+  d.reportProgress(t.id, 'Handler fixed');
+  assert.equal(errorCode(() => d.markDone(t.id)), 'invalid_state');
+  d.submitForReview(t.id, 'Fixed and tested on Safari');
+  assert.equal(d.getTaskDetail(t.id).task.status, 'needs_review');
+  assert.ok(d.previewMessage(t.id, 'review_changes').blockers.length > 0);
+  d.addComment(t.id, 'Still broken on iPad');
+  d.sendMessage(t.id, 'review_changes', d.previewMessage(t.id, 'review_changes').hash);
+  assert.equal(d.getTaskDetail(t.id).task.status, 'planning');
+});
+
+test('mark done from needs_review', () => {
+  const d = setup();
+  const t = waitingTask(d, []);
+  d.sendMessage(t.id, 'accept', d.previewMessage(t.id, 'accept').hash);
+  d.startImplementation(t.id);
+  d.submitForReview(t.id, 'done');
+  d.markDone(t.id);
+  assert.equal(d.getTaskDetail(t.id).task.status, 'done');
+});
+
+test('actionable lists feedback first, then accepted plans, then queued drafts; never waiting tasks', () => {
+  const d = setup();
+  const queued = queuedTask(d, 'queued');
+  const waiting = waitingTask(d);
+  const accepted = waitingTask(d, []);
+  d.sendMessage(accepted.id, 'accept', d.previewMessage(accepted.id, 'accept').hash);
+  const feedback = waitingTask(d);
+  d.addComment(feedback.id, 'redo');
+  d.sendMessage(feedback.id, 'revise', d.previewMessage(feedback.id, 'revise').hash);
+  const ids = d.actionable('demo').map((a) => a.task_id);
+  assert.deepEqual(ids, [feedback.id, accepted.id, queued.id]);
+  assert.ok(!ids.includes(waiting.id));
+});
+
+test('waitForActivity resolves when a task is released', async () => {
+  const d = setup();
+  const t = d.createTask({ project: 'demo', kind: 'issue', title: 'later', body: '' });
+  const pending = d.waitForActivity('demo', 2000);
+  setTimeout(() => d.setReleased(t.id, true), 20);
+  const items = await pending;
+  assert.deepEqual(items.map((i) => i.task_id), [t.id]);
+});
+
+test('waitForActivity returns an empty list on timeout', async () => {
+  const d = setup();
+  const items = await d.waitForActivity('demo', 30);
+  assert.deepEqual(items, []);
+});

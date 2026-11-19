@@ -1,0 +1,21 @@
+Build a first version of a product-management app for my software work with Claude Code.
+
+Goal
+I plan product work in a web UI. I create tasks (text, screenshots, later video). Claude Code uses an MCP connection to this app, picks the next task, writes a plan with follow-up questions, and waits. I review the plan in the UI. If I don't understand a question, a helper AI in the app (with full task and plan context) explains it and can suggest an answer, but I always send the final text. I can leave comments when I disagree. Claude updates the plan from those comments. When I have accepted the plan and answered every question, Claude Code pulls that data and continues implementation. If I am away or a plan is waiting on me, Claude may start planning other tasks in the background. Later changes go back to me the same way. While Claude works, I test the product and write new improvement tasks.
+
+What to build now (keep it small)
+1. A simple web app where I can create, list, and open tasks, attach images, write comments, see the current plan and questions, answer questions, and accept or reject a plan revision.
+2. An MCP server for this app with a tight tool set, for example: list tasks, get task, submit plan (with questions), read comments and answers, mark waiting / in progress / done. Claude must only start implementation after the plan is accepted and all questions are answered.
+3. A helper in the UI that can simplify a question or draft an answer using the full context of that task. It must not send anything to Claude by itself.
+4. Clear status on each task: draft, planning, waiting for me, plan accepted, in progress, needs review, done.
+
+Rules
+- Do not invent a large PM suite. No design-tool integrations (no Nano Banana or similar) in this version.
+- Video attachments can be a later step if images and text work first.
+- Do not auto-execute a plan or a new revision until I accept it in the UI.
+- While waiting for my answers, Claude may plan a different task, not silently change the waiting plan.
+- I must always see exactly what will be sent back to Claude Code.
+- Ask me only the decisions you cannot make safely yourself. Propose a simple stack and file layout, then implement after I accept the plan.
+
+Success
+I can create two tasks, Claude plans one and waits on questions, I comment and answer in the UI, Claude updates the plan, I accept it, and Claude can pull the accepted plan and answers through MCP.

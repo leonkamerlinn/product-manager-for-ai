@@ -1,0 +1,171 @@
+// REST API for the web UI.
+import express, { Router, type Request, type Response, type NextFunction } from 'express';
+import { DomainError, IMAGE_TYPES, MAX_IMAGE_BYTES, type ChangeEvent, type Domain } from './domain/tasks.ts';
+import type { MessageKind } from './domain/types.ts';
+import { buildHelperPrompt, parseSuggestion, type HelperMode, type HelperRunner } from './helper.ts';
+
+const HTTP_STATUS: Record<string, number> = {
+  not_found: 404,
+  invalid_input: 400,
+  invalid_state: 409,
+  conflict: 412,
+};
+
+function id(req: Request, name = 'id'): number {
+  const n = Number(req.params[name]);
+  if (!Number.isInteger(n) || n <= 0) throw new DomainError('invalid_input', `Invalid ${name}.`);
+  return n;
+}
+
+function messageKind(value: unknown): MessageKind {
+  if (value === 'revise' || value === 'accept' || value === 'review_changes') return value;
+  throw new DomainError('invalid_input', 'kind must be revise, accept or review_changes.');
+}
+
+export function apiRouter(domain: Domain, helper: HelperRunner): Router {
+  const r = Router();
+
+  r.get('/projects', (_req, res) => {
+    res.json(domain.listProjects());
+  });
+
+  r.get('/projects/:name/tasks', (req, res) => {
+    res.json(domain.listTasks(String(req.params.name)));
+  });
+
+  r.post('/tasks', (req, res) => {
+    const { project, kind, title, body, released } = req.body ?? {};
+    res.status(201).json(domain.createTask({ project, kind, title, body, released: !!released }));
+  });
+
+  r.get('/tasks/:id', (req, res) => {
+    res.json(domain.getTaskDetail(id(req)));
+  });
+
+  r.patch('/tasks/:id', (req, res) => {
+    const { title, body, kind } = req.body ?? {};
+    res.json(domain.updateTask(id(req), { title, body, kind }));
+  });
+
+  r.post('/tasks/:id/release', (req, res) => {
+    res.json(domain.setReleased(id(req), req.body?.released !== false));
+  });
+
+  r.delete('/tasks/:id', (req, res) => {
+    domain.deleteTask(id(req));
+    res.status(204).end();
+  });
+
+  r.post(
+    '/tasks/:id/attachments',
+    express.raw({ type: Object.keys(IMAGE_TYPES), limit: MAX_IMAGE_BYTES }),
+    (req, res) => {
+      if (!Buffer.isBuffer(req.body)) {
+        throw new DomainError('invalid_input', 'Only PNG, JPEG, GIF and WebP images are supported.');
+      }
+      let filename = 'image';
+      try {
+        filename = decodeURIComponent(String(req.headers['x-filename'] ?? 'image'));
+      } catch {
+        // keep the default name
+      }
+      const mime = String(req.headers['content-type']).split(';')[0].trim();
+      res.status(201).json(domain.addAttachment(id(req), { filename, mime, data: req.body }));
+    },
+  );
+
+  r.get('/attachments/:id/file', (req, res) => {
+    const a = domain.getAttachment(id(req));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.type(a.mime).sendFile(a.path);
+  });
+
+  r.delete('/attachments/:id', (req, res) => {
+    domain.deleteAttachment(id(req));
+    res.status(204).end();
+  });
+
+  r.put('/questions/:id/answer', (req, res) => {
+    res.json({ answer: domain.saveAnswer(id(req), String(req.body?.text ?? '')) });
+  });
+
+  r.post('/tasks/:id/comments', (req, res) => {
+    res.status(201).json(domain.addComment(id(req), String(req.body?.body ?? '')));
+  });
+
+  r.patch('/comments/:id', (req, res) => {
+    res.json(domain.updateComment(id(req), String(req.body?.body ?? '')));
+  });
+
+  r.delete('/comments/:id', (req, res) => {
+    domain.deleteComment(id(req));
+    res.status(204).end();
+  });
+
+  r.get('/tasks/:id/preview', (req, res) => {
+    res.json(domain.previewMessage(id(req), messageKind(req.query.kind)));
+  });
+
+  r.post('/tasks/:id/send', (req, res) => {
+    res.json(domain.sendMessage(id(req), messageKind(req.body?.kind), String(req.body?.hash ?? '')));
+  });
+
+  r.post('/tasks/:id/done', (req, res) => {
+    res.json(domain.markDone(id(req)));
+  });
+
+  r.get('/tasks/:id/claude-view', (req, res) => {
+    res.json(domain.claudeView(id(req)));
+  });
+
+  r.post('/tasks/:id/helper', async (req, res) => {
+    const mode = req.body?.mode as HelperMode;
+    if (!['explain', 'suggest', 'ask'].includes(mode)) throw new DomainError('invalid_input', 'mode must be explain, suggest or ask.');
+    const history = Array.isArray(req.body?.history) ? req.body.history.slice(-12) : undefined;
+    const questionId = req.body?.questionId ? Number(req.body.questionId) : undefined;
+    const { prompt, images } = buildHelperPrompt(domain, id(req), { mode, questionId, message: req.body?.message, history });
+    try {
+      const text = await helper(prompt, images);
+      res.json(mode === 'suggest' ? { text, ...parseSuggestion(text) } : { text });
+    } catch (e) {
+      res.status(502).json({ error: 'helper_failed', message: (e as Error).message });
+    }
+  });
+
+  // Live updates for the UI.
+  r.get('/events', (req, res) => {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+    });
+    res.write(': connected\n\n');
+    const onChange = (e: ChangeEvent) => res.write(`data: ${JSON.stringify(e)}\n\n`);
+    const ping = setInterval(() => res.write(': ping\n\n'), 25_000);
+    domain.events.on('change', onChange);
+    req.on('close', () => {
+      clearInterval(ping);
+      domain.events.off('change', onChange);
+    });
+  });
+
+  r.use((_req, res) => {
+    res.status(404).json({ error: 'not_found', message: 'No such API route.' });
+  });
+
+  r.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof DomainError) {
+      res.status(HTTP_STATUS[err.code] ?? 400).json({ error: err.code, message: err.message });
+      return;
+    }
+    const e = err as { type?: string; status?: number; message?: string };
+    if (e?.type === 'entity.too.large') {
+      res.status(413).json({ error: 'too_large', message: 'Images must be 10 MB or smaller.' });
+      return;
+    }
+    console.error(err);
+    res.status(e?.status ?? 500).json({ error: 'server_error', message: e?.message ?? 'Unexpected error.' });
+  });
+
+  return r;
+}

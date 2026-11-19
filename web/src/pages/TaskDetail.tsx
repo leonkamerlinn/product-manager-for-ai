@@ -1,0 +1,290 @@
+import { useRef, useState } from 'react';
+import { api, fileUrl, useLoad } from '../api.ts';
+import { go, href } from '../App.tsx';
+import { KindTag, StatusBadge } from '../components/Status.tsx';
+import { Markdown, when } from '../components/Markdown.tsx';
+import { QuestionCard } from '../components/QuestionCard.tsx';
+import { ReplyPanel } from '../components/ReplyPanel.tsx';
+import { Comments } from '../components/Comments.tsx';
+import type { ClaudeView, MessageKind, RevisionDetail, TaskDetail } from '../../../server/domain/types.ts';
+
+function explain(d: TaskDetail): string {
+  const { task } = d;
+  const latest = d.revisions.at(-1);
+  const answered = latest?.questions.filter((q) => q.answer?.text.trim()).length ?? 0;
+  switch (task.status) {
+    case 'draft':
+      return task.released
+        ? 'Queued. Claude picks it up next and writes a plan.'
+        : "Only you can see this draft. Send it to Claude when it's ready.";
+    case 'planning':
+      return d.revisions.length
+        ? d.messages.at(-1)?.delivered_at
+          ? 'Claude read your reply and is revising the plan.'
+          : "Claude hasn't read your reply yet."
+        : 'Claude is reading the task and writing a plan.';
+    case 'waiting_for_me':
+      return latest!.questions.length
+        ? `Plan revision ${latest!.number} is ready. ${answered} of ${latest!.questions.length} questions answered.`
+        : `Plan revision ${latest!.number} is ready. No questions this time.`;
+    case 'plan_accepted':
+      return 'You accepted the plan. Claude starts implementing when it picks this up.';
+    case 'in_progress':
+      return 'Claude is implementing the accepted plan.';
+    case 'needs_review':
+      return "Claude says it's done. Test it, then mark it done or request changes.";
+    case 'done':
+      return 'Done.';
+  }
+}
+
+const REV_STATE: Record<string, string> = {
+  open: 'waiting for you',
+  accepted: 'accepted',
+  changes_requested: 'changes requested',
+  superseded: 'superseded',
+};
+
+const MSG_LABEL: Record<MessageKind, string> = {
+  revise: 'You requested changes',
+  accept: 'You accepted the plan',
+  review_changes: 'You requested changes after review',
+};
+
+/** Local answer drafts, saved shortly after you stop typing. */
+function useAnswerDrafts() {
+  const [local, setLocal] = useState<Record<number, string>>({});
+  const [error, setError] = useState<string | null>(null);
+  const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
+  const pending = useRef(new Map<number, string>());
+  const inflight = useRef(new Set<Promise<unknown>>());
+
+  function save(qid: number) {
+    const text = pending.current.get(qid);
+    if (text === undefined) return;
+    pending.current.delete(qid);
+    const p = api
+      .saveAnswer(qid, text)
+      .then(() => setError(null))
+      .catch((e: Error) => setError(e.message));
+    inflight.current.add(p);
+    void p.finally(() => inflight.current.delete(p));
+  }
+
+  function change(qid: number, text: string) {
+    setLocal((prev) => ({ ...prev, [qid]: text }));
+    pending.current.set(qid, text);
+    clearTimeout(timers.current.get(qid));
+    timers.current.set(
+      qid,
+      setTimeout(() => save(qid), 500),
+    );
+  }
+
+  async function flush() {
+    for (const [qid, t] of timers.current) {
+      clearTimeout(t);
+      save(qid);
+    }
+    timers.current.clear();
+    await Promise.all(inflight.current);
+  }
+
+  return { local, change, flush, error };
+}
+
+export function TaskDetailPage({ id }: { id: number }) {
+  const { data: d, error } = useLoad(() => api.task(id), [id]);
+  const answers = useAnswerDrafts();
+  const [selectedRev, setSelectedRev] = useState<number | null>(null);
+  const [view, setView] = useState<ClaudeView | null>(null);
+
+  if (error) return <p className="error">{error}</p>;
+  if (!d) return <p className="muted">Loading…</p>;
+
+  const { task } = d;
+  const latest = d.revisions.at(-1);
+  const rev: RevisionDetail | undefined = d.revisions.find((r) => r.number === selectedRev) ?? latest;
+  const editable = rev?.state === 'open' && task.status === 'waiting_for_me';
+  const reviewSummary = d.progress.filter((p) => p.kind === 'review_summary').at(-1);
+  const notes = d.progress.filter((p) => p.kind === 'note');
+
+  async function toggleView(open: boolean) {
+    setView(open ? await api.claudeView(task.id) : null);
+  }
+
+  return (
+    <div className="task-page">
+      <div className="task-main">
+        <a className="back" href={href.project(d.project.name)}>
+          {d.project.name}
+        </a>
+        <header className="task-head">
+          <div className="task-tags">
+            <KindTag kind={task.kind} />
+            <span className="muted">#{task.id}</span>
+            <StatusBadge status={task.status} released={!!task.released} />
+          </div>
+          <h1>{task.title}</h1>
+          <p className="status-line">{explain(d)}</p>
+        </header>
+
+        {task.status === 'draft' && (
+          <div className="draft-actions">
+            {task.released ? (
+              <button type="button" className="button" onClick={() => api.release(task.id, false)}>
+                Hold back
+              </button>
+            ) : (
+              <button type="button" className="button primary" onClick={() => api.release(task.id, true)}>
+                Send to Claude
+              </button>
+            )}
+            <a className="button" href={href.edit(task.id)}>
+              Edit
+            </a>
+            <button
+              type="button"
+              className="button danger"
+              onClick={async () => {
+                if (window.confirm('Delete this draft?')) {
+                  await api.deleteTask(task.id);
+                  go(href.project(d.project.name));
+                }
+              }}
+            >
+              Delete
+            </button>
+          </div>
+        )}
+
+        <section className="block">
+          <h2>Description</h2>
+          {task.body.trim() ? <Markdown>{task.body}</Markdown> : <p className="muted">No description.</p>}
+          {d.attachments.length > 0 && (
+            <ul className="images">
+              {d.attachments.map((a) => (
+                <li key={a.id}>
+                  <a href={fileUrl(a.id)} target="_blank" rel="noreferrer">
+                    <img src={fileUrl(a.id)} alt={a.filename} />
+                  </a>
+                  <span className="small muted">{a.filename}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        {rev && (
+          <section className="block plan">
+            <div className="plan-head">
+              <h2>Plan</h2>
+              {d.revisions.length > 1 && (
+                <div className="revs" role="tablist" aria-label="Plan revisions">
+                  {d.revisions.map((r) => (
+                    <button
+                      key={r.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={r.id === rev.id}
+                      className={r.id === rev.id ? 'chip on' : 'chip'}
+                      onClick={() => setSelectedRev(r.number === latest?.number ? null : r.number)}
+                    >
+                      Revision {r.number}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <p className="muted small">
+              Revision {rev.number}, {REV_STATE[rev.state]}, {when(rev.created_at)}
+            </p>
+            {rev.changes && (
+              <div className="changes">
+                <h3>What changed</h3>
+                <Markdown>{rev.changes}</Markdown>
+              </div>
+            )}
+            <Markdown>{rev.plan}</Markdown>
+
+            {rev.questions.length > 0 && (
+              <div className="questions">
+                <h3>Questions from Claude</h3>
+                {rev.questions.map((q) => (
+                  <QuestionCard
+                    key={q.id}
+                    taskId={task.id}
+                    question={q}
+                    editable={editable}
+                    value={answers.local[q.id] ?? q.answer?.text ?? ''}
+                    onChange={(t) => answers.change(q.id, t)}
+                  />
+                ))}
+                {answers.error && <p className="error">{answers.error}</p>}
+                {editable && <p className="muted small">Answers save as drafts while you type. Claude sees them only when you send your reply.</p>}
+              </div>
+            )}
+          </section>
+        )}
+
+        {(notes.length > 0 || reviewSummary) && (
+          <section className="block">
+            <h2>Progress from Claude</h2>
+            <ul className="progress">
+              {d.progress.map((p) => (
+                <li key={p.id} className={p.kind === 'review_summary' ? 'summary' : ''}>
+                  <span className="muted small">
+                    {when(p.created_at)}
+                    {p.kind === 'review_summary' ? ', ready for review' : ''}
+                  </span>
+                  <Markdown>{p.text}</Markdown>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {(task.status !== 'draft' || task.released) && (
+          <details className="block claude-view" onToggle={(e) => toggleView((e.target as HTMLDetailsElement).open)}>
+            <summary>What Claude sees</summary>
+            {view ? (
+              <>
+                <p className="muted small">The full text Claude gets from get_task, plus the images below.</p>
+                <pre className="outbox-text">{view.text}</pre>
+              </>
+            ) : (
+              <p className="muted">Loading…</p>
+            )}
+          </details>
+        )}
+      </div>
+
+      <aside className="task-side">
+        <ReplyPanel detail={d} flush={answers.flush} />
+        {(task.status === 'waiting_for_me' || task.status === 'needs_review') && (
+          <Comments taskId={task.id} comments={d.comments} label={task.status === 'waiting_for_me' ? 'Comments on the plan' : 'What needs to change'} />
+        )}
+        {d.messages.length > 0 && (
+          <section className="sent">
+            <h2>Sent to Claude</h2>
+            <ul>
+              {[...d.messages].reverse().map((m) => (
+                <li key={m.id}>
+                  <details>
+                    <summary>
+                      <span>{MSG_LABEL[m.kind]}</span>
+                      <span className="muted small">
+                        {when(m.created_at)}. {m.delivered_at ? `Claude read it ${when(m.delivered_at)}.` : 'Not read yet.'}
+                      </span>
+                    </summary>
+                    <pre className="outbox-text">{m.body}</pre>
+                  </details>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+      </aside>
+    </div>
+  );
+}
