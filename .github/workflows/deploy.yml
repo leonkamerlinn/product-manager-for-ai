@@ -78,26 +78,51 @@ jobs:
 
       # Into a fresh directory of the deployer's own (mktemp -d: random name, 0700); root checks it
       # is still that, copies it into a root-owned directory and installs from that copy.
+      # OS Login over IAP sometimes refuses one of several SSH calls in a row (publickey), so the
+      # whole sequence is retried with a fresh upload directory; install is idempotent.
       - name: Ship deploy/vm to the VM
         run: |
           read -ra over_iap <<<"$SSH_FLAGS"
-          upload=$(gcloud compute ssh "$VM" "${over_iap[@]}" --command 'mktemp -d /tmp/pm-upload.XXXXXXXXXX' | tail -n 1)
-          if [[ ! $upload =~ ^/tmp/pm-upload\.[A-Za-z0-9]{10}$ ]]; then
-            echo "::error::No upload directory on the VM ('$upload')."
-            exit 1
-          fi
-          gcloud compute scp --recurse deploy/vm "$VM:$upload/" "${over_iap[@]}"
-          gcloud compute ssh "$VM" "${over_iap[@]}" --command "set -e; u=$upload; test ! -L \$u; test \"\$(stat -c %u:%a \$u)\" = \"\$(id -u):700\"; r=\$(sudo mktemp -d /tmp/pm-root.XXXXXXXXXX); sudo cp -R \$u/vm/. \$r/; sudo chown -R 0:0 \$r; sudo chmod -R go-w \$r; rm -rf \$u; sudo /bin/bash \$r/bin/pm-deploy.sh install \$r || { sudo rm -rf \$r; exit 1; }"
+          ship() {
+            local upload
+            upload=$(gcloud compute ssh "$VM" "${over_iap[@]}" --command 'mktemp -d /tmp/pm-upload.XXXXXXXXXX' | tail -n 1)
+            if [[ ! $upload =~ ^/tmp/pm-upload\.[A-Za-z0-9]{10}$ ]]; then
+              echo "No upload directory on the VM ('$upload')."
+              return 1
+            fi
+            gcloud compute scp --recurse deploy/vm "$VM:$upload/" "${over_iap[@]}" || return 1
+            gcloud compute ssh "$VM" "${over_iap[@]}" --command "set -e; u=$upload; test ! -L \$u; test \"\$(stat -c %u:%a \$u)\" = \"\$(id -u):700\"; r=\$(sudo mktemp -d /tmp/pm-root.XXXXXXXXXX); sudo cp -R \$u/vm/. \$r/; sudo chown -R 0:0 \$r; sudo chmod -R go-w \$r; rm -rf \$u; sudo /bin/bash \$r/bin/pm-deploy.sh install \$r || { sudo rm -rf \$r; exit 1; }" || return 1
+          }
+          for attempt in 1 2 3; do
+            if ship; then exit 0; fi
+            echo "::warning::Shipping deploy/vm failed (attempt $attempt of 3)."
+            sleep $((attempt * 15))
+          done
+          echo "::error::Could not ship deploy/vm to the VM."
+          exit 1
 
+      # Retried only when SSH failed before pm-deploy.sh printed anything (nothing ran on the VM).
       - name: Deploy on the VM
         timeout-minutes: 20
         env:
           IMAGE_REF: ${{ steps.image.outputs.ref }}
         run: |
-          set -o pipefail
           read -ra over_iap <<<"$SSH_FLAGS"
-          out=$(gcloud compute ssh "$VM" "${over_iap[@]}" --command \
-            "sudo timeout -k 30 1080 /bin/bash /var/lib/pm/release/bin/pm-deploy.sh deploy '$IMAGE_REF'" | tee /dev/stderr)
+          err=$(mktemp)
+          for attempt in 1 2 3; do
+            status=0
+            out=$(gcloud compute ssh "$VM" "${over_iap[@]}" --command \
+              "sudo timeout -k 30 1080 /bin/bash /var/lib/pm/release/bin/pm-deploy.sh deploy '$IMAGE_REF'" 2>"$err") || status=$?
+            cat "$err" >&2
+            printf '%s\n' "$out"
+            if ((status == 0)) || grep -q '\[pm-deploy\]' "$err"; then break; fi
+            echo "::warning::SSH to the VM failed before the deploy started (exit $status, attempt $attempt of 3)."
+            sleep $((attempt * 15))
+          done
+          if ((status != 0)); then
+            echo "::error::The deploy on the VM failed (exit $status)."
+            exit "$status"
+          fi
           line=$(grep -E '^PM_DEPLOY ' <<<"$out" | tail -n 1 || true)
           if [[ -z $line ]]; then
             echo "::error::The VM did not report the deploy (no PM_DEPLOY line)."
