@@ -11,6 +11,7 @@ import type { AddressInfo } from 'node:net';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { startServer } from '../server/app.ts';
+import { clientKey } from '../server/auth.ts';
 
 const PASSWORD = 'correct horse battery staple';
 const CALLBACK = 'https://claude.ai/api/mcp/auth_callback';
@@ -232,6 +233,28 @@ test('the UI and API need the owner login; health does not', async () => {
   const out = await fetch(`${base}/logout`, { method: 'POST', headers: { cookie }, ...noFollow });
   assert.equal(out.status, 303);
   assert.equal((await fetch(`${base}/api/projects`, { headers: { cookie } })).status, 401);
+});
+
+test('no page can be framed', async () => {
+  for (const path of ['/login', '/healthz', '/']) {
+    const r = await fetch(`${base}${path}`, noFollow);
+    assert.equal(r.headers.get('x-frame-options'), 'DENY', path);
+    assert.match(r.headers.get('content-security-policy') ?? '', /frame-ancestors 'none'/, path);
+  }
+  const clientId = await register();
+  const q = new URLSearchParams({ response_type: 'code', client_id: clientId, redirect_uri: CALLBACK, code_challenge: pkce().challenge, code_challenge_method: 'S256' });
+  const consent = await fetch(`${base}/authorize?${q}`, noFollow);
+  assert.equal(consent.headers.get('x-frame-options'), 'DENY');
+  assert.ok((await consent.text()).includes(CALLBACK), 'the full return URL is shown');
+});
+
+test('failures count per IPv4 address or IPv6 /64', () => {
+  assert.equal(clientKey('203.0.113.7'), '203.0.113.7');
+  assert.equal(clientKey('::ffff:203.0.113.7'), '203.0.113.7');
+  assert.equal(clientKey('2001:db8:1:2:aaaa::1'), '2001:db8:1:2::/64');
+  assert.equal(clientKey('2001:db8:1:2:ffff:ffff:ffff:ffff'), '2001:db8:1:2::/64');
+  assert.equal(clientKey('2001:db8::1'), '2001:db8:0:0::/64');
+  assert.equal(clientKey(undefined), 'unknown');
 });
 
 test('other hosts are refused', async () => {

@@ -56,6 +56,14 @@ export async function startServer(opts: StartOptions = {}): Promise<Server> {
 
   const app = express();
   app.disable('x-powered-by');
+  // No page of this app may be framed (the login and OAuth consent pages above all).
+  app.use((_req, res, next) => {
+    res.set('X-Frame-Options', 'DENY');
+    res.set('Content-Security-Policy', "frame-ancestors 'none'");
+    res.set('X-Content-Type-Options', 'nosniff');
+    res.set('Referrer-Policy', 'same-origin');
+    next();
+  });
   const mcpNotAllowed = (_req: Request, res: Response) => {
     res.status(405).set('Allow', 'POST').json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed.' }, id: null });
   };

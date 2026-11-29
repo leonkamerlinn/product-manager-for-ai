@@ -22,6 +22,8 @@ const PENDING_TTL_MS = 10 * 60 * 1000;
 const MAX_PENDING = 50;
 const MAX_FAILURES = 10;
 const FAILURE_WINDOW_MS = 15 * 60 * 1000;
+const MAX_TRACKED_CLIENTS = 10_000;
+const FAILURE_DELAY_MS = 400;
 const SESSION_COOKIE = 'pm_session';
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -40,6 +42,21 @@ function cookies(req: Request): Record<string, string> {
   }
   return out;
 }
+
+/** The rate-limit key of a client: its IPv4 address, or its IPv6 /64 (one host usually holds a whole /64). */
+export function clientKey(ip: string | undefined): string {
+  if (!ip) return 'unknown';
+  const v4 = ip.match(/^(?:::ffff:)?(\d{1,3}(?:\.\d{1,3}){3})$/i);
+  if (v4) return v4[1];
+  if (!ip.includes(':')) return ip;
+  const [head, tail = ''] = ip.toLowerCase().split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const groups = [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+  return groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, '')).join(':') + '::/64';
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** A same-site path to return to after login; anything else goes home. */
 function safeNext(value: unknown): string {
@@ -97,24 +114,36 @@ export function createAuth({ db, publicUrl, ownerPassword }: AuthOptions): Auth 
   const secure = publicUrl.protocol === 'https:';
   const passwordDigest = createHash('sha256').update(ownerPassword).digest();
 
-  // ---------- password checks, with a per-IP failure limit ----------
+  // ---------- password checks, with a failure limit per client (IPv4 address or IPv6 /64) ----------
   const failures = new Map<string, { count: number; reset: number }>();
-  function blocked(ip: string): boolean {
-    const f = failures.get(ip);
+  function blocked(key: string): boolean {
+    const f = failures.get(key);
     if (!f || f.reset < Date.now()) return false;
     return f.count >= MAX_FAILURES;
   }
-  function checkPassword(ip: string, candidate: unknown): boolean {
+  /** Bounded without ever lifting a lockout early: expired entries go first, then the oldest unlocked ones. */
+  function trim() {
+    if (failures.size <= MAX_TRACKED_CLIENTS) return;
+    const t = Date.now();
+    for (const [k, f] of failures) if (f.reset < t) failures.delete(k);
+    for (const [k, f] of failures) {
+      if (failures.size <= MAX_TRACKED_CLIENTS) break;
+      if (f.count < MAX_FAILURES) failures.delete(k);
+    }
+  }
+  /** Checks the password; a wrong one counts against the client and answers after a short delay. */
+  async function checkPassword(key: string, candidate: unknown): Promise<boolean> {
     const ok = timingSafeEqual(createHash('sha256').update(String(candidate ?? '')).digest(), passwordDigest);
     if (ok) {
-      failures.delete(ip);
-    } else {
-      const f = failures.get(ip);
-      if (!f || f.reset < Date.now()) failures.set(ip, { count: 1, reset: Date.now() + FAILURE_WINDOW_MS });
-      else f.count++;
-      if (failures.size > 10_000) failures.clear();
+      failures.delete(key);
+      return true;
     }
-    return ok;
+    const f = failures.get(key);
+    if (!f || f.reset < Date.now()) failures.set(key, { count: 1, reset: Date.now() + FAILURE_WINDOW_MS });
+    else f.count++;
+    trim();
+    await sleep(FAILURE_DELAY_MS);
+    return false;
   }
 
   // ---------- storage ----------
@@ -241,16 +270,11 @@ export function createAuth({ db, publicUrl, ownerPassword }: AuthOptions): Auth 
   };
 
   function consentPage(id: string, clientName: string, redirectUri: string, error?: string): string {
-    let target = redirectUri;
-    try {
-      target = new URL(redirectUri).host || redirectUri;
-    } catch {
-      // keep the raw value
-    }
     return page(
       'Connect',
       `<h1>Connect to Plan desk</h1>
-<p><strong>${escapeHtml(clientName)}</strong> wants to read and plan your tasks. It returns to <strong>${escapeHtml(target)}</strong>.</p>
+<p><strong>${escapeHtml(clientName)}</strong> wants to read and plan your tasks.</p>
+<p>After you allow it, you go back to <strong style="word-break:break-all">${escapeHtml(redirectUri)}</strong>. Only continue if you started this connection yourself.</p>
 <form method="post" action="/oauth/approve">
 <input type="hidden" name="request" value="${escapeHtml(id)}">
 <label for="password">Owner password</label>
@@ -326,14 +350,14 @@ ${error ? `<p class="error">${escapeHtml(error)}</p>` : ''}
     res.type('html').send(loginPage(safeNext(req.query.next)));
   });
 
-  router.post('/login', noStore, form, (req, res) => {
+  router.post('/login', noStore, form, async (req, res) => {
     const next = safeNext(req.body?.next);
-    const ip = req.ip ?? 'unknown';
+    const ip = clientKey(req.ip);
     if (blocked(ip)) {
       res.status(429).type('html').send(loginPage(next, 'Too many wrong passwords. Try again in 15 minutes.'));
       return;
     }
-    if (!checkPassword(ip, req.body?.password)) {
+    if (!(await checkPassword(ip, req.body?.password))) {
       res.status(401).type('html').send(loginPage(next, 'Wrong password.'));
       return;
     }
@@ -349,7 +373,7 @@ ${error ? `<p class="error">${escapeHtml(error)}</p>` : ''}
     res.set('Set-Cookie', cookie('', 0)).redirect(303, '/login');
   });
 
-  router.post('/oauth/approve', noStore, form, (req, res) => {
+  router.post('/oauth/approve', noStore, form, async (req, res) => {
     const id = String(req.body?.request ?? '');
     const p = pending.get(id);
     if (!p || p.expires < Date.now()) {
@@ -366,13 +390,23 @@ ${error ? `<p class="error">${escapeHtml(error)}</p>` : ''}
       res.redirect(302, back.href);
       return;
     }
-    const ip = req.ip ?? 'unknown';
+    const ip = clientKey(req.ip);
     if (blocked(ip)) {
       res.status(429).type('html').send(consentPage(id, p.clientName, p.params.redirectUri, 'Too many wrong passwords. Try again in 15 minutes.'));
       return;
     }
-    if (!checkPassword(ip, req.body?.password)) {
+    if (!(await checkPassword(ip, req.body?.password))) {
+      // The request may have expired or been used while we waited.
+      if (!pending.has(id)) {
+        res.status(400).type('html').send(page('Expired', '<h1>This request expired</h1><p>Start connecting again from your app.</p>'));
+        return;
+      }
       res.status(401).type('html').send(consentPage(id, p.clientName, p.params.redirectUri, 'Wrong password.'));
+      return;
+    }
+    // One code per request, even if the form is sent twice.
+    if (pending.get(id) !== p) {
+      res.status(400).type('html').send(page('Expired', '<h1>This request expired</h1><p>Start connecting again from your app.</p>'));
       return;
     }
     pending.delete(id);
