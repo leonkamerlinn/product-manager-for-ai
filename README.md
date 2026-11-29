@@ -1,8 +1,29 @@
 # Plan desk
 
-A small local app for planning software work with Claude Code. You write issues and features (with screenshots). Claude Code connects over MCP, writes a plan with questions, and waits. You answer, comment and accept in the browser. Claude only implements after you accept.
+[![CI and deploy](https://github.com/leonkamerlinn/product-manager-for-ai/actions/workflows/deploy.yml/badge.svg)](https://github.com/leonkamerlinn/product-manager-for-ai/actions/workflows/deploy.yml)
 
-## Run it
+A small app for planning software work with Claude. You write issues and features (with screenshots). Claude connects over MCP, writes a plan with questions, and waits. You answer, comment and accept in the browser. Claude only implements after you accept.
+
+It runs two ways:
+- **Hosted** at **https://pm-34-7-55-228.sslip.io**. Every push to `main` deploys there. You sign in with the owner password; Claude connects with OAuth, as a claude.ai connector or from the Claude Code CLI.
+- **Locally** at `http://127.0.0.1:4317`, with no login.
+
+## Use the hosted app
+
+1. Get the owner password:
+   ```sh
+   gcloud secrets versions access latest --secret pm-owner-password --project project-57147346-010b-465c-a23
+   ```
+2. Open https://pm-34-7-55-228.sslip.io and sign in.
+3. Connect Claude, once per client. The first time, a page asks for the owner password to approve that client.
+   - **claude.ai and Claude Code on the web:** Settings → Connectors → Add custom connector, URL `https://pm-34-7-55-228.sslip.io/mcp`, then Connect. Enable the connector in a session to use its tools.
+   - **Claude Code CLI:**
+     ```sh
+     claude mcp add --transport http --scope user pm https://pm-34-7-55-228.sslip.io/mcp
+     ```
+     Then run `/mcp`, pick `pm` and choose Authenticate.
+
+## Run it locally
 
 Needs Node 24+.
 
@@ -11,17 +32,21 @@ npm install
 npm start            # builds the UI and serves http://127.0.0.1:4317
 ```
 
-For UI work, `npm run dev` serves the same port with hot reload.
+For UI work, `npm run dev` serves the same port with hot reload. The helper needs `OPENROUTER_API_KEY` in the environment (see [Helper](#helper)).
 
-Data lives in `data/` (SQLite database and uploaded images). Delete that folder to start fresh. Locally, the server only listens on 127.0.0.1, refuses other hosts and cross-site requests, and has no login. For a server, see [Public mode](#public-mode-a-server).
+Data lives in `data/` (SQLite database and uploaded images). Delete that folder to start fresh. Locally, the server only listens on 127.0.0.1, refuses other hosts and cross-site requests, and has no login.
 
-## Connect Claude Code (once)
+Connect Claude Code once:
 
 ```sh
 claude mcp add --transport http --scope user pm http://127.0.0.1:4317/mcp
 ```
 
-Then open Claude Code in any repository and run:
+The name `pm` can point at only one server per scope. To switch between the hosted and the local app, run `claude mcp remove --scope user pm` and add the other URL.
+
+## Start working
+
+Open Claude Code in any repository and run:
 
 ```
 /pm:work
@@ -35,6 +60,8 @@ Claude registers the repository as a project (named after the git root folder). 
 4. Waits.
 
 After about 25 idle minutes it stops. Run `/pm:work` again to resume.
+
+Through a claude.ai connector the `work` prompt may not show up as `/pm:work`. Then ask Claude to work through the Plan desk tasks for the repository; `list_tasks` and `wait_for_activity` give it the next allowed step.
 
 ## The loop
 
@@ -73,7 +100,7 @@ Each task page has **What Claude sees**, showing the full text Claude gets for t
 | `start_implementation` | The only way to start building. Returns the accepted plan and all your answers. |
 | `report_progress` | Adds a progress note while Claude implements. |
 | `submit_for_review` | Hands finished work to you for testing. |
-| `wait_for_activity` | Returns the next work, or waits up to 110 seconds for some. |
+| `wait_for_activity` | Returns the next work, or waits for some (`timeout_seconds`, default 100, at most 110). Use a lower value if a client cuts long calls short. |
 
 ## Helper
 
@@ -93,14 +120,7 @@ Set `PM_PUBLIC_URL` (e.g. `https://pm.example.com`) and `PM_OWNER_PASSWORD` (12+
 - `/mcp` needs an OAuth access token. MCP clients get one through OAuth 2.1 with dynamic client registration and PKCE: you approve each new client by entering the owner password once. Access tokens last an hour and refresh for 90 days;
 - only `PM_PUBLIC_URL`'s host (and localhost, for health checks) is accepted; `/healthz` is open.
 
-Other variables: `PORT` (default 4317), `PM_HOST` (default 127.0.0.1), `PM_DATA_DIR` (default `data/`).
-
-### Connect Claude to the deployed app
-
-- **claude.ai and Claude Code on the web:** Settings → Connectors → Add custom connector, URL `https://pm-34-7-55-228.sslip.io/mcp`. Click Connect and enter the owner password. Enable the connector in a cloud session to use the tools there.
-- **Claude Code CLI:** `claude mcp add --transport http --scope user pm https://pm-34-7-55-228.sslip.io/mcp`, then `/mcp` → pm → Authenticate. `/pm:work` works as before.
-
-The owner password is in Secret Manager: `gcloud secrets versions access latest --secret pm-owner-password --project project-57147346-010b-465c-a23`.
+Other variables: `PORT` (default 4317), `PM_HOST` (default 127.0.0.1), `PM_DATA_DIR` (default `data/`), `OPENROUTER_API_KEY` and `PM_HELPER_MODEL` (see [Helper](#helper)).
 
 ## Deploy
 
@@ -111,7 +131,13 @@ Every push to `main` runs `.github/workflows/deploy.yml`: typecheck, tests and b
 - `pm-app` sits on its own internal `pm-edge` network (Caddy reaches it there) and its own `pm-out` network for egress. It runs with a read-only root, no capabilities and 384 MB;
 - data lives in `/var/lib/pm/data` (SQLite and uploads). A container that does not become healthy is rolled back to the previous image.
 
-On the VM: `sudo /bin/bash /var/lib/pm/release/bin/pm-deploy.sh status`.
+Pull requests run only the checks. To redeploy without a commit, run the workflow from the Actions tab (Run workflow on `main`). Each deploy ends with a notice naming the new and the previous image, then checks the public `/healthz`.
+
+Caddy's site is changed only outside 22:00–00:05 UTC (the trading app's daily close). A deploy that changes `deploy/vm/site/` in that window still starts the new container, then fails and asks you to run it again later.
+
+On the VM:
+- `sudo /bin/bash /var/lib/pm/release/bin/pm-deploy.sh status` shows the container, the active and previous image, health and the last log lines;
+- `sudo /bin/bash /var/lib/pm/release/bin/pm-deploy.sh deploy <image@sha256:…>` runs an earlier image by hand.
 
 ## Development
 
