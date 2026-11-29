@@ -94,6 +94,21 @@ export interface Progress {
   created_at: string;
 }
 
+export const GIT_FIELDS = ['branch', 'worktree_path', 'pr_url', 'commit_sha'] as const;
+export type GitField = (typeof GIT_FIELDS)[number];
+
+/** Where Claude does the work, as it last reported it. Any field may be missing. */
+export interface GitContext {
+  branch: string | null;
+  worktree_path: string | null;
+  pr_url: string | null;
+  commit_sha: string | null;
+  updated_at: string;
+}
+
+/** Fields Claude may pass to start_implementation, report_progress and submit_for_review. */
+export type GitInput = Partial<Record<GitField, string>>;
+
 export interface QuestionWithAnswer extends Question {
   answer: Answer | null;
 }
@@ -110,6 +125,7 @@ export interface TaskDetail {
   comments: Comment[];
   messages: Message[];
   progress: Progress[];
+  git: GitContext | null;
 }
 
 export interface ActionItem {

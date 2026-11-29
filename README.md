@@ -97,10 +97,12 @@ Each task page has **What Claude sees**, showing the full text Claude gets for t
 | `get_task` | Returns the full task: description, screenshots, every revision, your messages word for word, and progress. |
 | `claim_task` | Takes a queued draft so Claude can plan it. |
 | `submit_plan` | Submits a plan revision with questions. Refused while a plan is waiting for you. |
-| `start_implementation` | The only way to start building. Returns the accepted plan and all your answers. |
-| `report_progress` | Adds a progress note while Claude implements. |
-| `submit_for_review` | Hands finished work to you for testing. |
+| `start_implementation` | The only way to start building. Returns the accepted plan and all your answers. Takes Git context (below). |
+| `report_progress` | Adds a progress note while Claude implements. Takes Git context. |
+| `submit_for_review` | Hands finished work to you for testing. Takes Git context. |
 | `wait_for_activity` | Returns the next work, or waits for some (`timeout_seconds`, default 100, at most 110). Use a lower value if a client cuts long calls short. |
+
+**Git context.** `start_implementation`, `report_progress` and `submit_for_review` take optional `branch`, `worktree_path`, `pr_url` and `commit_sha`. Each call updates the fields it passes; the others keep their value. The task page shows the branch, a link to the pull request, the commit (linked to GitHub when the PR is there) and the worktree; the task list shows the branch and the PR link. `pr_url` must be an http(s) URL, `commit_sha` 7 to 64 hex characters.
 
 ## Helper
 

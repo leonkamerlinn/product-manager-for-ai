@@ -34,6 +34,10 @@ needs_review ──(you: request changes)──▶ planning
   - Answers and comments are drafts until a message carries them. After that they're frozen.
 - **Question numbers** continue across revisions, so "Q3" always means one question. Claude is told the next number.
 
+## Git context
+
+Claude can attach where its work lives (`branch`, `worktree_path`, `pr_url`, `commit_sha`) to `start_implementation`, `report_progress` and `submit_for_review`. It is stored per task in `task_git`: each call overwrites the fields it passes and keeps the rest, so the branch from the start survives the PR link at review. The values are validated before anything is written, so a bad value refuses the whole call (no stray progress note). `pr_url` must be http(s) without credentials, because the UI renders it as a link. Claude's view and the brief show the context back to Claude, so a new session finds the worktree.
+
 ## What gets sent back
 
 A reply (`revise`, `accept`, `review_changes`) is built from your draft answers and comments:

@@ -1,7 +1,7 @@
 // Builds every text Claude receives. The UI previews use these same functions,
 // so what the user sees is byte-for-byte what MCP returns.
 import { createHash } from 'node:crypto';
-import type { Attachment, Message, MessageKind, RevisionDetail, Status, TaskDetail } from './types.ts';
+import type { Attachment, GitContext, Message, MessageKind, RevisionDetail, Status, TaskDetail } from './types.ts';
 
 export const BEGIN_MSG = '----- BEGIN MESSAGE FROM USER -----';
 export const END_MSG = '----- END MESSAGE FROM USER -----';
@@ -131,12 +131,26 @@ function renderRevision(rev: RevisionDetail): string {
   return parts.join('\n\n');
 }
 
+/** The Git context as Claude reported it, or null when it reported none. */
+export function renderGit(git: GitContext | null): string | null {
+  if (!git) return null;
+  const lines = [
+    git.branch && `- Branch: ${git.branch}`,
+    git.worktree_path && `- Worktree: ${git.worktree_path}`,
+    git.pr_url && `- Pull request: ${git.pr_url}`,
+    git.commit_sha && `- Commit: ${git.commit_sha}`,
+  ].filter(Boolean);
+  return lines.length ? `## Git (as you reported it, ${git.updated_at})\n\n${lines.join('\n')}` : null;
+}
+
 export function renderClaudeView(detail: TaskDetail, imagePath: (a: Attachment) => string, nextStep: string): string {
   const { task, project } = detail;
   const out: string[] = [];
   out.push(`# Task #${task.id} [${task.kind}] ${task.title}`);
   out.push(`Project: ${project.name}\nStatus: ${task.status}`);
   out.push(`## Description\n\n${task.body.trim() || '(no description)'}`);
+  const git = renderGit(detail.git);
+  if (git) out.push(git);
 
   if (detail.attachments.length) {
     const lines = detail.attachments.map((a) => `- ${a.filename} (${a.mime}): ${imagePath(a)}`);
@@ -172,6 +186,8 @@ export function renderBrief(detail: TaskDetail, accepted: RevisionDetail, accept
     `Project: ${project.name}\nAccepted plan: revision ${accepted.number}. Implement exactly this plan. If it must change, call submit_plan with a new revision and stop until the user accepts it.`,
   );
   out.push(`## Task description\n\n${task.body.trim() || '(no description)'}`);
+  const git = renderGit(detail.git);
+  if (git) out.push(git);
   out.push(`## Accepted plan\n\n${accepted.plan}`);
 
   const qa = detail.revisions
@@ -185,6 +201,8 @@ export function renderBrief(detail: TaskDetail, accepted: RevisionDetail, accept
   out.push(`## Questions and the user's answers\n\n${qa.length ? qa.join('\n\n') : '(no questions were asked)'}`);
   if (acceptMessage) out.push(`## The user's acceptance message (verbatim)\n\n${wrapMessage(acceptMessage)}`);
   if (detail.attachments.length) out.push('Screenshots and the full history are available with get_task.');
-  out.push('When finished, call submit_for_review with a short summary of what changed and how to test it.');
+  out.push(
+    'Tell the user where your work is: pass `branch` (and `worktree_path` if you use a worktree) to start_implementation or report_progress, and `commit_sha` and `pr_url` once they exist. When finished, call submit_for_review with a short summary of what changed and how to test it.',
+  );
   return out.join('\n\n');
 }

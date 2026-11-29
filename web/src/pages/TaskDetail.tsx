@@ -6,6 +6,7 @@ import { Markdown, when } from '../components/Markdown.tsx';
 import { QuestionCard } from '../components/QuestionCard.tsx';
 import { ReplyPanel } from '../components/ReplyPanel.tsx';
 import { Comments } from '../components/Comments.tsx';
+import { GitLine } from '../components/Git.tsx';
 import type { ClaudeView, MessageKind, RevisionDetail, TaskDetail } from '../../../server/domain/types.ts';
 
 function explain(d: TaskDetail): string {
@@ -127,6 +128,7 @@ export function TaskDetailPage({ id }: { id: number }) {
           </div>
           <h1>{task.title}</h1>
           <p className="status-line">{explain(d)}</p>
+          {d.git && <GitLine git={d.git} />}
         </header>
 
         {task.status === 'draft' && (

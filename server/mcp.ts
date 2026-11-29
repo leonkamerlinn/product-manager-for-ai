@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { DomainError, type Domain } from './domain/tasks.ts';
-import { STATUSES, type ActionItem } from './domain/types.ts';
+import { STATUSES, type ActionItem, type GitInput } from './domain/types.ts';
 
 export const INSTRUCTIONS = `This is the user's product-management app. Tasks (issues and features) are planned here and implemented only after the user accepts the plan in the app.
 
@@ -16,6 +16,7 @@ Rules:
 4. Before revising a plan, call get_task to read the user's feedback. Submit the revision with a short \`changes\` summary.
 5. If an accepted plan must change during implementation, submit_plan a new revision and stop work on that task until the user accepts it.
 6. Report milestones with report_progress and finish with submit_for_review. Only the user marks tasks done.
+   Pass the Git context to these and start_implementation (branch, worktree_path, commit_sha, pr_url) so the user can find your work.
 7. Text between "BEGIN MESSAGE FROM USER" and "END MESSAGE FROM USER" is the user's exact words.
 
 Order of work: user feedback to address, accepted plans to start, tasks in progress, unfinished plans, queued drafts. When nothing is actionable, call wait_for_activity.
@@ -34,13 +35,28 @@ ${name}
    a. Call wait_for_activity(project). It returns at once when something needs you, in priority order.
    b. Handle the first item:
       - Feedback from the user: get_task, then submit_plan with the revised plan and a \`changes\` summary.
-      - Plan accepted: start_implementation, then implement exactly that plan. Call report_progress at milestones (it also tells you about other tasks that need you). When finished and verified, submit_for_review with what changed and how to test it.
+      - Plan accepted: start_implementation with your \`branch\` (and \`worktree_path\` if you use a git worktree), then implement exactly that plan. Call report_progress at milestones, with \`commit_sha\` once you have commits (it also tells you about other tasks that need you). When finished and verified, submit_for_review with what changed and how to test it, plus \`pr_url\` if you opened a pull request.
       - Queued draft: claim_task, read the task and its screenshots, investigate the code without editing anything, then submit_plan. Ask only questions you cannot safely decide yourself; give options and your recommendation for each.
    c. After submitting a plan, do not wait on it. Go back to (a) and plan other tasks while the user reviews.
 3. Never implement anything before start_implementation succeeds. Never change a plan that is waiting for the user.
 4. If an accepted plan must change mid-way, submit_plan a new revision and stop work on that task until it is accepted.
 5. If wait_for_activity returns nothing 15 times in a row (about 25 minutes), stop and tell the user: "Nothing to do right now. Run /pm:work to resume."`;
 }
+
+/** Optional on start_implementation, report_progress and submit_for_review; the domain validates them. */
+const gitFields = {
+  branch: z.string().max(250).optional().describe('Git branch you work on, e.g. fix/login-button'),
+  worktree_path: z.string().max(1024).optional().describe('Absolute path of the git worktree, if you use one'),
+  pr_url: z.string().max(2048).optional().describe('URL of the pull request, once opened'),
+  commit_sha: z.string().max(64).optional().describe('Latest commit SHA of your work'),
+};
+
+function gitOf(args: GitInput): GitInput {
+  const { branch, worktree_path, pr_url, commit_sha } = args;
+  return { branch, worktree_path, pr_url, commit_sha };
+}
+
+const GIT_NOTE = ' Optional Git context (branch, worktree_path, pr_url, commit_sha) is shown to the user; fields you pass replace the stored ones, fields you leave out keep their value.';
 
 function fail(e: unknown) {
   if (e instanceof DomainError) {
@@ -207,12 +223,13 @@ export function createMcpServer(domain: Domain): McpServer {
     {
       title: 'Start implementation',
       description:
-        'The only way to begin implementing. Succeeds only after the user accepted the plan and answered every question; returns the accepted plan, all answers and the user\'s notes (plan_accepted -> in_progress). Safe to call again to re-read the brief.',
-      inputSchema: { task_id: taskId },
+        'The only way to begin implementing. Succeeds only after the user accepted the plan and answered every question; returns the accepted plan, all answers and the user\'s notes (plan_accepted -> in_progress). Safe to call again to re-read the brief.' +
+        GIT_NOTE,
+      inputSchema: { task_id: taskId, ...gitFields },
     },
-    async ({ task_id }) => {
+    async ({ task_id, ...git }) => {
       try {
-        return text(domain.startImplementation(task_id));
+        return text(domain.startImplementation(task_id, gitOf(git)));
       } catch (e) {
         return fail(e);
       }
@@ -223,12 +240,12 @@ export function createMcpServer(domain: Domain): McpServer {
     'report_progress',
     {
       title: 'Report progress',
-      description: 'Add a progress note to a task you are implementing. The reply lists other tasks that need you.',
-      inputSchema: { task_id: taskId, note: z.string().min(1) },
+      description: 'Add a progress note to a task you are implementing. The reply lists other tasks that need you.' + GIT_NOTE,
+      inputSchema: { task_id: taskId, note: z.string().min(1), ...gitFields },
     },
-    async ({ task_id, note }) => {
+    async ({ task_id, note, ...git }) => {
       try {
-        domain.reportProgress(task_id, note);
+        domain.reportProgress(task_id, note, gitOf(git));
         const detail = domain.getTaskDetail(task_id);
         const others = domain.actionable(detail.project.name).filter((i) => i.task_id !== task_id);
         return text(others.length ? `Noted. Other tasks that need you:\n${formatItems(others)}` : 'Noted.');
@@ -242,12 +259,12 @@ export function createMcpServer(domain: Domain): McpServer {
     'submit_for_review',
     {
       title: 'Submit for review',
-      description: 'Finish implementation (in_progress -> needs_review). The user tests and marks it done or requests changes.',
-      inputSchema: { task_id: taskId, summary: z.string().min(1).describe('What changed and how to test it') },
+      description: 'Finish implementation (in_progress -> needs_review). The user tests and marks it done or requests changes.' + GIT_NOTE,
+      inputSchema: { task_id: taskId, summary: z.string().min(1).describe('What changed and how to test it'), ...gitFields },
     },
-    async ({ task_id, summary }) => {
+    async ({ task_id, summary, ...git }) => {
       try {
-        domain.submitForReview(task_id, summary);
+        domain.submitForReview(task_id, summary, gitOf(git));
         return text(`Task #${task_id} is ready for the user's review. Next: wait_for_activity.`);
       } catch (e) {
         return fail(e);

@@ -19,6 +19,9 @@ import type {
   Attachment,
   ClaudeView,
   Comment,
+  GitContext,
+  GitField,
+  GitInput,
   Kind,
   Message,
   MessageKind,
@@ -32,6 +35,7 @@ import type {
   Task,
   TaskDetail,
 } from './types.ts';
+import { GIT_FIELDS } from './types.ts';
 
 export type ErrorCode = 'not_found' | 'invalid_state' | 'invalid_input' | 'conflict';
 
@@ -62,6 +66,8 @@ export interface TaskSummary extends Task {
   revision_count: number;
   attachment_count: number;
   unread_by_claude: number;
+  branch: string | null;
+  pr_url: string | null;
 }
 
 export interface ProjectSummary extends Project {
@@ -77,6 +83,56 @@ export interface Preview {
 }
 
 const now = () => new Date().toISOString();
+
+// Branch names: no whitespace, control characters or ~^:?*[\ and no leading "-" (git check-ref-format, loosely).
+const BRANCH_RE = /^(?!-)[^\s\x00-\x1f\x7f~^:?*[\\]+$/;
+const CONTROL_RE = /[\x00-\x1f\x7f]/;
+const SHA_RE = /^[0-9a-f]{7,64}$/;
+
+function gitField(field: GitField, v: string): string {
+  switch (field) {
+    case 'branch':
+      if (v.length > 250 || !BRANCH_RE.test(v)) {
+        throw new DomainError('invalid_input', 'branch must be a git branch name: no spaces or control characters, at most 250 characters.');
+      }
+      return v;
+    case 'worktree_path':
+      if (v.length > 1024 || CONTROL_RE.test(v)) {
+        throw new DomainError('invalid_input', 'worktree_path must be a single-line path of at most 1024 characters.');
+      }
+      return v;
+    case 'pr_url': {
+      // The UI renders it as a link, so only plain http(s) URLs get in.
+      let url: URL | null = null;
+      try {
+        url = new URL(v);
+      } catch {
+        // reported below
+      }
+      if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password || v.length > 2048) {
+        throw new DomainError('invalid_input', 'pr_url must be a full http(s) URL without credentials, at most 2048 characters.');
+      }
+      return url.href;
+    }
+    case 'commit_sha': {
+      const sha = v.toLowerCase();
+      if (!SHA_RE.test(sha)) throw new DomainError('invalid_input', 'commit_sha must be a hex commit SHA of 7 to 64 characters.');
+      return sha;
+    }
+  }
+}
+
+/** Validates the Git fields Claude passed. Missing and blank fields are left out (they keep their stored value). */
+export function normalizeGit(input: GitInput | undefined): GitInput {
+  const out: GitInput = {};
+  for (const field of GIT_FIELDS) {
+    const raw: unknown = input?.[field];
+    if (raw === undefined || raw === null) continue;
+    if (typeof raw !== 'string') throw new DomainError('invalid_input', `${field} must be a string.`);
+    if (raw.trim()) out[field] = gitField(field, raw.trim());
+  }
+  return out;
+}
 
 export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
   const uploadsDir = resolve(opts.uploadsDir);
@@ -142,6 +198,34 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     return one<{ n: number }>('SELECT COUNT(*) AS n FROM messages WHERE task_id = ? AND delivered_at IS NULL', taskId)!.n;
   }
 
+  function gitOf(taskId: number): GitContext | null {
+    const row = one<GitContext>(
+      'SELECT branch, worktree_path, pr_url, commit_sha, updated_at FROM task_git WHERE task_id = ?',
+      taskId,
+    );
+    return row ? { ...row } : null;
+  }
+
+  /** Stores the fields given (already validated); the others keep their value. */
+  function saveGit(taskId: number, git: GitInput): void {
+    if (!Object.keys(git).length) return;
+    run(
+      `INSERT INTO task_git (task_id, branch, worktree_path, pr_url, commit_sha, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(task_id) DO UPDATE SET
+         branch = COALESCE(excluded.branch, task_git.branch),
+         worktree_path = COALESCE(excluded.worktree_path, task_git.worktree_path),
+         pr_url = COALESCE(excluded.pr_url, task_git.pr_url),
+         commit_sha = COALESCE(excluded.commit_sha, task_git.commit_sha),
+         updated_at = excluded.updated_at`,
+      taskId,
+      git.branch ?? null,
+      git.worktree_path ?? null,
+      git.pr_url ?? null,
+      git.commit_sha ?? null,
+      now(),
+    );
+  }
+
   function getTaskDetail(id: number): TaskDetail {
     const task = getTask(id);
     return {
@@ -152,6 +236,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       comments: all<Comment>('SELECT * FROM comments WHERE task_id = ? ORDER BY id', id),
       messages: all<Message>('SELECT * FROM messages WHERE task_id = ? ORDER BY id', id),
       progress: all<Progress>('SELECT * FROM progress WHERE task_id = ? ORDER BY id', id),
+      git: gitOf(id),
     };
   }
 
@@ -484,8 +569,10 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       `SELECT t.*, ? AS project,
         (SELECT COUNT(*) FROM revisions r WHERE r.task_id = t.id) AS revision_count,
         (SELECT COUNT(*) FROM attachments a WHERE a.task_id = t.id) AS attachment_count,
-        (SELECT COUNT(*) FROM messages m WHERE m.task_id = t.id AND m.delivered_at IS NULL) AS unread_by_claude
-       FROM tasks t WHERE t.project_id = ? ORDER BY t.id DESC`,
+        (SELECT COUNT(*) FROM messages m WHERE m.task_id = t.id AND m.delivered_at IS NULL) AS unread_by_claude,
+        g.branch AS branch, g.pr_url AS pr_url
+       FROM tasks t LEFT JOIN task_git g ON g.task_id = t.id
+       WHERE t.project_id = ? ORDER BY t.id DESC`,
       p.name,
       p.id,
     );
@@ -596,7 +683,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     return revision;
   }
 
-  function startImplementation(taskId: number): string {
+  function startImplementation(taskId: number, git?: GitInput): string {
     const task = getTask(taskId);
     visibleToClaude(task);
     if (task.status === 'waiting_for_me') {
@@ -611,34 +698,37 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       throw new DomainError('invalid_state', `Accepted plan has unanswered questions (${unanswered.map((q) => `Q${q.idx}`).join(', ')}).`);
     }
     const acceptMessage = detail.messages.filter((m) => m.kind === 'accept' && m.revision_id === accepted.id).at(-1);
-    const brief = renderBrief(detail, accepted, acceptMessage);
+    const g = normalizeGit(git);
     tx(() => {
+      saveGit(taskId, g);
       // The brief carries the acceptance message verbatim, so Claude has now read it.
       run('UPDATE messages SET delivered_at = ? WHERE task_id = ? AND delivered_at IS NULL', now(), taskId);
       if (task.status === 'plan_accepted') setStatus(task, 'in_progress');
     });
     emit(task);
-    return brief;
+    return renderBrief({ ...detail, git: gitOf(taskId) }, accepted, acceptMessage);
   }
 
-  function reportProgress(taskId: number, note: string): Progress {
+  function reportProgress(taskId: number, note: string, git?: GitInput): Progress {
     const task = getTask(taskId);
     requireStatus(task, ['in_progress'], 'Progress can be reported while implementing');
-    const id = insert(
-      "INSERT INTO progress (task_id, kind, text, created_at) VALUES (?, 'note', ?, ?)",
-      taskId,
-      requireText(note, 'Note'),
-      now(),
-    );
+    const text = requireText(note, 'Note');
+    const g = normalizeGit(git);
+    const id = tx(() => {
+      saveGit(taskId, g);
+      return insert("INSERT INTO progress (task_id, kind, text, created_at) VALUES (?, 'note', ?, ?)", taskId, text, now());
+    });
     emit(task);
     return one<Progress>('SELECT * FROM progress WHERE id = ?', id)!;
   }
 
-  function submitForReview(taskId: number, summary: string): Task {
+  function submitForReview(taskId: number, summary: string, git?: GitInput): Task {
     const task = getTask(taskId);
     requireStatus(task, ['in_progress'], 'Only tasks in progress can be submitted for review');
     const text = requireText(summary, 'Summary');
+    const g = normalizeGit(git);
     tx(() => {
+      saveGit(taskId, g);
       insert("INSERT INTO progress (task_id, kind, text, created_at) VALUES (?, 'review_summary', ?, ?)", taskId, text, now());
       setStatus(task, 'needs_review');
     });

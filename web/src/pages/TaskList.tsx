@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { api, useLoad, type TaskSummary } from '../api.ts';
 import { href } from '../App.tsx';
 import { KindTag, StatusBadge } from '../components/Status.tsx';
+import { BranchTag, PrLink } from '../components/Git.tsx';
 
 type Filter = 'all' | 'issue' | 'feature';
 
@@ -64,16 +65,21 @@ export function TaskList({ project }: { project: string }) {
             <ul className="rows">
               {rows.map((t) => (
                 <li key={t.id}>
-                  <a className="row" href={href.task(t.id)}>
+                  {/* The title link covers the row (::after), so the PR link can sit inside without nesting links. */}
+                  <div className="row">
                     <KindTag kind={t.kind} />
-                    <span className="row-title">{t.title}</span>
+                    <a className="row-title row-link" href={href.task(t.id)}>
+                      {t.title}
+                    </a>
                     <span className="row-meta">
+                      {t.branch && <BranchTag branch={t.branch} />}
+                      {t.pr_url && <PrLink url={t.pr_url} />}
                       {t.attachment_count > 0 && <span title="Images">{t.attachment_count} img</span>}
                       {t.revision_count > 0 && <span title="Plan revisions">rev {t.revision_count}</span>}
                       {t.unread_by_claude > 0 && <span className="unread">Claude hasn't read your reply</span>}
                     </span>
                     <StatusBadge status={t.status} released={!!t.released} />
-                  </a>
+                  </div>
                 </li>
               ))}
             </ul>

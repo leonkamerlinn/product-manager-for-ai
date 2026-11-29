@@ -86,6 +86,17 @@ CREATE TABLE IF NOT EXISTS progress (
   created_at TEXT NOT NULL
 );
 
+-- Git context Claude reports while implementing. Latest values win; a field Claude
+-- leaves out keeps its value. A separate table, so existing databases need no migration.
+CREATE TABLE IF NOT EXISTS task_git (
+  task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+  branch TEXT,
+  worktree_path TEXT,
+  pr_url TEXT,
+  commit_sha TEXT,
+  updated_at TEXT NOT NULL
+);
+
 -- Public mode only (PM_PUBLIC_URL): OAuth for MCP clients, and the owner's browser sessions.
 -- Codes, tokens and session ids are stored as SHA-256 hashes; expires_at is in epoch seconds.
 CREATE TABLE IF NOT EXISTS oauth_clients (

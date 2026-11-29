@@ -202,3 +202,45 @@ test('unreleased drafts are invisible to Claude', async () => {
   assert.ok(!list.text.includes('Secret draft'));
   assert.equal((await tool('get_task', { task_id: t.id })).isError, true);
 });
+
+test('Claude attaches the branch, commit and pull request over MCP; the UI gets them', async () => {
+  const t = (await api('POST', '/api/tasks', { project: 'demo', kind: 'feature', title: 'Git context', body: 'x', released: true })).data;
+  await tool('claim_task', { task_id: t.id });
+  await tool('submit_plan', { task_id: t.id, plan: 'p', questions: [] });
+  const accept = (await api('GET', `/api/tasks/${t.id}/preview?kind=accept`)).data;
+  assert.equal((await api('POST', `/api/tasks/${t.id}/send`, { kind: 'accept', hash: accept.hash })).status, 200);
+
+  const brief = await tool('start_implementation', { task_id: t.id, branch: 'feat/git-context', worktree_path: '/work/wt-1' });
+  assert.equal(brief.isError, false, brief.text);
+  assert.match(brief.text, /- Branch: feat\/git-context/);
+
+  const badUrl = await tool('report_progress', { task_id: t.id, note: 'x', pr_url: 'javascript:alert(1)' });
+  assert.equal(badUrl.isError, true);
+  assert.match(badUrl.text, /pr_url must be a full http\(s\) URL/);
+
+  assert.equal((await tool('report_progress', { task_id: t.id, note: 'First commit', commit_sha: '0123abc' })).isError, false);
+  const done = await tool('submit_for_review', {
+    task_id: t.id,
+    summary: 'Ready',
+    pr_url: 'https://github.com/acme/app/pull/7',
+    commit_sha: '0123abcdef',
+  });
+  assert.equal(done.isError, false, done.text);
+
+  const detail = (await api('GET', `/api/tasks/${t.id}`)).data;
+  assert.equal(detail.git.branch, 'feat/git-context');
+  assert.equal(detail.git.worktree_path, '/work/wt-1');
+  assert.equal(detail.git.pr_url, 'https://github.com/acme/app/pull/7');
+  assert.equal(detail.git.commit_sha, '0123abcdef');
+  assert.equal(detail.progress.length, 2, 'the refused note was not stored');
+  const row = (await api('GET', '/api/projects/demo/tasks')).data.find((r: { id: number }) => r.id === t.id);
+  assert.equal(row.branch, 'feat/git-context');
+  assert.equal(row.pr_url, 'https://github.com/acme/app/pull/7');
+
+  const { tools } = await mcp.listTools();
+  for (const name of ['start_implementation', 'report_progress', 'submit_for_review']) {
+    const schema = tools.find((x) => x.name === name)!.inputSchema as { properties: Record<string, unknown>; required?: string[] };
+    for (const f of ['branch', 'worktree_path', 'pr_url', 'commit_sha']) assert.ok(f in schema.properties, `${name}.${f}`);
+    assert.ok(!schema.required?.some((r) => ['branch', 'worktree_path', 'pr_url', 'commit_sha'].includes(r)), `${name}: git fields are optional`);
+  }
+});

@@ -303,3 +303,80 @@ test('waitForActivity returns an empty list on timeout', async () => {
   const items = await d.waitForActivity('demo', 30);
   assert.deepEqual(items, []);
 });
+
+// ---------- Git context (issue #1) ----------
+
+function inProgressTask(d: D, git?: Parameters<D['startImplementation']>[1]) {
+  const t = waitingTask(d, []);
+  d.sendMessage(t.id, 'accept', d.previewMessage(t.id, 'accept').hash);
+  const brief = d.startImplementation(t.id, git);
+  return { t, brief };
+}
+
+test('git context: start, progress and review each add to it; later values win', () => {
+  const d = setup();
+  const { t, brief } = inProgressTask(d, { branch: 'fix/login-button', worktree_path: '/work/app-login' });
+  assert.match(brief, /- Branch: fix\/login-button/);
+  assert.match(brief, /- Worktree: \/work\/app-login/);
+  assert.equal(d.startImplementation(t.id), brief, 'the brief stays the same on a re-read');
+
+  d.reportProgress(t.id, 'Handler fixed', { commit_sha: 'ABCDEF1234567' });
+  d.submitForReview(t.id, 'Done', { pr_url: 'https://github.com/acme/app/pull/42', commit_sha: 'abcdef1234567890' });
+
+  const git = d.getTaskDetail(t.id).git!;
+  assert.equal(git.branch, 'fix/login-button');
+  assert.equal(git.worktree_path, '/work/app-login');
+  assert.equal(git.pr_url, 'https://github.com/acme/app/pull/42');
+  assert.equal(git.commit_sha, 'abcdef1234567890');
+
+  const row = d.listTasks('demo').find((r) => r.id === t.id)!;
+  assert.equal(row.branch, 'fix/login-button');
+  assert.equal(row.pr_url, 'https://github.com/acme/app/pull/42');
+
+  const view = d.claudeView(t.id).text;
+  assert.match(view, /## Git \(as you reported it/);
+  assert.match(view, /- Pull request: https:\/\/github\.com\/acme\/app\/pull\/42/);
+  assert.match(view, /- Commit: abcdef1234567890/);
+});
+
+test('git context is optional: without it nothing is stored and the old calls work', () => {
+  const d = setup();
+  const { t, brief } = inProgressTask(d);
+  d.reportProgress(t.id, 'note', { branch: '  ', pr_url: '' });
+  assert.equal(d.getTaskDetail(t.id).git, null);
+  assert.ok(!brief.includes('## Git'));
+  assert.ok(!d.claudeView(t.id).text.includes('## Git'));
+  const row = d.listTasks('demo').find((r) => r.id === t.id)!;
+  assert.equal(row.branch, null);
+  assert.equal(row.pr_url, null);
+});
+
+test('git context is validated, and a refused call changes nothing', () => {
+  const d = setup();
+  const { t } = inProgressTask(d, { branch: 'main' });
+  const bad: Record<string, string>[] = [
+    { pr_url: 'javascript:alert(1)' },
+    { pr_url: 'github.com/acme/app/pull/1' },
+    { pr_url: 'https://user:token@github.com/acme/app/pull/1' },
+    { commit_sha: 'not-a-sha' },
+    { commit_sha: 'abc12' },
+    { branch: 'has space' },
+    { branch: '-rf' },
+    { worktree_path: '/tmp/a\nb' },
+  ];
+  for (const git of bad) {
+    assert.equal(errorCode(() => d.reportProgress(t.id, 'note', git)), 'invalid_input', JSON.stringify(git));
+  }
+  assert.equal(d.getTaskDetail(t.id).progress.length, 0, 'no progress note was stored');
+  assert.equal(errorCode(() => d.submitForReview(t.id, 'done', { pr_url: 'ftp://x/pull/1' })), 'invalid_input');
+  assert.equal(d.getTaskDetail(t.id).task.status, 'in_progress');
+  assert.equal(d.getTaskDetail(t.id).git!.branch, 'main');
+});
+
+test('git context cannot be attached outside implementation', () => {
+  const d = setup();
+  const t = waitingTask(d, []);
+  assert.equal(errorCode(() => d.startImplementation(t.id, { branch: 'early' })), 'invalid_state');
+  assert.equal(errorCode(() => d.reportProgress(t.id, 'x', { branch: 'early' })), 'invalid_state');
+  assert.equal(d.getTaskDetail(t.id).git, null);
+});
