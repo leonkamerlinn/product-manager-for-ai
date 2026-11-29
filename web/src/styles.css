@@ -129,6 +129,13 @@ pre {
   display: flex;
   gap: 4px;
 }
+.signout {
+  margin: 0 0 0 auto;
+}
+.signout .linkish {
+  font-size: 0.88rem;
+  white-space: nowrap;
+}
 .project {
   display: inline-flex;
   align-items: center;
@@ -668,6 +675,29 @@ textarea:focus {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 6px;
+}
+.helper-model {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.helper-model select {
+  font: inherit;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  padding: 3px 6px;
+  max-width: 100%;
+}
+.helper-usage {
+  margin: 4px 0 0;
+}
+.helper-busy {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  margin: 0;
 }
 .helper-ask {
   display: flex;

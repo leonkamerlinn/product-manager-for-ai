@@ -13,7 +13,7 @@ npm start            # builds the UI and serves http://127.0.0.1:4317
 
 For UI work, `npm run dev` serves the same port with hot reload.
 
-Data lives in `data/` (SQLite database and uploaded images). Delete that folder to start fresh. The server only listens on 127.0.0.1 and refuses other hosts and cross-site requests. There is no login.
+Data lives in `data/` (SQLite database and uploaded images). Delete that folder to start fresh. Locally, the server only listens on 127.0.0.1, refuses other hosts and cross-site requests, and has no login. For a server, see [Public mode](#public-mode-a-server).
 
 ## Connect Claude Code (once)
 
@@ -77,12 +77,41 @@ Each task page has **What Claude sees**, showing the full text Claude gets for t
 
 ## Helper
 
-The helper runs your local `claude` CLI in headless safe mode, using your existing Claude Code login (no API key):
-- no tools;
-- no plugins, hooks, CLAUDE.md or MCP servers;
-- no saved session.
+The helper calls a model through [OpenRouter](https://openrouter.ai) (`OPENROUTER_API_KEY`). It only returns text to your browser:
+- no tools, no write path, nothing is sent to Claude Code;
+- it sees the task as Claude sees it, including screenshots (up to 8, 4 MB each);
+- pick the model in the helper panel (remembered per browser). The default is Claude Haiku 5.5; set `PM_HELPER_MODEL` to another key from `server/helperModels.ts` to change it. Add or retire models in that file;
+- each reply shows the model, tokens and cost (OpenRouter's figure, or `≈` a list-price estimate);
+- **Cancel** or closing the panel aborts the upstream request.
 
-Set `PM_HELPER_MODEL` to pick a model (for example `sonnet`). Set `PM_CLAUDE_BIN` if `claude` isn't on your PATH.
+Without `OPENROUTER_API_KEY` the app runs normally and the helper says what is missing.
+
+## Public mode (a server)
+
+Set `PM_PUBLIC_URL` (e.g. `https://pm.example.com`) and `PM_OWNER_PASSWORD` (12+ characters). Then:
+- the UI and `/api` need a sign-in with the owner password (an HttpOnly session cookie, 30 days);
+- `/mcp` needs an OAuth access token. MCP clients get one through OAuth 2.1 with dynamic client registration and PKCE: you approve each new client by entering the owner password once. Access tokens last an hour and refresh for 90 days;
+- only `PM_PUBLIC_URL`'s host (and localhost, for health checks) is accepted; `/healthz` is open.
+
+Other variables: `PORT` (default 4317), `PM_HOST` (default 127.0.0.1), `PM_DATA_DIR` (default `data/`).
+
+### Connect Claude to the deployed app
+
+- **claude.ai and Claude Code on the web:** Settings → Connectors → Add custom connector, URL `https://pm-34-7-55-228.sslip.io/mcp`. Click Connect and enter the owner password. Enable the connector in a cloud session to use the tools there.
+- **Claude Code CLI:** `claude mcp add --transport http --scope user pm https://pm-34-7-55-228.sslip.io/mcp`, then `/mcp` → pm → Authenticate. `/pm:work` works as before.
+
+The owner password is in Secret Manager: `gcloud secrets versions access latest --secret pm-owner-password --project project-57147346-010b-465c-a23`.
+
+## Deploy
+
+Every push to `main` runs `.github/workflows/deploy.yml`: typecheck, tests and build, then the image goes to Artifact Registry and `deploy/vm/bin/pm-deploy.sh` replaces the `pm-app` container on `tv-vm` (https://pm-34-7-55-228.sslip.io). It follows the VM's contract shared with the trading app and ClickShield:
+- GitHub authenticates through Workload Identity Federation as `github-deployer@` and reaches the VM over IAP SSH;
+- secrets (`openrouter-api-key`, `pm-owner-password`) are read on the host with the VM's service account and handed to the container in an env file on tmpfs;
+- Caddy belongs to the trading app. The site (`deploy/vm/site/`) goes in only through `tv-deploy.sh site-apply pm`, and only when it changed;
+- `pm-app` sits on its own internal `pm-edge` network (Caddy reaches it there) and its own `pm-out` network for egress. It runs with a read-only root, no capabilities and 384 MB;
+- data lives in `/var/lib/pm/data` (SQLite and uploads). A container that does not become healthy is rolled back to the previous image.
+
+On the VM: `sudo /bin/bash /var/lib/pm/release/bin/pm-deploy.sh status`.
 
 ## Development
 
@@ -95,6 +124,8 @@ Layout:
 - `server/domain/tasks.ts`: every state change and its guards, shared by the UI API and MCP.
 - `server/domain/render.ts`: builds every text Claude receives.
 - `server/mcp.ts`: the MCP tools.
+- `server/helper.ts`, `server/helperModels.ts`: the helper and its models.
+- `server/auth.ts`: public mode's owner login and OAuth.
 - `server/api.ts`: the REST API for the UI.
 - `web/src/`: the React UI.
 - `docs/design.md`: the rules in more detail.

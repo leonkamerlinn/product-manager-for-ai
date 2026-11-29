@@ -85,6 +85,36 @@ CREATE TABLE IF NOT EXISTS progress (
   text TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+
+-- Public mode only (PM_PUBLIC_URL): OAuth for MCP clients, and the owner's browser sessions.
+-- Codes, tokens and session ids are stored as SHA-256 hashes; expires_at is in epoch seconds.
+CREATE TABLE IF NOT EXISTS oauth_clients (
+  client_id TEXT PRIMARY KEY,
+  info TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS oauth_codes (
+  code_hash TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL,
+  challenge TEXT NOT NULL,
+  redirect_uri TEXT NOT NULL,
+  scopes TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS oauth_tokens (
+  token_hash TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('access', 'refresh')),
+  client_id TEXT NOT NULL,
+  scopes TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS owner_sessions (
+  id_hash TEXT PRIMARY KEY,
+  expires_at INTEGER NOT NULL
+);
 `;
 
 export function openDb(path: string): DatabaseSync {

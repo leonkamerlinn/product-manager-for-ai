@@ -1,0 +1,1 @@
+reverse_proxy pm-app:8080

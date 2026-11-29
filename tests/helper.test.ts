@@ -1,0 +1,258 @@
+// The in-app helper through OpenRouter, with `fetch` stubbed: no real model is called.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { request, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import {
+  HelperUnavailableError,
+  MAX_HELPER_IMAGES,
+  imageParts,
+  openRouterHelper,
+  parseSuggestion,
+  type HelperCall,
+  type HelperRunner,
+} from '../server/helper.ts';
+import { HELPER_MODELS, defaultHelperModel, resolveHelperModel } from '../server/helperModels.ts';
+import { startServer } from '../server/app.ts';
+
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+  'base64',
+);
+const haiku = HELPER_MODELS.find((m) => m.key === 'claude-haiku-5.5')!;
+const dir = mkdtempSync(join(tmpdir(), 'pm-helper-test-'));
+const pngPath = join(dir, 'shot.png');
+writeFileSync(pngPath, PNG);
+
+function completion(text: string, cost?: number): Response {
+  return new Response(
+    JSON.stringify({
+      id: 'gen-1',
+      model: haiku.openRouterId,
+      provider: 'Anthropic',
+      choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 1000, completion_tokens: 200, total_tokens: 1200, ...(cost === undefined ? {} : { cost }) },
+    }),
+    { status: 200, headers: { 'content-type': 'application/json' } },
+  );
+}
+
+function call(over: Partial<HelperCall> = {}): HelperCall {
+  return { prompt: 'Explain Q1', images: [], model: haiku, signal: new AbortController().signal, ...over };
+}
+
+test('parseSuggestion splits ANSWER and WHY', () => {
+  assert.deepEqual(parseSuggestion('ANSWER:\nUse Postgres.\n\nWHY:\nIt is already there.'), {
+    answer: 'Use Postgres.',
+    why: 'It is already there.',
+  });
+  assert.deepEqual(parseSuggestion('ANSWER:\nOnly an answer'), { answer: 'Only an answer', why: null });
+  assert.deepEqual(parseSuggestion('No format at all'), { answer: null, why: null });
+});
+
+test('the model registry resolves keys and falls back to the default', () => {
+  assert.equal(defaultHelperModel(undefined).key, 'claude-haiku-5.5');
+  assert.equal(defaultHelperModel('gpt-6.1-sol').key, 'gpt-6.1-sol');
+  assert.equal(defaultHelperModel('no-such-model').key, 'claude-haiku-5.5');
+  assert.equal(resolveHelperModel('claude-opus-5.5').key, 'claude-opus-5.5');
+  assert.equal(resolveHelperModel('retired-or-unknown').key, defaultHelperModel().key);
+  assert.equal(resolveHelperModel(undefined).key, defaultHelperModel().key);
+});
+
+test('images are capped by count and size, and missing files are skipped', () => {
+  const many = Array.from({ length: MAX_HELPER_IMAGES + 3 }, () => ({ mime: 'image/png', path: pngPath }));
+  assert.equal(imageParts(many).length, MAX_HELPER_IMAGES);
+  assert.equal(imageParts([{ mime: 'image/png', path: join(dir, 'gone.png') }]).length, 0);
+  const big = join(dir, 'big.png');
+  writeFileSync(big, Buffer.alloc(4 * 1024 * 1024 + 1));
+  assert.equal(imageParts([{ mime: 'image/png', path: big }]).length, 0);
+});
+
+test('a call sends the model, prompt, system prompt, images and usage.include, and returns the cost', async () => {
+  let sent: any;
+  let auth = '';
+  const helper = openRouterHelper({
+    apiKey: () => 'sk-or-test',
+    fetch: (async (_url: string, init: RequestInit) => {
+      sent = JSON.parse(String(init.body));
+      auth = new Headers(init.headers).get('authorization') ?? '';
+      return completion('Plain explanation.', 0.0012);
+    }) as typeof fetch,
+  });
+  const r = await helper(call({ images: [{ mime: 'image/png', path: pngPath }] }));
+
+  assert.equal(r.text, 'Plain explanation.');
+  assert.deepEqual(r.usage, { inputTokens: 1000, outputTokens: 200, costUsd: 0.0012, costEstimated: false });
+  assert.equal(auth, 'Bearer sk-or-test');
+  assert.equal(sent.model, 'anthropic/claude-haiku-5.5');
+  assert.deepEqual(sent.usage, { include: true });
+  assert.equal(sent.messages[0].role, 'system');
+  assert.match(JSON.stringify(sent.messages[0].content), /You cannot send anything to Claude Code/);
+  const parts = sent.messages[1].content;
+  assert.deepEqual(parts[0], { type: 'text', text: 'Explain Q1' });
+  assert.equal(parts[1].type, 'image_url');
+  assert.match(parts[1].image_url.url, /^data:image\/png;base64,/);
+});
+
+test('without a reported cost, the list price is the estimate', async () => {
+  const helper = openRouterHelper({ apiKey: () => 'k', fetch: (async () => completion('ok')) as typeof fetch });
+  const r = await helper(call());
+  assert.equal(r.usage?.costEstimated, true);
+  assert.ok(Math.abs(r.usage!.costUsd - (1000 * 0.5 + 200 * 2.5) / 1e6) < 1e-12);
+});
+
+test('a missing key fails with a clear message and never calls OpenRouter', async () => {
+  let called = false;
+  const helper = openRouterHelper({
+    apiKey: () => undefined,
+    fetch: (async () => {
+      called = true;
+      return completion('x');
+    }) as typeof fetch,
+  });
+  await assert.rejects(helper(call()), (e: Error) => e instanceof HelperUnavailableError && /OPENROUTER_API_KEY/.test(e.message));
+  assert.equal(called, false);
+});
+
+test('aborting cancels the upstream request without an unhandled rejection', async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (e: unknown) => unhandled.push(e);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    let upstreamAborted = false;
+    const helper = openRouterHelper({
+      apiKey: () => 'k',
+      fetch: ((_url: string, init: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => {
+            upstreamAborted = true;
+            reject(init.signal!.reason ?? new DOMException('Aborted', 'AbortError'));
+          });
+        })) as typeof fetch,
+    });
+    const ac = new AbortController();
+    const pending = helper(call({ signal: ac.signal }));
+    setTimeout(() => ac.abort(new Error('closed')), 20);
+    await assert.rejects(pending);
+    assert.equal(upstreamAborted, true);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});
+
+// ---------- the HTTP route ----------
+
+let server: Server;
+let base: string;
+let mcp: Client;
+let lastCall: HelperCall | null = null;
+let runner: HelperRunner = async (c) => {
+  lastCall = c;
+  return { text: 'ANSWER:\nYes.\n\nWHY:\nBecause.', usage: { inputTokens: 1, outputTokens: 2, costUsd: 0.5, costEstimated: false } };
+};
+
+before(async () => {
+  server = await startServer({ dataDir: mkdtempSync(join(tmpdir(), 'pm-helper-route-')), port: 0, helper: (c) => runner(c) });
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  mcp = new Client({ name: 'helper-test', version: '1.0.0' });
+  await mcp.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`)));
+});
+
+after(async () => {
+  await mcp.close();
+  server.closeAllConnections();
+  await new Promise((r) => server.close(r));
+});
+
+async function api(method: string, path: string, body?: unknown) {
+  const res = await fetch(base + path, {
+    method,
+    headers: body ? { 'content-type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return { status: res.status, data: (await res.json()) as any };
+}
+
+async function taskWithQuestion() {
+  await mcp.callTool({ name: 'register_project', arguments: { name: 'helper-demo' } });
+  const t = (await api('POST', '/api/tasks', { project: 'helper-demo', kind: 'issue', title: 'H', body: 'x', released: true })).data;
+  await mcp.callTool({ name: 'claim_task', arguments: { task_id: t.id } });
+  await mcp.callTool({ name: 'submit_plan', arguments: { task_id: t.id, plan: 'p', questions: [{ text: 'Q?' }] } });
+  const q = (await api('GET', `/api/tasks/${t.id}`)).data.revisions[0].questions[0];
+  return { taskId: t.id as number, questionId: q.id as number };
+}
+
+test('the models route lists the offered models and the default', async () => {
+  const r = await api('GET', '/api/helper/models');
+  assert.equal(r.status, 200);
+  assert.equal(r.data.default, defaultHelperModel().key);
+  assert.ok(r.data.models.some((m: any) => m.key === 'gpt-6.1-sol' && m.label === 'GPT-6.1 Sol'));
+  assert.ok(!('openRouterId' in r.data.models[0]), 'only what the picker needs');
+});
+
+test('the route passes the chosen model and returns the answer with model and cost', async () => {
+  const { taskId, questionId } = await taskWithQuestion();
+  const r = await api('POST', `/api/tasks/${taskId}/helper`, { mode: 'suggest', questionId, model: 'gemini-4-argon' });
+  assert.equal(r.status, 200);
+  assert.equal(lastCall?.model.key, 'gemini-4-argon');
+  assert.equal(r.data.answer, 'Yes.');
+  assert.equal(r.data.why, 'Because.');
+  assert.deepEqual(r.data.model, { key: 'gemini-4-argon', label: 'Gemini 4 Argon' });
+  assert.equal(r.data.usage.costUsd, 0.5);
+});
+
+test('the route says when the helper is not set up', async () => {
+  const { taskId, questionId } = await taskWithQuestion();
+  const saved = runner;
+  runner = openRouterHelper({ apiKey: () => '' });
+  try {
+    const r = await api('POST', `/api/tasks/${taskId}/helper`, { mode: 'explain', questionId });
+    assert.equal(r.status, 503);
+    assert.match(r.data.message, /OPENROUTER_API_KEY is missing/);
+  } finally {
+    runner = saved;
+  }
+});
+
+test('closing the browser request aborts the helper call', async () => {
+  const { taskId, questionId } = await taskWithQuestion();
+  const saved = runner;
+  let seen = null as AbortSignal | null;
+  const aborted = new Promise<void>((resolve) => {
+    runner = (c) => {
+      seen = c.signal;
+      return new Promise((_r, reject) => {
+        c.signal.addEventListener('abort', () => {
+          resolve();
+          reject(c.signal.reason);
+        });
+      });
+    };
+  });
+  try {
+    const url = new URL(`${base}/api/tasks/${taskId}/helper`);
+    const body = JSON.stringify({ mode: 'explain', questionId });
+    const req = request({
+      host: url.hostname,
+      port: url.port,
+      path: url.pathname,
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
+    });
+    req.on('error', () => {});
+    req.end(body);
+    while (!seen) await new Promise((r) => setTimeout(r, 5));
+    req.destroy();
+    await aborted;
+    assert.equal(seen!.aborted, true);
+  } finally {
+    runner = saved;
+  }
+});

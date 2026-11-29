@@ -24,13 +24,25 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
+async function call<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  headers?: Record<string, string>,
+  signal?: AbortSignal,
+): Promise<T> {
   const isRaw = body instanceof Blob;
   const res = await fetch(`/api${path}`, {
     method,
+    signal,
     headers: isRaw ? headers : body !== undefined ? { 'content-type': 'application/json' } : undefined,
     body: isRaw ? body : body !== undefined ? JSON.stringify(body) : undefined,
   });
+  if (res.status === 401) {
+    // Public mode: the session ended. Sign in, then come back here.
+    window.location.href = `/login?next=${encodeURIComponent(window.location.pathname + window.location.hash)}`;
+    throw new ApiError(401, 'unauthorized', 'Sign in again.');
+  }
   if (res.status === 204) return undefined as T;
   const data = res.headers.get('content-type')?.includes('json') ? await res.json() : { message: await res.text() };
   if (!res.ok) throw new ApiError(res.status, data.error ?? 'error', data.message ?? `Request failed (${res.status}).`);
@@ -41,9 +53,22 @@ export interface HelperReply {
   text: string;
   answer?: string | null;
   why?: string | null;
+  model?: { key: string; label: string };
+  usage?: { inputTokens: number; outputTokens: number; costUsd: number; costEstimated: boolean } | null;
+}
+
+export interface HelperModels {
+  models: { key: string; label: string; vendor: string }[];
+  default: string;
+}
+
+export interface AppConfig {
+  publicMode: boolean;
+  mcpUrl: string | null;
 }
 
 export const api = {
+  config: () => call<AppConfig>('GET', '/config'),
   projects: () => call<ProjectSummary[]>('GET', '/projects'),
   tasks: (project: string) => call<TaskSummary[]>('GET', `/projects/${encodeURIComponent(project)}/tasks`),
   task: (id: number) => call<TaskDetail>('GET', `/tasks/${id}`),
@@ -67,10 +92,18 @@ export const api = {
   send: (taskId: number, kind: MessageKind, hash: string) => call<Message>('POST', `/tasks/${taskId}/send`, { kind, hash }),
   done: (taskId: number) => call<Task>('POST', `/tasks/${taskId}/done`),
   claudeView: (taskId: number) => call<ClaudeView>('GET', `/tasks/${taskId}/claude-view`),
+  helperModels: () => call<HelperModels>('GET', '/helper/models'),
   helper: (
     taskId: number,
-    body: { mode: 'explain' | 'suggest' | 'ask'; questionId?: number; message?: string; history?: { role: 'user' | 'helper'; text: string }[] },
-  ) => call<HelperReply>('POST', `/tasks/${taskId}/helper`, body),
+    body: {
+      mode: 'explain' | 'suggest' | 'ask';
+      questionId?: number;
+      message?: string;
+      history?: { role: 'user' | 'helper'; text: string }[];
+      model?: string;
+    },
+    signal?: AbortSignal,
+  ) => call<HelperReply>('POST', `/tasks/${taskId}/helper`, body, undefined, signal),
 };
 
 export const fileUrl = (attachmentId: number) => `/api/attachments/${attachmentId}/file`;

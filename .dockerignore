@@ -1,0 +1,14 @@
+.git
+.github
+.impeccable
+.playwright-mcp
+node_modules
+dist
+data
+deploy
+docs
+tests
+*.log
+.DS_Store
+PROMPT
+README.md

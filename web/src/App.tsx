@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, useLoad } from './api.ts';
+import { api, useLoad, type AppConfig } from './api.ts';
 import { TaskList } from './pages/TaskList.tsx';
 import { TaskForm } from './pages/TaskForm.tsx';
 import { TaskDetailPage } from './pages/TaskDetail.tsx';
@@ -56,6 +56,10 @@ function lastProject(): string | null {
 export function App() {
   const [route, setRoute] = useState<Route>(() => parse(window.location.hash));
   const { data: projects } = useLoad(() => api.projects(), []);
+  const [config, setConfig] = useState<AppConfig | null>(null);
+  useEffect(() => {
+    api.config().then(setConfig, () => setConfig(null));
+  }, []);
 
   useEffect(() => {
     const onHash = () => setRoute(parse(window.location.hash));
@@ -101,9 +105,16 @@ export function App() {
             ))}
           </nav>
         )}
+        {config?.publicMode && (
+          <form method="post" action="/logout" className="signout">
+            <button type="submit" className="linkish">
+              Sign out
+            </button>
+          </form>
+        )}
       </header>
       <main className="main">
-        {route.page === 'home' && projects && projects.length === 0 && <Welcome />}
+        {route.page === 'home' && projects && projects.length === 0 && <Welcome config={config} />}
         {route.page === 'project' && <TaskList project={route.project} />}
         {route.page === 'new' && <TaskForm project={route.project} kind={route.kind} />}
         {route.page === 'edit' && <TaskForm taskId={route.id} />}
@@ -113,17 +124,28 @@ export function App() {
   );
 }
 
-function Welcome() {
-  const mcpUrl = `${window.location.origin}/mcp`;
+function Welcome({ config }: { config: AppConfig | null }) {
+  const mcpUrl = config?.mcpUrl ?? `${window.location.origin}/mcp`;
   return (
     <section className="welcome">
       <h1>No projects yet</h1>
       <p>Projects appear here when Claude Code registers a repository.</p>
       <ol>
-        <li>
-          Connect Claude Code once:
-          <pre className="cmd">claude mcp add --transport http --scope user pm {mcpUrl}</pre>
-        </li>
+        {config?.publicMode ? (
+          <li>
+            Connect once. In claude.ai, open Settings → Connectors → Add custom connector and use this URL (for Claude Code
+            on the web too):
+            <pre className="cmd">{mcpUrl}</pre>
+            Or, for the Claude Code CLI:
+            <pre className="cmd">claude mcp add --transport http --scope user pm {mcpUrl}</pre>
+            Both ask you to sign in with the owner password.
+          </li>
+        ) : (
+          <li>
+            Connect Claude Code once:
+            <pre className="cmd">claude mcp add --transport http --scope user pm {mcpUrl}</pre>
+          </li>
+        )}
         <li>
           Open Claude Code in your repository and run <code>/pm:work</code>. It registers the repo here.
         </li>

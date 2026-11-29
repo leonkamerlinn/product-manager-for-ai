@@ -1,0 +1,262 @@
+// Public mode: the owner login for the UI and OAuth (DCR + PKCE) for MCP clients such as claude.ai.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createServer as createNetServer } from 'node:net';
+import { request, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { startServer } from '../server/app.ts';
+
+const PASSWORD = 'correct horse battery staple';
+const CALLBACK = 'https://claude.ai/api/mcp/auth_callback';
+let server: Server;
+let base: string;
+
+async function freePort(): Promise<number> {
+  const s = createNetServer();
+  await new Promise<void>((r) => s.listen(0, '127.0.0.1', r));
+  const { port } = s.address() as AddressInfo;
+  await new Promise((r) => s.close(r));
+  return port;
+}
+
+before(async () => {
+  const port = await freePort();
+  base = `http://127.0.0.1:${port}`;
+  server = await startServer({
+    dataDir: mkdtempSync(join(tmpdir(), 'pm-auth-')),
+    port,
+    publicUrl: base,
+    ownerPassword: PASSWORD,
+    helper: async () => ({ text: 'stub' }),
+  });
+});
+
+after(async () => {
+  server.closeAllConnections();
+  await new Promise((r) => server.close(r));
+});
+
+const noFollow = { redirect: 'manual' as const };
+
+function form(data: Record<string, string>) {
+  return { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(data).toString(), ...noFollow };
+}
+
+function pkce() {
+  const verifier = randomBytes(32).toString('base64url');
+  return { verifier, challenge: createHash('sha256').update(verifier).digest('base64url') };
+}
+
+async function register(): Promise<string> {
+  const r = await fetch(`${base}/register`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ client_name: 'Claude', redirect_uris: [CALLBACK], token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'] }),
+  });
+  assert.equal(r.status, 201);
+  return ((await r.json()) as { client_id: string }).client_id;
+}
+
+async function authorize(clientId: string, challenge: string, password = PASSWORD) {
+  const q = new URLSearchParams({
+    response_type: 'code',
+    client_id: clientId,
+    redirect_uri: CALLBACK,
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+    state: 'st-1',
+    resource: `${base}/mcp`,
+  });
+  const page = await fetch(`${base}/authorize?${q}`, noFollow);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /Claude<\/strong> wants to read and plan your tasks/);
+  assert.match(html, /claude\.ai/);
+  const requestId = html.match(/name="request" value="([^"]+)"/)![1];
+  return fetch(`${base}/oauth/approve`, form({ request: requestId, password, decision: 'allow' }));
+}
+
+async function token(data: Record<string, string>) {
+  const r = await fetch(`${base}/token`, { ...form(data) });
+  return { status: r.status, body: (await r.json()) as any };
+}
+
+test('an MCP request without a token gets 401 pointing at the resource metadata', async () => {
+  const r = await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    body: '{}',
+  });
+  assert.equal(r.status, 401);
+  const header = r.headers.get('www-authenticate') ?? '';
+  assert.match(header, new RegExp(`resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"`));
+
+  const prm = (await (await fetch(`${base}/.well-known/oauth-protected-resource/mcp`)).json()) as any;
+  assert.equal(prm.resource, `${base}/mcp`);
+  assert.equal(prm.authorization_servers[0], `${base}/`);
+
+  const as = (await (await fetch(`${base}/.well-known/oauth-authorization-server`)).json()) as any;
+  assert.deepEqual(as.code_challenge_methods_supported, ['S256']);
+  assert.equal(as.registration_endpoint, `${base}/register`);
+});
+
+test('the connector flow: register, consent with the password, PKCE token, MCP works, refresh rotates', async () => {
+  const clientId = await register();
+  const { verifier, challenge } = pkce();
+
+  const wrong = await authorize(clientId, challenge, 'not the password');
+  assert.equal(wrong.status, 401);
+  assert.match(await wrong.text(), /Wrong password/);
+
+  const ok = await authorize(clientId, challenge);
+  assert.equal(ok.status, 302);
+  const back = new URL(ok.headers.get('location')!);
+  assert.equal(back.origin + back.pathname, CALLBACK);
+  assert.equal(back.searchParams.get('state'), 'st-1');
+  const code = back.searchParams.get('code')!;
+  assert.ok(code);
+
+  const badVerifier = await token({ grant_type: 'authorization_code', client_id: clientId, code, code_verifier: pkce().verifier, redirect_uri: CALLBACK });
+  assert.equal(badVerifier.status, 400);
+
+  const t = await token({ grant_type: 'authorization_code', client_id: clientId, code, code_verifier: verifier, redirect_uri: CALLBACK, resource: `${base}/mcp` });
+  assert.equal(t.status, 200, JSON.stringify(t.body));
+  assert.ok(t.body.access_token && t.body.refresh_token);
+  assert.equal(t.body.token_type, 'bearer');
+
+  // A code works once.
+  const again = await token({ grant_type: 'authorization_code', client_id: clientId, code, code_verifier: verifier, redirect_uri: CALLBACK });
+  assert.equal(again.status, 400);
+
+  // The token opens MCP.
+  const mcp = new Client({ name: 'auth-test', version: '1.0.0' });
+  await mcp.connect(
+    new StreamableHTTPClientTransport(new URL(`${base}/mcp`), {
+      requestInit: { headers: { authorization: `Bearer ${t.body.access_token}` } },
+    }),
+  );
+  const { tools } = await mcp.listTools();
+  assert.ok(tools.some((x) => x.name === 'wait_for_activity'));
+  await mcp.close();
+
+  // Refresh rotates: the old refresh token stops working.
+  const r1 = await token({ grant_type: 'refresh_token', client_id: clientId, refresh_token: t.body.refresh_token });
+  assert.equal(r1.status, 200);
+  assert.notEqual(r1.body.access_token, t.body.access_token);
+  const r2 = await token({ grant_type: 'refresh_token', client_id: clientId, refresh_token: t.body.refresh_token });
+  assert.equal(r2.status, 400);
+
+  // A made-up token is refused.
+  const forged = await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: 'Bearer nope' },
+    body: '{}',
+  });
+  assert.equal(forged.status, 401);
+});
+
+test('deny returns access_denied to the client', async () => {
+  const clientId = await register();
+  const q = new URLSearchParams({
+    response_type: 'code',
+    client_id: clientId,
+    redirect_uri: CALLBACK,
+    code_challenge: pkce().challenge,
+    code_challenge_method: 'S256',
+    state: 'st-2',
+  });
+  const html = await (await fetch(`${base}/authorize?${q}`)).text();
+  const requestId = html.match(/name="request" value="([^"]+)"/)![1];
+  const r = await fetch(`${base}/oauth/approve`, form({ request: requestId, decision: 'deny' }));
+  assert.equal(r.status, 302);
+  const back = new URL(r.headers.get('location')!);
+  assert.equal(back.searchParams.get('error'), 'access_denied');
+  assert.equal(back.searchParams.get('state'), 'st-2');
+  assert.equal(back.searchParams.get('code'), null);
+});
+
+test('a token for another resource is refused', async () => {
+  const clientId = await register();
+  const q = new URLSearchParams({
+    response_type: 'code',
+    client_id: clientId,
+    redirect_uri: CALLBACK,
+    code_challenge: pkce().challenge,
+    code_challenge_method: 'S256',
+    resource: 'https://elsewhere.example/mcp',
+  });
+  const r = await fetch(`${base}/authorize?${q}`, noFollow);
+  assert.equal(r.status, 302);
+  assert.equal(new URL(r.headers.get('location')!).searchParams.get('error'), 'invalid_target');
+});
+
+test('the UI and API need the owner login; health does not', async () => {
+  assert.equal((await fetch(`${base}/healthz`)).status, 200);
+
+  const home = await fetch(`${base}/`, noFollow);
+  assert.equal(home.status, 302);
+  assert.equal(home.headers.get('location'), '/login?next=%2F');
+  assert.equal((await fetch(`${base}/api/projects`)).status, 401);
+
+  const wrong = await fetch(`${base}/login`, form({ password: 'nope', next: '/' }));
+  assert.equal(wrong.status, 401);
+  assert.equal(wrong.headers.get('set-cookie'), null);
+
+  const ok = await fetch(`${base}/login`, form({ password: PASSWORD, next: '//evil.example/' }));
+  assert.equal(ok.status, 303);
+  assert.equal(ok.headers.get('location'), '/', 'open redirects are dropped');
+  const setCookie = ok.headers.get('set-cookie')!;
+  assert.match(setCookie, /HttpOnly/);
+  assert.match(setCookie, /SameSite=Lax/);
+  const cookie = setCookie.split(';')[0];
+
+  const projects = await fetch(`${base}/api/projects`, { headers: { cookie } });
+  assert.equal(projects.status, 200);
+  const config = (await (await fetch(`${base}/api/config`, { headers: { cookie } })).json()) as any;
+  assert.deepEqual(config, { publicMode: true, mcpUrl: `${base}/mcp` });
+
+  // A cross-site write is refused even with the cookie.
+  const csrf = await fetch(`${base}/api/tasks`, {
+    method: 'POST',
+    headers: { cookie, origin: 'https://evil.example', 'content-type': 'application/json' },
+    body: JSON.stringify({ project: 'x', kind: 'issue', title: 't' }),
+  });
+  assert.equal(csrf.status, 403);
+
+  const out = await fetch(`${base}/logout`, { method: 'POST', headers: { cookie }, ...noFollow });
+  assert.equal(out.status, 303);
+  assert.equal((await fetch(`${base}/api/projects`, { headers: { cookie } })).status, 401);
+});
+
+test('other hosts are refused', async () => {
+  const url = new URL(base);
+  const status = await new Promise<number>((resolve, reject) => {
+    const req = request({ host: url.hostname, port: url.port, path: '/healthz', headers: { host: 'evil.example' } }, (res) => {
+      res.resume();
+      resolve(res.statusCode!);
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal(status, 403);
+});
+
+test('wrong passwords are limited per client', async () => {
+  // The earlier tests used a few attempts; ten failures in the window lock this IP out.
+  for (let i = 0; i < 10; i++) await fetch(`${base}/login`, form({ password: `wrong-${i}` }));
+  const locked = await fetch(`${base}/login`, form({ password: PASSWORD }));
+  assert.equal(locked.status, 429);
+});
+
+test('public mode refuses to start without a password', async () => {
+  await assert.rejects(
+    startServer({ dataDir: mkdtempSync(join(tmpdir(), 'pm-auth-x-')), port: 0, publicUrl: 'https://pm.example.com' }),
+    /PM_OWNER_PASSWORD is required/,
+  );
+});

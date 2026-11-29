@@ -23,7 +23,7 @@ const PNG = Buffer.from(
 
 before(async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'pm-flow-'));
-  server = await startServer({ dataDir, port: 0, helper: async () => 'stub helper reply' });
+  server = await startServer({ dataDir, port: 0, helper: async () => ({ text: 'stub helper reply' }) });
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   mcp = new Client({ name: 'flow-test', version: '1.0.0' });
   await mcp.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`)));

@@ -3,12 +3,16 @@ import { createServer, type Server } from 'node:http';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { localhostHostValidation } from '@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js';
+import {
+  hostHeaderValidation,
+  localhostHostValidation,
+} from '@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js';
 import { openDb } from './db.ts';
 import { createDomain } from './domain/tasks.ts';
 import { apiRouter } from './api.ts';
 import { mcpHandler } from './mcp.ts';
-import { claudeCliHelper, type HelperRunner } from './helper.ts';
+import { openRouterHelper, type HelperRunner } from './helper.ts';
+import { createAuth } from './auth.ts';
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '../..');
 
@@ -18,38 +22,79 @@ export interface StartOptions {
   host?: string;
   dev?: boolean;
   helper?: HelperRunner;
+  /**
+   * Public mode: the URL people and MCP clients use (e.g. https://pm.example.com).
+   * Turns on the owner login for the UI and OAuth for /mcp. Without it the app is local-only.
+   */
+  publicUrl?: string;
+  /** Required in public mode. */
+  ownerPassword?: string;
 }
 
 const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 
-/** Browsers send Origin on cross-site writes; refuse any that isn't this machine. */
-function sameMachineOrigin(req: Request, res: Response, next: NextFunction) {
-  const origin = req.headers.origin;
-  if (req.method !== 'GET' && req.method !== 'HEAD' && origin && !LOCAL_ORIGIN.test(origin)) {
-    res.status(403).json({ error: 'forbidden', message: 'Cross-origin request refused.' });
-    return;
-  }
-  next();
+/** Browsers send Origin on cross-site writes; refuse any that isn't ours. */
+function sameOrigin(allowed: string | null) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const origin = req.headers.origin;
+    if (req.method !== 'GET' && req.method !== 'HEAD' && origin && origin !== allowed && !LOCAL_ORIGIN.test(origin)) {
+      res.status(403).json({ error: 'forbidden', message: 'Cross-origin request refused.' });
+      return;
+    }
+    next();
+  };
 }
 
 export async function startServer(opts: StartOptions = {}): Promise<Server> {
   const dataDir = resolve(opts.dataDir ?? join(ROOT, 'data'));
-  const domain = createDomain(openDb(join(dataDir, 'pm.db')), { uploadsDir: join(dataDir, 'uploads') });
+  const db = openDb(join(dataDir, 'pm.db'));
+  const domain = createDomain(db, { uploadsDir: join(dataDir, 'uploads') });
+
+  const publicUrl = opts.publicUrl ? new URL(opts.publicUrl) : null;
+  if (publicUrl && !opts.ownerPassword) throw new Error('PM_OWNER_PASSWORD is required when PM_PUBLIC_URL is set.');
+  const auth = publicUrl ? createAuth({ db, publicUrl, ownerPassword: opts.ownerPassword! }) : null;
 
   const app = express();
   app.disable('x-powered-by');
-  app.use(localhostHostValidation());
-  app.use(sameMachineOrigin);
-  app.use(express.json({ limit: '2mb' }));
-
-  app.use('/api', apiRouter(domain, opts.helper ?? claudeCliHelper));
-
   const mcpNotAllowed = (_req: Request, res: Response) => {
     res.status(405).set('Allow', 'POST').json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed.' }, id: null });
   };
-  app.post('/mcp', mcpHandler(domain));
-  app.get('/mcp', mcpNotAllowed);
-  app.delete('/mcp', mcpNotAllowed);
+
+  if (auth && publicUrl) {
+    // Behind Caddy on a private Docker network: trust its X-Forwarded-For for client IPs.
+    app.set('trust proxy', 'loopback, uniquelocal');
+    // Our public host, plus localhost for health checks from inside the container.
+    app.use(hostHeaderValidation([publicUrl.hostname, 'localhost', '127.0.0.1']));
+    app.get('/healthz', (_req, res) => {
+      res.type('text').send('ok');
+    });
+    // OAuth endpoints and the login page. None of them acts on a cookie alone, so no origin check.
+    app.use(auth.router);
+    // MCP: a bearer token, no cookies, so no origin check.
+    app.post('/mcp', express.json({ limit: '2mb' }), auth.requireBearer, mcpHandler(domain));
+    app.get('/mcp', mcpNotAllowed);
+    app.delete('/mcp', mcpNotAllowed);
+    // Everything else is the owner's: the UI and /api.
+    app.use(sameOrigin(publicUrl.origin), auth.requireOwner);
+  } else {
+    app.use(localhostHostValidation());
+    app.use(sameOrigin(null));
+    app.get('/healthz', (_req, res) => {
+      res.type('text').send('ok');
+    });
+    app.post('/mcp', express.json({ limit: '2mb' }), mcpHandler(domain));
+    app.get('/mcp', mcpNotAllowed);
+    app.delete('/mcp', mcpNotAllowed);
+  }
+
+  const config = {
+    publicMode: !!publicUrl,
+    mcpUrl: publicUrl ? new URL('/mcp', publicUrl.origin).href : null,
+  };
+  app.get('/api/config', (_req, res) => {
+    res.json(config);
+  });
+  app.use('/api', express.json({ limit: '2mb' }), apiRouter(domain, opts.helper ?? openRouterHelper()));
 
   const server = createServer(app);
 

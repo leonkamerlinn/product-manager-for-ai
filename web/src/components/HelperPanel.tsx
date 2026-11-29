@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { api } from '../api.ts';
+import { api, type HelperModels, type HelperReply } from '../api.ts';
 import { Markdown } from './Markdown.tsx';
 
 interface Turn {
   role: 'user' | 'helper';
   text: string;
   answer?: string | null;
+  model?: HelperReply['model'];
+  usage?: HelperReply['usage'];
 }
 
 interface Props {
@@ -16,27 +18,93 @@ interface Props {
   onClose: () => void;
 }
 
+const MODEL_KEY = 'pm.helperModel';
+
+function storedModel(): string | undefined {
+  try {
+    return localStorage.getItem(MODEL_KEY) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function storeModel(key: string) {
+  try {
+    localStorage.setItem(MODEL_KEY, key);
+  } catch {
+    // storage unavailable: the choice lasts until reload
+  }
+}
+
+let modelsOnce: Promise<HelperModels> | null = null;
+function loadModels(): Promise<HelperModels> {
+  modelsOnce ??= api.helperModels().catch((e) => {
+    modelsOnce = null;
+    throw e;
+  });
+  return modelsOnce;
+}
+
+function usageLine(t: Turn): string | null {
+  if (!t.model) return null;
+  const parts = [t.model.label];
+  if (t.usage) {
+    parts.push(`${(t.usage.inputTokens + t.usage.outputTokens).toLocaleString()} tokens`);
+    const cost = t.usage.costUsd < 0.01 ? t.usage.costUsd.toFixed(4) : t.usage.costUsd.toFixed(2);
+    parts.push(`${t.usage.costEstimated ? '≈ ' : ''}$${cost}`);
+  }
+  return parts.join(' · ');
+}
+
 /** Explains a question or drafts an answer. Lives only in the browser; nothing here is sent to Claude. */
 export function HelperPanel({ taskId, questionId, start, onUse, onClose }: Props) {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [input, setInput] = useState('');
+  const [models, setModels] = useState<HelperModels | null>(null);
+  const [model, setModel] = useState<string | undefined>(storedModel);
   const startedRef = useRef(false);
+  const inflight = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    loadModels()
+      .then((m) => {
+        setModels(m);
+        setModel((cur) => (cur && m.models.some((x) => x.key === cur) ? cur : m.default));
+      })
+      .catch(() => {
+        // the picker stays hidden; the server picks its default model
+      });
+    return () => inflight.current?.abort();
+  }, []);
 
   async function ask(mode: 'explain' | 'suggest' | 'ask', message?: string) {
+    const ac = new AbortController();
+    inflight.current = ac;
     setBusy(true);
     setError(null);
     const history = turns.map((t) => ({ role: t.role, text: t.text }));
-    const shown: Turn[] = message ? [...turns, { role: 'user', text: message }] : mode === 'suggest' ? [...turns, { role: 'user', text: 'Suggest an answer.' }] : turns;
+    const shown: Turn[] = message
+      ? [...turns, { role: 'user', text: message }]
+      : mode === 'suggest'
+        ? [...turns, { role: 'user', text: 'Suggest an answer.' }]
+        : turns;
     setTurns(shown);
     try {
-      const r = await api.helper(taskId, { mode, questionId, message, history });
-      setTurns([...shown, { role: 'helper', text: r.text, answer: r.answer }]);
+      const r = await api.helper(taskId, { mode, questionId, message, history, model }, ac.signal);
+      setTurns([...shown, { role: 'helper', text: r.text, answer: r.answer, model: r.model, usage: r.usage }]);
     } catch (e) {
+      if (ac.signal.aborted) {
+        setTurns(turns);
+        return;
+      }
       setError((e as Error).message);
     } finally {
-      setBusy(false);
+      if (inflight.current === ac) {
+        inflight.current = null;
+        setBusy(false);
+      }
     }
   }
 
@@ -55,6 +123,15 @@ export function HelperPanel({ taskId, questionId, start, onUse, onClose }: Props
     void ask('ask', msg);
   }
 
+  function pickModel(key: string) {
+    setModel(key);
+    storeModel(key);
+  }
+
+  function cancel() {
+    inflight.current?.abort();
+  }
+
   return (
     <div className="helper" aria-live="polite">
       <div className="helper-head">
@@ -64,6 +141,18 @@ export function HelperPanel({ taskId, questionId, start, onUse, onClose }: Props
           Close
         </button>
       </div>
+      {models && models.models.length > 1 && (
+        <label className="helper-model small">
+          <span className="muted">Model</span>
+          <select value={model ?? models.default} onChange={(e) => pickModel(e.target.value)} disabled={busy}>
+            {models.models.map((m) => (
+              <option key={m.key} value={m.key}>
+                {m.label} ({m.vendor})
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       {turns.map((t, i) =>
         t.role === 'user' ? (
           <p key={i} className="helper-you">
@@ -84,10 +173,18 @@ export function HelperPanel({ taskId, questionId, start, onUse, onClose }: Props
             ) : (
               <Markdown>{t.text}</Markdown>
             )}
+            {usageLine(t) && <p className="helper-usage muted small">{usageLine(t)}</p>}
           </div>
         ),
       )}
-      {busy && <p className="muted">Asking the helper… this takes a few seconds.</p>}
+      {busy && (
+        <p className="muted helper-busy">
+          Asking the helper… this takes a few seconds.
+          <button type="button" className="linkish" onClick={cancel}>
+            Cancel
+          </button>
+        </p>
+      )}
       {error && <p className="error">{error}</p>}
       <form className="helper-ask" onSubmit={followUp}>
         <input value={input} onChange={(e) => setInput(e.target.value)} placeholder="Ask a follow-up" disabled={busy} />

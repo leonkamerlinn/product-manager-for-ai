@@ -2,7 +2,8 @@
 import express, { Router, type Request, type Response, type NextFunction } from 'express';
 import { DomainError, IMAGE_TYPES, MAX_IMAGE_BYTES, type ChangeEvent, type Domain } from './domain/tasks.ts';
 import type { MessageKind } from './domain/types.ts';
-import { buildHelperPrompt, parseSuggestion, type HelperMode, type HelperRunner } from './helper.ts';
+import { buildHelperPrompt, HelperUnavailableError, parseSuggestion, type HelperMode, type HelperRunner } from './helper.ts';
+import { defaultHelperModel, enabledHelperModels, resolveHelperModel } from './helperModels.ts';
 
 const HTTP_STATUS: Record<string, number> = {
   not_found: 404,
@@ -118,17 +119,38 @@ export function apiRouter(domain: Domain, helper: HelperRunner): Router {
     res.json(domain.claudeView(id(req)));
   });
 
+  r.get('/helper/models', (_req, res) => {
+    res.json({
+      models: enabledHelperModels().map(({ key, label, vendor }) => ({ key, label, vendor })),
+      default: defaultHelperModel().key,
+    });
+  });
+
   r.post('/tasks/:id/helper', async (req, res) => {
     const mode = req.body?.mode as HelperMode;
     if (!['explain', 'suggest', 'ask'].includes(mode)) throw new DomainError('invalid_input', 'mode must be explain, suggest or ask.');
     const history = Array.isArray(req.body?.history) ? req.body.history.slice(-12) : undefined;
     const questionId = req.body?.questionId ? Number(req.body.questionId) : undefined;
+    const model = resolveHelperModel(req.body?.model);
     const { prompt, images } = buildHelperPrompt(domain, id(req), { mode, questionId, message: req.body?.message, history });
+
+    // The browser went away (tab closed, Cancel): stop the upstream call too.
+    const ac = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) ac.abort(new Error('The browser closed the request.'));
+    };
+    res.on('close', onClose);
     try {
-      const text = await helper(prompt, images);
-      res.json(mode === 'suggest' ? { text, ...parseSuggestion(text) } : { text });
+      const { text, usage } = await helper({ prompt, images, model, signal: ac.signal });
+      if (ac.signal.aborted) return;
+      const meta = { model: { key: model.key, label: model.label }, usage: usage ?? null };
+      res.json(mode === 'suggest' ? { text, ...parseSuggestion(text), ...meta } : { text, ...meta });
     } catch (e) {
-      res.status(502).json({ error: 'helper_failed', message: (e as Error).message });
+      if (ac.signal.aborted) return;
+      const status = e instanceof HelperUnavailableError ? 503 : 502;
+      res.status(status).json({ error: 'helper_failed', message: (e as Error).message });
+    } finally {
+      res.off('close', onClose);
     }
   });
 

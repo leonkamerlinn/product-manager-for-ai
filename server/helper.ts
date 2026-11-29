@@ -1,11 +1,11 @@
 // The in-app helper. It explains Claude's questions and drafts answers for the user.
 // It only returns text to the browser: it has no write path and never talks to Claude Code's session.
-import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { createOpenRouter, type OpenRouterProvider } from '@openrouter/ai-sdk-provider';
+import { generateText, type FilePart, type TextPart } from 'ai';
 import type { Domain } from './domain/tasks.ts';
 import { DomainError } from './domain/tasks.ts';
+import { listPriceUsd, type HelperModel } from './helperModels.ts';
 
 export type HelperMode = 'explain' | 'suggest' | 'ask';
 
@@ -21,8 +21,21 @@ export interface HelperImage {
   path: string;
 }
 
+export interface HelperCall {
+  prompt: string;
+  images: HelperImage[];
+  model: HelperModel;
+  /** Aborted when the browser goes away or the user cancels. */
+  signal: AbortSignal;
+}
+
+export interface HelperResult {
+  text: string;
+  usage?: { inputTokens: number; outputTokens: number; costUsd: number; costEstimated: boolean };
+}
+
 /** Runs the model. Swappable so tests don't call a real model. */
-export type HelperRunner = (prompt: string, images: HelperImage[]) => Promise<string>;
+export type HelperRunner = (call: HelperCall) => Promise<HelperResult>;
 
 export const HELPER_SYSTEM_PROMPT = `You are the helper inside the user's product-management app.
 Claude Code (a coding agent) wrote a plan for a software task and asked the user questions.
@@ -85,74 +98,80 @@ export function parseSuggestion(text: string): { answer: string | null; why: str
   return { answer: m[1].trim() || null, why: m[2]?.trim() || null };
 }
 
-const MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024;
+/** Thrown when the helper can't run at all (no key). The UI shows the message as is. */
+export class HelperUnavailableError extends Error {}
 
-/** Runs `claude -p` headless: safe mode (no plugins, hooks, CLAUDE.md, MCP servers), no tools. */
-export const claudeCliHelper: HelperRunner = (prompt, images) =>
-  new Promise((resolvePromise, reject) => {
-    const cwd = mkdtempSync(join(tmpdir(), 'pm-helper-'));
-    const args = [
-      '-p',
-      '--safe-mode',
-      '--tools',
-      '',
-      '--no-session-persistence',
-      '--system-prompt',
-      HELPER_SYSTEM_PROMPT,
-      '--input-format',
-      'stream-json',
-      '--output-format',
-      'stream-json',
-      '--verbose',
-    ];
-    if (process.env.PM_HELPER_MODEL) args.push('--model', process.env.PM_HELPER_MODEL);
+export const MAX_HELPER_IMAGES = 8;
+export const MAX_HELPER_IMAGE_BYTES = 4 * 1024 * 1024;
+export const HELPER_TIMEOUT_MS = 120_000;
 
-    const content: unknown[] = [{ type: 'text', text: prompt }];
-    for (const img of images.slice(0, 8)) {
-      try {
-        const data = readFileSync(img.path);
-        if (data.length <= MAX_INLINE_IMAGE_BYTES) {
-          content.push({ type: 'image', source: { type: 'base64', media_type: img.mime, data: data.toString('base64') } });
-        }
-      } catch {
-        // image missing on disk: the text context still lists it
-      }
+/** The task's screenshots as image parts, within the count and size caps. Missing files are skipped. */
+export function imageParts(images: HelperImage[]): FilePart[] {
+  const parts: FilePart[] = [];
+  for (const img of images.slice(0, MAX_HELPER_IMAGES)) {
+    try {
+      const data = readFileSync(img.path);
+      if (data.length <= MAX_HELPER_IMAGE_BYTES) parts.push({ type: 'file', data, mediaType: img.mime });
+    } catch {
+      // missing on disk: the text context still lists it
     }
+  }
+  return parts;
+}
 
-    const child = spawn(process.env.PM_CLAUDE_BIN || 'claude', args, { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-    const cleanup = () => rmSync(cwd, { recursive: true, force: true });
-    const timer = setTimeout(() => {
-      child.kill('SIGTERM');
-      reject(new Error('The helper took longer than 120 seconds.'));
-    }, 120_000);
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const asCost = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
 
-    child.stdout.on('data', (d) => (stdout += d));
-    child.stderr.on('data', (d) => (stderr += d));
-    child.on('error', (e) => {
-      clearTimeout(timer);
-      cleanup();
-      reject(new Error(`Could not start the claude CLI: ${e.message}`));
+/** OpenRouter's own cost for the call (`usage: { include: true }`), else the list-price estimate. */
+export function callUsage(
+  model: HelperModel,
+  usage: { inputTokens?: number; outputTokens?: number; raw?: unknown },
+  providerMetadata: unknown,
+): NonNullable<HelperResult['usage']> {
+  const or = isRecord(providerMetadata) ? providerMetadata.openrouter : undefined;
+  const orUsage = isRecord(or) ? or.usage : undefined;
+  const reported = asCost(isRecord(orUsage) ? orUsage.cost : undefined) ?? asCost(isRecord(usage.raw) ? usage.raw.cost : undefined);
+  const inputTokens = usage.inputTokens ?? 0;
+  const outputTokens = usage.outputTokens ?? 0;
+  return {
+    inputTokens,
+    outputTokens,
+    costUsd: reported ?? listPriceUsd(model, inputTokens, outputTokens),
+    costEstimated: reported === null,
+  };
+}
+
+/**
+ * The helper through OpenRouter. The provider is created on the first call, never at startup,
+ * so the server runs without OPENROUTER_API_KEY and the helper says what is missing.
+ * `fetch` is for tests.
+ */
+export function openRouterHelper(
+  opts: { apiKey?: () => string | undefined; fetch?: typeof fetch } = {},
+): HelperRunner {
+  const readKey = opts.apiKey ?? (() => process.env.OPENROUTER_API_KEY);
+  let provider: { apiKey: string; or: OpenRouterProvider } | null = null;
+
+  return async ({ prompt, images, model, signal }) => {
+    const apiKey = readKey()?.trim();
+    if (!apiKey) {
+      throw new HelperUnavailableError('The helper is not set up: OPENROUTER_API_KEY is missing on the server.');
+    }
+    if (provider?.apiKey !== apiKey) {
+      provider = { apiKey, or: createOpenRouter({ apiKey, appName: 'Plan desk', fetch: opts.fetch }) };
+    }
+    const content: (TextPart | FilePart)[] = [{ type: 'text', text: prompt }, ...imageParts(images)];
+    const result = await generateText({
+      model: provider.or.chat(model.openRouterId, { usage: { include: true } }),
+      instructions: HELPER_SYSTEM_PROMPT,
+      messages: [{ role: 'user', content }],
+      abortSignal: signal,
+      timeout: HELPER_TIMEOUT_MS,
+      maxRetries: 1,
+      maxOutputTokens: 2000,
     });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      cleanup();
-      const result = stdout
-        .split('\n')
-        .filter((l) => l.trim().startsWith('{'))
-        .map((l) => {
-          try {
-            return JSON.parse(l);
-          } catch {
-            return null;
-          }
-        })
-        .find((e) => e?.type === 'result');
-      if (result && !result.is_error && typeof result.result === 'string') return resolvePromise(result.result.trim());
-      const detail = result?.result || stderr.trim().split('\n').slice(-3).join(' ') || `exit code ${code}`;
-      reject(new Error(`The helper failed: ${detail}`));
-    });
-
-    child.stdin.end(JSON.stringify({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null }) + '\n');
-  });
+    const text = result.text.trim();
+    if (!text) throw new Error(`${model.label} returned an empty reply.`);
+    return { text, usage: callUsage(model, result.usage, result.providerMetadata) };
+  };
+}

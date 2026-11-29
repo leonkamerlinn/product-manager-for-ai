@@ -1,0 +1,116 @@
+# Tests every push and pull request; deploys main to tv-vm (https://pm-34-7-55-228.sslip.io).
+# The VM side follows the contract of the VM's other apps (trading repo deploy/vm/bin/tv-deploy.sh,
+# refactor-handoff specs/cs-vm-spec.md): Workload Identity Federation as github-deployer@,
+# IAP SSH, the image by digest from Artifact Registry, deploy/vm shipped with the S3 pattern,
+# and Caddy changed only through tv-deploy.sh site-apply (deploy/vm/bin/pm-deploy.sh).
+name: CI and deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  PROJECT_ID: project-57147346-010b-465c-a23
+  VM: tv-vm
+  IMAGE: europe-west4-docker.pkg.dev/project-57147346-010b-465c-a23/cloud-run-source-deploy/product-manager-for-ai
+  SSH_FLAGS: --project=project-57147346-010b-465c-a23 --zone=europe-west4-a --tunnel-through-iap --ssh-key-expire-after=30m --strict-host-key-checking=no --quiet
+
+jobs:
+  ci:
+    name: Typecheck and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  deploy:
+    name: Build and deploy to tv-vm
+    needs: ci
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: deploy-pm
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Authenticate to Google Cloud (Workload Identity Federation)
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: projects/370434332956/locations/global/workloadIdentityPools/github/providers/github-provider
+          service_account: github-deployer@project-57147346-010b-465c-a23.iam.gserviceaccount.com
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v3
+
+      - name: Build and push the image
+        run: |
+          gcloud auth configure-docker europe-west4-docker.pkg.dev --quiet
+          docker build --target app -t "$IMAGE:$GITHUB_SHA" .
+          docker push "$IMAGE:$GITHUB_SHA"
+
+      # The VM runs the image by digest, so a moved tag never changes what runs.
+      - name: Resolve the image digest
+        id: image
+        run: |
+          digest=$(gcloud artifacts docker images describe "$IMAGE:$GITHUB_SHA" --format='value(image_summary.digest)')
+          if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::No digest for $IMAGE:$GITHUB_SHA."
+            exit 1
+          fi
+          echo "ref=$IMAGE@$digest" >> "$GITHUB_OUTPUT"
+
+      # Into a fresh directory of the deployer's own (mktemp -d: random name, 0700); root checks it
+      # is still that, copies it into a root-owned directory and installs from that copy.
+      - name: Ship deploy/vm to the VM
+        run: |
+          read -ra over_iap <<<"$SSH_FLAGS"
+          upload=$(gcloud compute ssh "$VM" "${over_iap[@]}" --command 'mktemp -d /tmp/pm-upload.XXXXXXXXXX' | tail -n 1)
+          if [[ ! $upload =~ ^/tmp/pm-upload\.[A-Za-z0-9]{10}$ ]]; then
+            echo "::error::No upload directory on the VM ('$upload')."
+            exit 1
+          fi
+          gcloud compute scp --recurse deploy/vm "$VM:$upload/" "${over_iap[@]}"
+          gcloud compute ssh "$VM" "${over_iap[@]}" --command "set -e; u=$upload; test ! -L \$u; test \"\$(stat -c %u:%a \$u)\" = \"\$(id -u):700\"; r=\$(sudo mktemp -d /tmp/pm-root.XXXXXXXXXX); sudo cp -R \$u/vm/. \$r/; sudo chown -R 0:0 \$r; sudo chmod -R go-w \$r; rm -rf \$u; sudo /bin/bash \$r/bin/pm-deploy.sh install \$r || { sudo rm -rf \$r; exit 1; }"
+
+      - name: Deploy on the VM
+        timeout-minutes: 20
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.ref }}
+        run: |
+          set -o pipefail
+          read -ra over_iap <<<"$SSH_FLAGS"
+          out=$(gcloud compute ssh "$VM" "${over_iap[@]}" --command \
+            "sudo timeout -k 30 1080 /bin/bash /var/lib/pm/release/bin/pm-deploy.sh deploy '$IMAGE_REF'" | tee /dev/stderr)
+          line=$(grep -E '^PM_DEPLOY ' <<<"$out" | tail -n 1 || true)
+          if [[ -z $line ]]; then
+            echo "::error::The VM did not report the deploy (no PM_DEPLOY line)."
+            exit 1
+          fi
+          echo "::notice::${line#PM_DEPLOY }"
+
+      - name: Check the public URL
+        run: |
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' https://pm-34-7-55-228.sslip.io/healthz || true)
+            if [[ $code == 200 ]]; then echo "healthz: 200"; exit 0; fi
+            sleep 5
+          done
+          echo "::error::https://pm-34-7-55-228.sslip.io/healthz did not answer 200 (last: $code)."
+          exit 1

@@ -1,0 +1,9 @@
+pm-34-7-55-228.sslip.io {
+	request_header -Forwarded
+	request_header -X-Real-IP
+	import /etc/caddy/sites/pm/upstream
+	log {
+		output stdout
+		format json
+	}
+}
