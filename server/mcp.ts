@@ -26,7 +26,7 @@ export function workPrompt(project?: string): string {
   const name = project?.trim()
     ? `The project name is "${project.trim()}".`
     : "Use the git repository's root folder name (run `basename \"$(git rev-parse --show-toplevel)\"`) as the project name.";
-  return `Work through this repository's tasks in the product-management app (MCP server "pm").
+  return `Work through this repository's tasks in the product-management app, using its MCP tools (register_project, wait_for_activity and the rest).
 
 ${name}
 

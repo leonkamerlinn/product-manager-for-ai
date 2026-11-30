@@ -1,0 +1,8 @@
+{
+  "name": "pm",
+  "description": "Adds /pm:work, which works through the repository's Plan desk tasks. Needs the Plan desk MCP server, as a claude.ai connector or a Claude Code MCP server.",
+  "version": "0.1.0",
+  "author": {
+    "name": "leonkamerlinn"
+  }
+}

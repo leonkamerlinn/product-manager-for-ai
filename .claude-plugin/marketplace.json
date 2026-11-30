@@ -1,0 +1,14 @@
+{
+  "name": "plan-desk",
+  "description": "Plan desk: plan software work with Claude and implement it only after you accept the plan.",
+  "owner": {
+    "name": "leonkamerlinn"
+  },
+  "plugins": [
+    {
+      "name": "pm",
+      "description": "Adds /pm:work, which works through the repository's Plan desk tasks.",
+      "source": "./plugin"
+    }
+  ]
+}

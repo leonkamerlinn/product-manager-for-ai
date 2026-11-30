@@ -46,7 +46,15 @@ The name `pm` can point at only one server per scope. To switch between the host
 
 ## Start working
 
-Open Claude Code in any repository and run:
+Install the `pm` plugin in Claude Code once. It adds `/pm:work`, whichever way Claude is connected (claude.ai connector or the `pm` MCP server):
+
+```
+/plugin install pm --marketplace leonkamerlinn/product-manager-for-ai
+```
+
+The repository is private, so git needs access to it. From a local clone, pass its path to `--marketplace` instead.
+
+Then open Claude Code in any repository and run:
 
 ```
 /pm:work
@@ -61,7 +69,7 @@ Claude registers the repository as a project (named after the git root folder). 
 
 After about 25 idle minutes it stops. Run `/pm:work` again to resume.
 
-Through a claude.ai connector the `work` prompt may not show up as `/pm:work`. Then ask Claude to work through the Plan desk tasks for the repository; `list_tasks` and `wait_for_activity` give it the next allowed step.
+Without the plugin, run the MCP server's own `work` prompt. Claude Code names it after the server, not the app: `/mcp__pm__work` for the `pm` server, and for a claude.ai connector `/mcp__claude_ai_<connector name>__work`, with spaces and dots turned into underscores (for example `/mcp__claude_ai_Project_Manager_for_AI__work`). The plugin's `/pm:work` sends the same text; `tests/plugin.test.ts` keeps `plugin/commands/work.md` equal to `workPrompt()` in `server/mcp.ts`.
 
 ## The loop
 
