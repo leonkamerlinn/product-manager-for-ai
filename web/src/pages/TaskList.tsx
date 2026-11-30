@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { api, useLoad, type TaskSummary } from '../api.ts';
 import { href } from '../App.tsx';
-import { KindTag, StatusBadge } from '../components/Status.tsx';
+import { ByClaudeTag, KindTag, StatusBadge } from '../components/Status.tsx';
 import { BranchTag, PrLink } from '../components/Git.tsx';
 
 type Filter = 'all' | 'issue' | 'feature';
@@ -72,6 +72,7 @@ export function TaskList({ project }: { project: string }) {
                       {t.title}
                     </a>
                     <span className="row-meta">
+                      {t.by_claude ? <ByClaudeTag /> : null}
                       {t.branch && <BranchTag branch={t.branch} />}
                       {t.pr_url && <PrLink url={t.pr_url} />}
                       {t.attachment_count > 0 && <span title="Images">{t.attachment_count} img</span>}

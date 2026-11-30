@@ -292,6 +292,12 @@ textarea:focus {
 .kind-feature {
   color: var(--accent);
 }
+.by-claude {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--claude);
+  white-space: nowrap;
+}
 
 /* ---------- list ---------- */
 .list-head {
