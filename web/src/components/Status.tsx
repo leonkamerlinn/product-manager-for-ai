@@ -29,6 +29,14 @@ export function StatusBadge({ status, released }: { status: Status; released: bo
   return <span className={`status tone-${s.tone}`}>{s.label}</span>;
 }
 
+export function ByClaudeTag() {
+  return (
+    <span className="by-claude" title="Claude filed this task">
+      by Claude
+    </span>
+  );
+}
+
 export function KindTag({ kind }: { kind: 'issue' | 'feature' }) {
   return <span className={`kind kind-${kind}`}>{kind === 'issue' ? 'Issue' : 'Feature'}</span>;
 }

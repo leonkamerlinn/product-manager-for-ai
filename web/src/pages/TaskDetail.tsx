@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { api, fileUrl, useLoad } from '../api.ts';
 import { go, href } from '../App.tsx';
-import { KindTag, StatusBadge } from '../components/Status.tsx';
+import { ByClaudeTag, KindTag, StatusBadge } from '../components/Status.tsx';
 import { Markdown, when } from '../components/Markdown.tsx';
 import { QuestionCard } from '../components/QuestionCard.tsx';
 import { ReplyPanel } from '../components/ReplyPanel.tsx';
@@ -17,7 +17,9 @@ function explain(d: TaskDetail): string {
     case 'draft':
       return task.released
         ? 'Queued. Claude picks it up next and writes a plan.'
-        : "Only you can see this draft. Send it to Claude when it's ready.";
+        : d.by_claude
+          ? "Claude filed this draft. It can read it but won't work on it until you send it."
+          : "Only you can see this draft. Send it to Claude when it's ready.";
     case 'planning':
       return d.revisions.length
         ? d.messages.at(-1)?.delivered_at
@@ -123,6 +125,7 @@ export function TaskDetailPage({ id }: { id: number }) {
         <header className="task-head">
           <div className="task-tags">
             <KindTag kind={task.kind} />
+            {d.by_claude && <ByClaudeTag />}
             <span className="muted">#{task.id}</span>
             <StatusBadge status={task.status} released={!!task.released} />
           </div>
@@ -246,7 +249,7 @@ export function TaskDetailPage({ id }: { id: number }) {
           </section>
         )}
 
-        {(task.status !== 'draft' || task.released) && (
+        {(task.status !== 'draft' || !!task.released) && (
           <details className="block claude-view" onToggle={(e) => toggleView((e.target as HTMLDetailsElement).open)}>
             <summary>What Claude sees</summary>
             {view ? (
