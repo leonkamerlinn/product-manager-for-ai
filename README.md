@@ -8,6 +8,23 @@ It runs two ways:
 - **Hosted** at **https://pm-34-7-55-228.sslip.io**. Every push to `main` deploys there. You sign in with the owner password; Claude connects with OAuth, as a claude.ai connector or from the Claude Code CLI.
 - **Locally** at `http://127.0.0.1:4317`, with no login.
 
+## How Claude connects
+
+Claude needs two things, and they do different jobs:
+
+| | What it is | Set up | What Claude gets |
+|---|---|---|---|
+| **Connection** | The MCP link to the app: a claude.ai connector, or the `pm` server added to Claude Code | Once, see [Use the hosted app](#use-the-hosted-app) or [Run it locally](#run-it-locally) | The tools: `register_project`, `list_tasks`, `submit_plan` and the rest |
+| **`pm` plugin** | A Claude Code add-on with one command, `/pm:work` | Once per Claude Code settings folder, see [Start working](#start-working) | The instructions for the work loop: which tool to call next, and never to build before you accept |
+
+The connection is required: without it Claude can't read or change a task. The plugin is a shortcut. It has no tools and never contacts the app; it only tells Claude what to do with the connection's tools.
+
+```
+/pm:work → the plugin adds the instructions → Claude calls the tools → connection → Plan desk
+```
+
+Why a plugin: the server offers the same instructions itself, as an MCP prompt named `work`. But Claude Code names an MCP prompt after the connection, not the app. Through a claude.ai connector named "Project Manager for AI", the prompt is `/mcp__claude_ai_Project_Manager_for_AI__work`, and `/pm:work` is an unknown command. The plugin is named `pm`, so it gives `/pm:work` whatever the connection is called.
+
 ## Use the hosted app
 
 1. Get the owner password:
@@ -16,12 +33,13 @@ It runs two ways:
    ```
 2. Open https://pm-34-7-55-228.sslip.io and sign in.
 3. Connect Claude, once per client. The first time, a page asks for the owner password to approve that client.
-   - **claude.ai and Claude Code on the web:** Settings → Connectors → Add custom connector, URL `https://pm-34-7-55-228.sslip.io/mcp`, then Connect. Enable the connector in a session to use its tools.
-   - **Claude Code CLI:**
+   - **claude.ai connector:** Settings → Connectors → Add custom connector, URL `https://pm-34-7-55-228.sslip.io/mcp`, then Connect. Enable the connector in a session to use its tools. It works in claude.ai, Claude Code on the web, and the Claude Code CLI when the CLI is signed in to the same claude.ai account (`claude mcp list` shows it as `claude.ai <connector name>`).
+   - **`pm` server, Claude Code CLI only:** use this instead of the connector, not as well; with both, Claude gets every tool twice.
      ```sh
      claude mcp add --transport http --scope user pm https://pm-34-7-55-228.sslip.io/mcp
      ```
      Then run `/mcp`, pick `pm` and choose Authenticate.
+4. Install the `pm` plugin and run `/pm:work`: see [Start working](#start-working).
 
 ## Run it locally
 
@@ -46,15 +64,23 @@ The name `pm` can point at only one server per scope. To switch between the host
 
 ## Start working
 
-Install the `pm` plugin in Claude Code once. It adds `/pm:work`, whichever way Claude is connected (claude.ai connector or the `pm` MCP server):
+You need a [connection](#how-claude-connects) first. Then:
+
+### 1. Install the `pm` plugin
+
+In Claude Code, once:
 
 ```
 /plugin install pm --marketplace leonkamerlinn/product-manager-for-ai
 ```
 
-The repository is private, so git needs access to it. From a local clone, pass its path to `--marketplace` instead.
+- The repository is private, so git needs access to it. From a local clone, pass its path to `--marketplace` instead.
+- Plugins are installed per Claude Code settings folder. If you switch folders with `CLAUDE_CONFIG_DIR` (e.g. `~/.claude` and `~/.claude-2`), install it in each.
+- The repository is the plugin's marketplace, named `plan-desk`. To get a newer version: `/plugin marketplace update plan-desk`, then `/plugin update pm@plan-desk`, then restart Claude Code.
 
-Then open Claude Code in any repository and run:
+### 2. Run `/pm:work`
+
+Open Claude Code in any repository and run:
 
 ```
 /pm:work
@@ -69,7 +95,9 @@ Claude registers the repository as a project (named after the git root folder). 
 
 After about 25 idle minutes it stops. Run `/pm:work` again to resume.
 
-Without the plugin, run the MCP server's own `work` prompt. Claude Code names it after the server, not the app: `/mcp__pm__work` for the `pm` server, and for a claude.ai connector `/mcp__claude_ai_<connector name>__work`, with spaces and dots turned into underscores (for example `/mcp__claude_ai_Project_Manager_for_AI__work`). The plugin's `/pm:work` sends the same text; `tests/plugin.test.ts` keeps `plugin/commands/work.md` equal to `workPrompt()` in `server/mcp.ts`.
+### Without the plugin
+
+Run the server's own `work` prompt; it sends the same text. Its name comes from the connection: `/mcp__pm__work` for the `pm` server, and `/mcp__claude_ai_<connector name>__work` for a claude.ai connector, with spaces and dots turned into underscores (for example `/mcp__claude_ai_Project_Manager_for_AI__work`). Or ask Claude in plain words to work through the Plan desk tasks for the repository.
 
 ## The loop
 
@@ -159,11 +187,14 @@ npm run typecheck
 Layout:
 - `server/domain/tasks.ts`: every state change and its guards, shared by the UI API and MCP.
 - `server/domain/render.ts`: builds every text Claude receives.
-- `server/mcp.ts`: the MCP tools.
+- `server/mcp.ts`: the MCP tools and the `work` prompt (`workPrompt()`).
+- `plugin/`: the `pm` plugin for Claude Code; `plugin/commands/work.md` is `/pm:work`. `.claude-plugin/marketplace.json` makes this repository its marketplace.
 - `server/helper.ts`, `server/helperModels.ts`: the helper and its models.
 - `server/auth.ts`: public mode's owner login and OAuth.
 - `server/api.ts`: the REST API for the UI.
 - `web/src/`: the React UI.
 - `docs/design.md`: the rules in more detail.
+
+**Changing the work prompt.** `/pm:work` and the server's `work` prompt must send the same text. After you change `workPrompt()`, copy its output into `plugin/commands/work.md` below the frontmatter (`tests/plugin.test.ts` fails until they match and shows the difference), and bump `version` in `plugin/.claude-plugin/plugin.json` so installed copies see an update. Check the plugin with `claude plugin validate .`.
 
 Not in this version: video attachments, comments tied to specific plan lines, notes to Claude mid-implementation, editing a task after Claude claims it, and more than one user.
