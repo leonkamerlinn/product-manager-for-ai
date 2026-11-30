@@ -97,6 +97,14 @@ CREATE TABLE IF NOT EXISTS task_git (
   updated_at TEXT NOT NULL
 );
 
+-- Tasks Claude filed with create_task. They stay drafts until the user sends them, and Claude
+-- may read them (never the user's own drafts). A separate table, so existing databases need no
+-- migration; the cascade drops the row with its task, so a reused task id never inherits it.
+CREATE TABLE IF NOT EXISTS tasks_by_claude (
+  task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL
+);
+
 -- Public mode only (PM_PUBLIC_URL): OAuth for MCP clients, and the owner's browser sessions.
 -- Codes, tokens and session ids are stored as SHA-256 hashes; expires_at is in epoch seconds.
 CREATE TABLE IF NOT EXISTS oauth_clients (

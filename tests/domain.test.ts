@@ -380,3 +380,46 @@ test('git context cannot be attached outside implementation', () => {
   assert.equal(errorCode(() => d.reportProgress(t.id, 'x', { branch: 'early' })), 'invalid_state');
   assert.equal(d.getTaskDetail(t.id).git, null);
 });
+
+test('claude files a task as an unsent draft; it sees its own drafts, never the user\'s', () => {
+  const d = setup();
+  const mine = d.createTask({ project: 'demo', kind: 'issue', title: 'My private draft' });
+  const filed = d.claudeCreateTask({ project: 'demo', kind: 'feature', title: 'Q7: replay speed', body: 'Recommend 2x.' });
+  assert.equal(filed.status, 'draft');
+  assert.equal(filed.released, 0);
+  assert.deepEqual(d.claudeListTasks('demo').map((t) => t.task_id), [filed.id]);
+  assert.match(d.claudeGetTask(filed.id).text, /Q7: replay speed/);
+  assert.equal(errorCode(() => d.claudeGetTask(mine.id)), 'invalid_state');
+  assert.equal(d.getTaskDetail(filed.id).by_claude, true);
+  assert.equal(d.getTaskDetail(mine.id).by_claude, false);
+  assert.deepEqual(d.listTasks('demo').map((t) => [t.title, t.by_claude]), [['Q7: replay speed', 1], ['My private draft', 0]]);
+});
+
+test('claude cannot claim its own draft until the user sends it', () => {
+  const d = setup();
+  const filed = d.claudeCreateTask({ project: 'demo', kind: 'issue', title: 'Follow-up' });
+  assert.throws(() => d.claimTask(filed.id), /has not been released to Claude yet/);
+  d.setReleased(filed.id, true);
+  assert.equal(d.claimTask(filed.id).status, 'planning');
+});
+
+test('drafts claude filed are not work for wait_for_activity', () => {
+  const d = setup();
+  d.claudeCreateTask({ project: 'demo', kind: 'issue', title: 'Follow-up' });
+  assert.deepEqual(d.actionable('demo'), []);
+});
+
+test('claude cannot file a task in an unregistered project or without a title', () => {
+  const d = setup();
+  assert.equal(errorCode(() => d.claudeCreateTask({ project: 'nope', kind: 'issue', title: 'x' })), 'not_found');
+  assert.equal(errorCode(() => d.claudeCreateTask({ project: 'demo', kind: 'issue', title: '   ' })), 'invalid_input');
+});
+
+test('deleting a draft claude filed drops its label, so a reused task id stays private', () => {
+  const d = setup();
+  const filed = d.claudeCreateTask({ project: 'demo', kind: 'issue', title: 'Duplicate' });
+  d.deleteTask(filed.id);
+  const mine = d.createTask({ project: 'demo', kind: 'issue', title: 'Private' });
+  assert.equal(d.getTaskDetail(mine.id).by_claude, false);
+  assert.deepEqual(d.claudeListTasks('demo'), []);
+});

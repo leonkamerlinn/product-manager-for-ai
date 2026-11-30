@@ -126,6 +126,8 @@ export interface TaskDetail {
   messages: Message[];
   progress: Progress[];
   git: GitContext | null;
+  /** Claude filed this task with create_task. */
+  by_claude: boolean;
 }
 
 export interface ActionItem {
