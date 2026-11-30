@@ -104,6 +104,8 @@ Run the server's own `work` prompt; it sends the same text. Its name comes from 
 1. **Create** an issue (small fix) or a feature (bigger work) in a project. Add screenshots by pasting, dropping or picking files.
    - **Save as draft**: only you can see it.
    - **Save and send to Claude**: Claude can pick it up.
+
+   Claude can file tasks too (`create_task`), for open questions or follow-ups it finds. They arrive as drafts marked **by Claude**; send, edit or delete them like your own. Claude can read the drafts it filed but can't plan them until you send them, and it never sees yours.
 2. **Claude plans.** It claims the task, reads it and its screenshots, looks at the code without changing it, and submits a plan with the questions it can't decide itself.
 3. **You review.** Answer the questions and add comments. If a question is unclear, use **Explain this question** or **Suggest an answer**. The helper sees the whole task and plan, but nothing it writes is sent anywhere. **Use as my answer** copies a suggestion into your answer box, where you can still edit it.
 4. **Reply.** **Request changes** or **Accept plan** first shows the exact text Claude will receive. If anything changes before you press send, the app refuses and shows you the new text. Accept needs every question answered.
@@ -131,6 +133,7 @@ Each task page has **What Claude sees**, showing the full text Claude gets for t
 | `register_project` | Creates the project for a repository, or finds it if it exists. |
 | `list_tasks` | Lists tasks with the next allowed step for each. |
 | `get_task` | Returns the full task: description, screenshots, every revision, your messages word for word, and progress. |
+| `create_task` | Files an issue or feature as a draft. It waits for you to send it; Claude sees its own drafts, never yours. |
 | `claim_task` | Takes a queued draft so Claude can plan it. |
 | `submit_plan` | Submits a plan revision with questions. Refused while a plan is waiting for you. |
 | `start_implementation` | The only way to start building. Returns the accepted plan and all your answers. Takes Git context (below). |
