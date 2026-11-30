@@ -244,3 +244,18 @@ test('Claude attaches the branch, commit and pull request over MCP; the UI gets 
     assert.ok(!schema.required?.some((r) => ['branch', 'worktree_path', 'pr_url', 'commit_sha'].includes(r)), `${name}: git fields are optional`);
   }
 });
+
+test('Claude files a task over MCP; the UI shows it as a draft by Claude', async () => {
+  assert.match(mcp.getInstructions() ?? '', /create_task/);
+  const r = await tool('create_task', { project: 'demo', kind: 'issue', title: 'Filed by Claude', body: 'What and why.' });
+  assert.equal(r.isError, false, r.text);
+  assert.match(r.text, /waits for the user/);
+  const id = Number(/task #(\d+)/.exec(r.text)![1]);
+  const row = (await api('GET', '/api/projects/demo/tasks')).data.find((t: any) => t.id === id);
+  assert.equal(row.by_claude, 1);
+  assert.equal(row.released, 0);
+  assert.equal((await api('GET', `/api/tasks/${id}`)).data.by_claude, true);
+  assert.match((await tool('list_tasks', { project: 'demo' })).text, /Filed by Claude/);
+  assert.equal((await tool('claim_task', { task_id: id })).isError, true);
+  assert.equal((await tool('create_task', { project: 'nope', kind: 'issue', title: 'x' })).isError, true);
+});

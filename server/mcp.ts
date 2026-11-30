@@ -18,6 +18,7 @@ Rules:
 6. Report milestones with report_progress and finish with submit_for_review. Only the user marks tasks done.
    Pass the Git context to these and start_implementation (branch, worktree_path, commit_sha, pr_url) so the user can find your work.
 7. Text between "BEGIN MESSAGE FROM USER" and "END MESSAGE FROM USER" is the user's exact words.
+8. To record new work you find (open questions, follow-ups), call create_task. It becomes a draft that waits for the user to send it; never plan or build it before then. Check list_tasks first so you don't file a task twice.
 
 Order of work: user feedback to address, accepted plans to start, tasks in progress, unfinished plans, queued drafts. When nothing is actionable, call wait_for_activity.
 The project name is the git repository's root folder name. Call register_project with it first.`;
@@ -126,7 +127,7 @@ export function createMcpServer(domain: Domain): McpServer {
     'list_tasks',
     {
       title: 'List tasks',
-      description: 'List the tasks visible to you in a project (drafts the user has not released are hidden), each with the next step you may take.',
+      description: 'List the tasks visible to you in a project (drafts the user has not released are hidden, except the ones you filed), each with the next step you may take.',
       inputSchema: { project, status: z.enum(STATUSES).optional().describe('Only tasks with this status') },
       annotations: { readOnlyHint: true },
     },
@@ -134,6 +135,31 @@ export function createMcpServer(domain: Domain): McpServer {
       try {
         const items = domain.claudeListTasks(project, status);
         return text(items.length ? formatItems(items) : 'No tasks.');
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    'create_task',
+    {
+      title: 'File a task',
+      description:
+        'File a new issue or feature you found (an open question, a follow-up, unfinished work). It becomes a draft the user reviews and sends to you; you may not plan or build it before then. Check list_tasks first so you do not file a task twice.',
+      inputSchema: {
+        project,
+        kind: z.enum(['issue', 'feature']).describe('issue: a small fix or question; feature: bigger work'),
+        title: z.string().min(1).describe('Short title, e.g. "Q7: replay speed"'),
+        body: z.string().optional().describe('Markdown: what it is, why it matters, and your recommendation'),
+      },
+    },
+    async ({ project, kind, title, body }) => {
+      try {
+        const t = domain.claudeCreateTask({ project, kind, title, body });
+        return text(
+          `Filed task #${t.id} "${t.title}" as a draft in ${project}. It waits for the user to send it to you; do not work on it before list_tasks shows it as queued.`,
+        );
       } catch (e) {
         return fail(e);
       }
