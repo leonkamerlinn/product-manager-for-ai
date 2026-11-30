@@ -68,6 +68,8 @@ export interface TaskSummary extends Task {
   unread_by_claude: number;
   branch: string | null;
   pr_url: string | null;
+  /** 1 when Claude filed the task with create_task. */
+  by_claude: number;
 }
 
 export interface ProjectSummary extends Project {
@@ -237,7 +239,12 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       messages: all<Message>('SELECT * FROM messages WHERE task_id = ? ORDER BY id', id),
       progress: all<Progress>('SELECT * FROM progress WHERE task_id = ? ORDER BY id', id),
       git: gitOf(id),
+      by_claude: filedByClaude(id),
     };
+  }
+
+  function filedByClaude(taskId: number): boolean {
+    return !!one<{ x: number }>('SELECT 1 AS x FROM tasks_by_claude WHERE task_id = ?', taskId);
   }
 
   function lastQuestionNumber(taskId: number): number {
@@ -570,7 +577,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
         (SELECT COUNT(*) FROM revisions r WHERE r.task_id = t.id) AS revision_count,
         (SELECT COUNT(*) FROM attachments a WHERE a.task_id = t.id) AS attachment_count,
         (SELECT COUNT(*) FROM messages m WHERE m.task_id = t.id AND m.delivered_at IS NULL) AS unread_by_claude,
-        g.branch AS branch, g.pr_url AS pr_url
+        g.branch AS branch, g.pr_url AS pr_url,
+        EXISTS(SELECT 1 FROM tasks_by_claude c WHERE c.task_id = t.id) AS by_claude
        FROM tasks t LEFT JOIN task_git g ON g.task_id = t.id
        WHERE t.project_id = ? ORDER BY t.id DESC`,
       p.name,
@@ -588,8 +596,9 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
   }
 
   // ---------- Claude actions (MCP) ----------
+  /** Claude sees released tasks and the drafts it filed itself, never the user's own drafts. */
   function visibleToClaude(task: Task): void {
-    if (task.status === 'draft' && !task.released) {
+    if (task.status === 'draft' && !task.released && !filedByClaude(task.id)) {
       throw new DomainError('invalid_state', `Task ${task.id} has not been released to Claude yet.`);
     }
   }
@@ -600,7 +609,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       ? all<Task>('SELECT * FROM tasks WHERE project_id = ? AND status = ? ORDER BY id', p.id, status)
       : all<Task>('SELECT * FROM tasks WHERE project_id = ? ORDER BY id', p.id);
     return rows
-      .filter((t) => !(t.status === 'draft' && !t.released))
+      .filter((t) => !(t.status === 'draft' && !t.released) || filedByClaude(t.id))
       .map((t) => ({ task_id: t.id, title: t.title, kind: t.kind, status: t.status, next_step: nextStep(t) }));
   }
 
@@ -613,9 +622,21 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     return view;
   }
 
+  /** Files a draft that waits for the user: Claude can read it but not claim it until the user sends it. */
+  function claudeCreateTask(input: { project: string; kind: Kind; title: string; body?: string }): Task {
+    return tx(() => {
+      const task = createTask({ ...input, released: false });
+      run('INSERT INTO tasks_by_claude (task_id, created_at) VALUES (?, ?)', task.id, now());
+      return task;
+    });
+  }
+
   function claimTask(taskId: number): Task {
     const task = getTask(taskId);
     visibleToClaude(task);
+    if (task.status === 'draft' && !task.released) {
+      throw new DomainError('invalid_state', `Task ${task.id} has not been released to Claude yet.`);
+    }
     const r = run(
       "UPDATE tasks SET status = 'planning', updated_at = ? WHERE id = ? AND status = 'draft' AND released = 1",
       now(),
@@ -804,6 +825,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     // claude
     claudeListTasks,
     claudeGetTask,
+    claudeCreateTask,
     claimTask,
     submitPlan,
     startImplementation,
