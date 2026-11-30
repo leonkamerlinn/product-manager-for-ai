@@ -249,7 +249,7 @@ export function TaskDetailPage({ id }: { id: number }) {
           </section>
         )}
 
-        {(task.status !== 'draft' || !!task.released) && (
+        {(task.status !== 'draft' || !!task.released || d.by_claude) && (
           <details className="block claude-view" onToggle={(e) => toggleView((e.target as HTMLDetailsElement).open)}>
             <summary>What Claude sees</summary>
             {view ? (

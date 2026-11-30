@@ -23,6 +23,7 @@ export function TaskForm(props: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [byClaude, setByClaude] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -33,6 +34,7 @@ export function TaskForm(props: Props) {
       setTitle(d.task.title);
       setBody(d.task.body);
       setExisting(d.attachments);
+      setByClaude(d.by_claude);
     });
   }, [editing, props.taskId]);
 
@@ -167,7 +169,11 @@ export function TaskForm(props: Props) {
           Save as draft
         </button>
       </div>
-      <p className="muted small">Drafts stay private until you send them. Claude can't see them.</p>
+      <p className="muted small">
+        {byClaude
+          ? "Claude filed this draft and can read it, including your changes and images. It won't work on it until you send it."
+          : "Drafts stay private until you send them. Claude can't see them."}
+      </p>
     </form>
   );
 }
