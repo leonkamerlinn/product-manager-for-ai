@@ -7,6 +7,7 @@ All state changes live in `server/domain/tasks.ts`. The REST API (browser) and t
 ## State machine
 
 ```
+(claude: create_task) ──▶ draft, marked by Claude
 draft ──(you: send to Claude)──▶ draft·queued ──(claude: claim_task)──▶ planning
 planning ──(claude: submit_plan)──▶ waiting_for_me
 waiting_for_me ──(you: request changes)──▶ planning
@@ -20,7 +21,8 @@ needs_review ──(you: request changes)──▶ planning
 
 ## Guards
 
-- **Claim:** `claim_task` works only on released drafts. It is a single conditional UPDATE, so two sessions can't both claim a task.
+- **Drafts Claude filed:** `create_task` files a draft (recorded in `tasks_by_claude`) that waits for you to send it. Claude can list and read the drafts it filed, so it doesn't file one twice; it never sees your own unsent drafts. The row goes with the task (`ON DELETE CASCADE`), so a task id SQLite reuses never inherits it.
+- **Claim:** `claim_task` works only on released drafts, Claude's included. It is a single conditional UPDATE, so two sessions can't both claim a task.
 - **Submitting a plan:** `submit_plan` is refused in these cases:
   - while the task is `waiting_for_me`, so a waiting plan can't change silently;
   - while the user has a message Claude hasn't read;
@@ -46,7 +48,7 @@ A reply (`revise`, `accept`, `review_changes`) is built from your draft answers 
 3. The server rebuilds the text and refuses with 412 if the hash differs.
 4. The stored body is what MCP returns, verbatim, between `BEGIN/END MESSAGE FROM USER` markers.
 
-Unsent drafts and helper conversations are never part of anything Claude reads.
+Unsent answers and comments, and helper conversations, are never part of anything Claude reads.
 
 ## Waiting
 
