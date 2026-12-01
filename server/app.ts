@@ -9,7 +9,7 @@ import {
 } from '@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js';
 import { openDb } from './db.ts';
 import { createDomain } from './domain/tasks.ts';
-import { apiRouter } from './api.ts';
+import { apiRouter, errorHandler } from './api.ts';
 import { mcpHandler } from './mcp.ts';
 import { openRouterHelper, type HelperRunner } from './helper.ts';
 import { createAuth } from './auth.ts';
@@ -43,28 +43,6 @@ function sameOrigin(allowed: string | null) {
       return;
     }
     next();
-  };
-}
-
-/** Every failure that reaches Express without a handler of its own: body parsing, /mcp, static files. */
-function lastResort(problems: Problems) {
-  return (err: unknown, req: Request, res: Response, _next: NextFunction) => {
-    const e = err as { type?: string; status?: number; message?: string; stack?: string };
-    const where = `${req.method} ${req.path.replace(/\/\d+(?=\/|$)/g, '/:id')}`;
-    const source = req.path === '/mcp' ? 'claude' : 'server';
-    // The body itself is never recorded: parse errors can quote it.
-    if (e?.type === 'entity.parse.failed') {
-      problems.record({ level: 'warning', source, where, message: 'The request body is not valid JSON.' });
-      if (!res.headersSent) res.status(400).json({ error: 'invalid_input', message: 'The request body is not valid JSON.' });
-      return;
-    }
-    if (e?.type === 'entity.too.large') {
-      problems.record({ level: 'warning', source, where, message: 'A request body over the size limit was refused.' });
-      if (!res.headersSent) res.status(413).json({ error: 'too_large', message: 'The request is too large.' });
-      return;
-    }
-    problems.record({ level: 'error', source, where, message: e?.message ?? String(err), stack: e?.stack, context: { status: e?.status } });
-    if (!res.headersSent) res.status(500).json({ error: 'server_error', message: 'Unexpected error.' });
   };
 }
 
@@ -115,7 +93,8 @@ export async function startServer(opts: StartOptions = {}): Promise<Server & { p
     // OAuth endpoints and the login page. None of them acts on a cookie alone, so no origin check.
     app.use(auth.router);
     // MCP: a bearer token, no cookies, so no origin check.
-    app.post('/mcp', stampRefused(problems), express.json({ limit: '2mb' }), auth.requireBearer, mcpHandler(domain, problems));
+    // The bearer check comes first, so a body from someone who isn't signed in is never parsed.
+    app.post('/mcp', stampRefused(problems), auth.requireBearer, express.json({ limit: '2mb' }), mcpHandler(domain, problems));
     app.get('/mcp', mcpNotAllowed);
     app.delete('/mcp', mcpNotAllowed);
     // Everything else is the owner's: the UI and /api.
@@ -161,7 +140,8 @@ export async function startServer(opts: StartOptions = {}): Promise<Server & { p
     }
   }
 
-  app.use(lastResort(problems));
+  // Everything that reaches Express without a handler of its own: body parsing, /mcp, the sign-in routes.
+  app.use(errorHandler(problems));
 
   await new Promise<void>((done) => server.listen(opts.port ?? 4317, opts.host ?? '127.0.0.1', done));
   return Object.assign(server, { problems });

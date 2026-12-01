@@ -56,17 +56,69 @@ const SOURCE_LABEL: Record<ProblemSource, string> = {
 };
 
 function taskBody(p: Problem): string {
-  // Longer than any run of backticks inside, so the detail can't close the block early.
-  const longest = Math.max(0, ...(p.detail.match(/`+/g) ?? []).map((run) => run.length));
+  // The title and detail can hold text from outside (error messages, browser reports), so both go in
+  // a code block whose fence is longer than any run of backticks inside: nothing can close it early.
+  const quoted = p.detail ? `${p.title}\n\n${p.detail}` : p.title;
+  const longest = Math.max(0, ...(quoted.match(/`+/g) ?? []).map((run) => run.length));
   const fence = '`'.repeat(Math.max(3, longest + 1));
   return [
-    `From the Problems page: ${p.level === 'error' ? 'an error' : 'a warning'} from ${SOURCE_LABEL[p.source]}${p.where ? ` in \`${p.where}\`` : ''}.`,
-    '',
-    `**${p.title}**`,
+    `From the Problems page: ${p.level === 'error' ? 'an error' : 'a warning'} from ${SOURCE_LABEL[p.source]}${p.where ? ` in \`${p.where.replace(/`/g, "'")}\`` : ''}.`,
     '',
     `Seen ${p.count} time${p.count === 1 ? '' : 's'}: first ${p.first_at}, last ${p.last_at}.`,
-    ...(p.detail ? ['', fence, p.detail, fence] : []),
+    '',
+    fence,
+    quoted,
+    fence,
   ].join('\n');
+}
+
+/** Fixed text per body-parser error: the library's own message can quote what the client sent. */
+const BODY_ERRORS: Record<string, { code: string; message: string }> = {
+  'entity.parse.failed': { code: 'invalid_input', message: 'The request body is not valid JSON.' },
+  'entity.too.large': { code: 'too_large', message: 'The request is too large.' },
+  'encoding.unsupported': { code: 'invalid_input', message: 'The request body uses an unsupported content encoding.' },
+  'charset.unsupported': { code: 'invalid_input', message: 'The request body uses an unsupported charset.' },
+  'parameters.too.many': { code: 'invalid_input', message: 'The form has too many fields.' },
+  'request.size.invalid': { code: 'invalid_input', message: "The request body doesn't match its declared size." },
+};
+
+/**
+ * One error handler for the /api router and the whole app (body parsing, /mcp, the sign-in routes).
+ * - A refusal (DomainError) is a warning, except not found and "the preview changed".
+ * - A body the client sent wrong (a body-parser error with a 4xx status) is a warning with a fixed
+ *   message, answered with its own status. A client that went away is not recorded.
+ * - Anything else is an error, including sendFile's 404 for a file missing on disk.
+ */
+export function errorHandler(problems: Problems, opts: { tooLarge?: string } = {}) {
+  return (err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    const where = routeOf(req);
+    // The response already started: it can't carry an error any more, so close it rather than leave it hanging.
+    const answer = (status: number, body: { error: string; message: string }) => {
+      if (res.headersSent) res.destroy();
+      else res.status(status).json(body);
+    };
+    if (err instanceof DomainError) {
+      if (err.code !== 'not_found' && err.code !== 'conflict') {
+        problems.record({ level: 'warning', source: 'server', where, message: err.message, context: { code: err.code } });
+      }
+      answer(HTTP_STATUS[err.code] ?? 400, { error: err.code, message: err.message });
+      return;
+    }
+    const e = err as { type?: string; status?: number; message?: string; stack?: string };
+    if (e?.type === 'request.aborted') {
+      if (res.headersSent) res.destroy();
+      return;
+    }
+    if (typeof e?.type === 'string' && typeof e.status === 'number' && e.status >= 400 && e.status < 500) {
+      const known = BODY_ERRORS[e.type] ?? { code: 'invalid_input', message: `The request body was refused (${e.type}).` };
+      const message = e.type === 'entity.too.large' && opts.tooLarge ? opts.tooLarge : known.message;
+      problems.record({ level: 'warning', source: 'server', where, message: known.message });
+      answer(e.status, { error: known.code, message });
+      return;
+    }
+    problems.record({ level: 'error', source: 'server', where, message: e?.message ?? String(err), stack: e?.stack, context: { status: e?.status } });
+    answer(e?.status ?? 500, { error: 'server_error', message: e?.message ?? 'Unexpected error.' });
+  };
 }
 
 const REPORTS_PER_MINUTE = 20;
@@ -315,26 +367,7 @@ export function apiRouter(domain: Domain, helper: HelperRunner, problems: Proble
     res.status(404).json({ error: 'not_found', message: 'No such API route.' });
   });
 
-  // Refusals are warnings (not found and "the preview changed" are normal); anything unexpected is an error.
-  r.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
-    const where = routeOf(req);
-    if (err instanceof DomainError) {
-      if (err.code !== 'not_found' && err.code !== 'conflict') {
-        problems.record({ level: 'warning', source: 'server', where, message: err.message, context: { code: err.code } });
-      }
-      res.status(HTTP_STATUS[err.code] ?? 400).json({ error: err.code, message: err.message });
-      return;
-    }
-    const e = err as { type?: string; status?: number; message?: string; stack?: string };
-    if (e?.type === 'entity.too.large') {
-      problems.record({ level: 'warning', source: 'server', where, message: 'An image larger than 10 MB was refused.' });
-      res.status(413).json({ error: 'too_large', message: 'Images must be 10 MB or smaller.' });
-      return;
-    }
-    problems.record({ level: 'error', source: 'server', where, message: e?.message ?? String(err), stack: e?.stack, context: { status: e?.status } });
-    if (res.headersSent) return;
-    res.status(e?.status ?? 500).json({ error: 'server_error', message: e?.message ?? 'Unexpected error.' });
-  });
+  r.use(errorHandler(problems, { tooLarge: 'Images must be 10 MB or smaller.' }));
 
   return r;
 }
