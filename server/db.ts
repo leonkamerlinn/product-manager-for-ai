@@ -119,6 +119,43 @@ CREATE TABLE IF NOT EXISTS task_closed (
   closed_at TEXT NOT NULL
 );
 
+-- Checklists Claude gives the user (create_task or submit_for_review). Sending the results sets
+-- sent_message_id on every step of the round, which freezes it.
+CREATE TABLE IF NOT EXISTS test_steps (
+  id INTEGER PRIMARY KEY,
+  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  round INTEGER NOT NULL,
+  idx INTEGER NOT NULL,
+  action TEXT NOT NULL,
+  expected TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  sent_message_id INTEGER REFERENCES messages(id),
+  UNIQUE (task_id, round, idx)
+);
+
+-- The user's draft result per step.
+CREATE TABLE IF NOT EXISTS test_results (
+  step_id INTEGER PRIMARY KEY REFERENCES test_steps(id) ON DELETE CASCADE,
+  outcome TEXT CHECK (outcome IS NULL OR outcome IN ('pass', 'fail', 'skip')),
+  note TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);
+
+-- Screenshots on a test step or a comment (exactly one of the two). Claude sees them once sent.
+CREATE TABLE IF NOT EXISTS reply_images (
+  id INTEGER PRIMARY KEY,
+  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  step_id INTEGER REFERENCES test_steps(id) ON DELETE CASCADE,
+  comment_id INTEGER REFERENCES comments(id) ON DELETE CASCADE,
+  filename TEXT NOT NULL,
+  stored_name TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  sent_message_id INTEGER REFERENCES messages(id),
+  CHECK ((step_id IS NULL) <> (comment_id IS NULL))
+);
+
 -- Public mode only (PM_PUBLIC_URL): OAuth for MCP clients, and the owner's browser sessions.
 -- Codes, tokens and session ids are stored as SHA-256 hashes; expires_at is in epoch seconds.
 CREATE TABLE IF NOT EXISTS oauth_clients (
