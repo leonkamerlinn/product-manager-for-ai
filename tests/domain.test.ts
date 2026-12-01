@@ -565,3 +565,12 @@ test("closing the user's private draft keeps it hidden from claude", () => {
     assert.throws(act, (e: Error) => /has not been released to Claude yet/.test(e.message) && !e.message.includes('private reason'));
   }
 });
+
+test('closing a task whose plan waits for the user retires that plan', () => {
+  const d = setup();
+  const t = waitingTask(d, ['Which browsers?']);
+  d.closeTask(t.id, 'Not needed');
+  const rev = d.getTaskDetail(t.id).revisions.at(-1)!;
+  assert.notEqual(rev.state, 'open');
+  assert.ok(!d.claudeView(t.id).text.includes('waiting for the user'), 'Claude is not told the plan still waits');
+});

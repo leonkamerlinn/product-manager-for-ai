@@ -1,8 +1,8 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, fileUrl, useLoad } from '../api.ts';
 import { go, href } from '../App.tsx';
 import { ByClaudeTag, KindTag, StatusBadge } from '../components/Status.tsx';
-import { TagList, TagPicker } from '../components/Tags.tsx';
+import { TagList, TagPicker, toggleTag } from '../components/Tags.tsx';
 import { Markdown, when } from '../components/Markdown.tsx';
 import { QuestionCard } from '../components/QuestionCard.tsx';
 import { ReplyPanel } from '../components/ReplyPanel.tsx';
@@ -99,27 +99,48 @@ function useAnswerDrafts() {
   return { local, change, flush, error };
 }
 
-/** Tags are labels only, so they can be edited in any status. Each toggle saves at once. */
+/**
+ * Tags are labels only, so they can be edited in any status. Each toggle saves at once. The picker
+ * shows your selection right away and saves in order, so quick clicks don't overwrite each other.
+ */
 function TagEditor({ taskId, tags }: { taskId: number; tags: Tag[] }) {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [local, setLocal] = useState<Tag[] | null>(null);
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const pending = useRef(0);
+  const shown = local ?? tags;
+  // The selection the next toggle applies to: updated synchronously, unlike state.
+  const latest = useRef(shown);
+  if (pending.current === 0) latest.current = shown;
+
+  // Once every save is done and the server's tags arrive, show those again.
+  const serverKey = tags.join(',');
+  useEffect(() => {
+    if (pending.current === 0) setLocal(null);
+  }, [serverKey]);
+
+  function toggle(tag: Tag) {
+    const next = toggleTag(latest.current, tag);
+    latest.current = next;
+    setLocal(next);
+    pending.current += 1;
+    queue.current = queue.current
+      .then(() => api.setTags(taskId, next))
+      .then(() => setError(null))
+      .catch((e: Error) => setError(e.message))
+      .finally(() => {
+        pending.current -= 1;
+      });
+  }
+
   return (
     <div className="tag-editor">
-      <TagList tags={tags} />
+      <TagList tags={shown} />
       <button type="button" className="linkish small" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {open ? 'Done' : tags.length ? 'Edit tags' : 'Add tags'}
+        {open ? 'Done' : shown.length ? 'Edit tags' : 'Add tags'}
       </button>
-      {open && (
-        <TagPicker
-          value={tags}
-          onChange={(next) =>
-            api
-              .setTags(taskId, next)
-              .then(() => setError(null))
-              .catch((e: Error) => setError(e.message))
-          }
-        />
-      )}
+      {open && <TagPicker value={shown} onToggle={toggle} />}
       {error && <p className="error">{error}</p>}
     </div>
   );

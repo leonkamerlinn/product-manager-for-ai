@@ -425,6 +425,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     if (why.length > 2000) throw new DomainError('invalid_input', 'The reason must be at most 2000 characters.');
     tx(() => {
       run('INSERT INTO task_closed (task_id, reason, closed_at) VALUES (?, ?, ?)', id, why, now());
+      // A plan still waiting for the user's review no longer waits.
+      run("UPDATE revisions SET state = 'superseded' WHERE task_id = ? AND state = 'open'", id);
       setStatus(task, 'closed');
     });
     emit(task);
