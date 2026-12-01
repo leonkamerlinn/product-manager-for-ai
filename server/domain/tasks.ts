@@ -251,6 +251,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       git: gitOf(id),
       by_claude: filedByClaude(id),
       tags: tagsOf(id),
+      closed: one<{ reason: string; closed_at: string }>('SELECT reason, closed_at FROM task_closed WHERE task_id = ?', id) ?? null,
     };
   }
 
@@ -396,6 +397,38 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     const updated = getTask(id);
     emit(updated);
     return updated;
+  }
+
+  /** Sends every id that is still an unreleased draft; the rest (claimed or deleted meanwhile) are skipped. */
+  function releaseMany(raw: unknown): number {
+    if (!Array.isArray(raw) || raw.length > 1000 || raw.some((x) => !Number.isInteger(x) || (x as number) <= 0)) {
+      throw new DomainError('invalid_input', 'ids must be a list of task ids.');
+    }
+    const ids = [...new Set(raw as number[])];
+    const released = tx(() =>
+      ids.flatMap((id) => {
+        const r = run("UPDATE tasks SET released = 1, updated_at = ? WHERE id = ? AND status = 'draft' AND released = 0", now(), id);
+        return Number(r.changes) === 1 ? [getTask(id)] : [];
+      }),
+    );
+    for (const projectId of new Set(released.map((t) => t.project_id))) emit(null, projectId);
+    return released.length;
+  }
+
+  /** "Won't do": any open task can be closed. Claude is refused from then on. */
+  function closeTask(id: number, reason?: string): Task {
+    const task = getTask(id);
+    if (task.status === 'done' || task.status === 'closed') {
+      throw new DomainError('invalid_state', `Task ${id} is already ${task.status}.`);
+    }
+    const why = String(reason ?? '').trim();
+    if (why.length > 2000) throw new DomainError('invalid_input', 'The reason must be at most 2000 characters.');
+    tx(() => {
+      run('INSERT INTO task_closed (task_id, reason, closed_at) VALUES (?, ?, ?)', id, why, now());
+      setStatus(task, 'closed');
+    });
+    emit(task);
+    return getTask(id);
   }
 
   function deleteTask(id: number): void {
@@ -634,11 +667,28 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
   }
 
   // ---------- Claude actions (MCP) ----------
-  /** Claude sees released tasks and the drafts it filed itself, never the user's own drafts. */
+  /**
+   * Claude sees tasks the user sent at least once and the ones it filed itself, never the user's own
+   * drafts. `released` stays 1 after a claim, so a task the user never sent is still hidden once closed.
+   */
+  function isVisibleToClaude(task: Task): boolean {
+    return !!task.released || filedByClaude(task.id);
+  }
+
   function visibleToClaude(task: Task): void {
-    if (task.status === 'draft' && !task.released && !filedByClaude(task.id)) {
+    if (!isVisibleToClaude(task)) {
       throw new DomainError('invalid_state', `Task ${task.id} has not been released to Claude yet.`);
     }
+  }
+
+  /** Every Claude action that does work refuses a closed task with this. */
+  function notClosed(task: Task): void {
+    if (task.status !== 'closed') return;
+    const reason = one<{ reason: string }>('SELECT reason FROM task_closed WHERE task_id = ?', task.id)?.reason;
+    throw new DomainError(
+      'invalid_state',
+      `The user closed task ${task.id}${reason ? ` (${reason})` : ''}. Stop working on it and don't change anything for it.`,
+    );
   }
 
   function claudeListTasks(project: string, status?: Status): ActionItem[] {
@@ -647,7 +697,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       ? all<Task>('SELECT * FROM tasks WHERE project_id = ? AND status = ? ORDER BY id', p.id, status)
       : all<Task>('SELECT * FROM tasks WHERE project_id = ? ORDER BY id', p.id);
     return rows
-      .filter((t) => !(t.status === 'draft' && !t.released) || filedByClaude(t.id))
+      .filter(isVisibleToClaude)
       .map((t) => ({ task_id: t.id, title: t.title, kind: t.kind, tags: tagsOf(t.id), status: t.status, next_step: nextStep(t) }));
   }
 
@@ -678,6 +728,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
   function claimTask(taskId: number): Task {
     const task = getTask(taskId);
     visibleToClaude(task);
+    notClosed(task);
     if (task.status === 'draft' && !task.released) {
       throw new DomainError('invalid_state', `Task ${task.id} has not been released to Claude yet.`);
     }
@@ -697,6 +748,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
   function submitPlan(taskId: number, input: { plan: string; questions?: QuestionInput[]; changes?: string }): Revision {
     const task = getTask(taskId);
     visibleToClaude(task);
+    notClosed(task);
     if (task.status === 'waiting_for_me') {
       throw new DomainError(
         'invalid_state',
@@ -751,6 +803,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
   function startImplementation(taskId: number, git?: GitInput): string {
     const task = getTask(taskId);
     visibleToClaude(task);
+    notClosed(task);
     if (task.status === 'waiting_for_me') {
       throw new DomainError('invalid_state', `The plan for task ${taskId} is waiting for the user's review and answers. You cannot start yet; work on another task.`);
     }
@@ -776,6 +829,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
 
   function reportProgress(taskId: number, note: string, git?: GitInput): Progress {
     const task = getTask(taskId);
+    visibleToClaude(task);
+    notClosed(task);
     requireStatus(task, ['in_progress'], 'Progress can be reported while implementing');
     const text = requireText(note, 'Note');
     const g = normalizeGit(git);
@@ -789,6 +844,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
 
   function submitForReview(taskId: number, summary: string, git?: GitInput): Task {
     const task = getTask(taskId);
+    visibleToClaude(task);
+    notClosed(task);
     requireStatus(task, ['in_progress'], 'Only tasks in progress can be submitted for review');
     const text = requireText(summary, 'Summary');
     const g = normalizeGit(git);
@@ -856,6 +913,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     updateTask,
     setTags,
     setReleased,
+    releaseMany,
+    closeTask,
     deleteTask,
     addAttachment,
     deleteAttachment,

@@ -6,6 +6,7 @@ export const STATUSES = [
   'in_progress',
   'needs_review',
   'done',
+  'closed',
 ] as const;
 export type Status = (typeof STATUSES)[number];
 
@@ -140,6 +141,8 @@ export interface TaskDetail {
   /** Claude filed this task with create_task. */
   by_claude: boolean;
   tags: Tag[];
+  /** Set when the user closed the task ("won't do"). */
+  closed: { reason: string; closed_at: string } | null;
 }
 
 export interface ActionItem {
