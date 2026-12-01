@@ -21,6 +21,8 @@ export function statusInfo(status: Status, released: boolean): StatusInfo {
       return { label: 'Needs review', tone: 'you' };
     case 'done':
       return { label: 'Done', tone: 'done' };
+    case 'closed':
+      return { label: 'Closed', tone: 'done' };
   }
 }
 

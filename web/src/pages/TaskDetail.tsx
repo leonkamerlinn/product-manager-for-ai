@@ -38,6 +38,8 @@ function explain(d: TaskDetail): string {
       return "Claude says it's done. Test it, then mark it done or request changes.";
     case 'done':
       return 'Done.';
+    case 'closed':
+      return d.closed?.reason ? `You closed this task: ${d.closed.reason}` : "You closed this task. Claude won't work on it.";
   }
 }
 

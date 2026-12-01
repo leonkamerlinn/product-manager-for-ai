@@ -101,6 +101,8 @@ export function nextStepFor(s: NextStepInput): string {
       return 'Waiting for the user to test your work. Do not change anything.';
     case 'done':
       return 'Done. Nothing to do.';
+    case 'closed':
+      return 'Closed by the user. Do not work on it.';
   }
 }
 
@@ -148,6 +150,7 @@ export function renderClaudeView(detail: TaskDetail, imagePath: (a: Attachment) 
   const out: string[] = [];
   out.push(`# Task #${task.id} [${task.kind}] ${task.title}`);
   out.push(`Project: ${project.name}\nStatus: ${task.status}${detail.tags.length ? `\nTags: ${detail.tags.join(', ')}` : ''}`);
+  if (detail.closed) out.push(detail.closed.reason ? `Closed by the user: ${detail.closed.reason}` : 'Closed by the user.');
   out.push(`## Description\n\n${task.body.trim() || '(no description)'}`);
   const git = renderGit(detail.git);
   if (git) out.push(git);

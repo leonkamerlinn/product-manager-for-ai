@@ -471,3 +471,97 @@ test('claude files a task with tags', () => {
   assert.equal(errorCode(() => d.claudeCreateTask({ project: 'demo', kind: 'issue', title: 'x', tags: ['nope'] as never })), 'invalid_input');
   assert.equal(d.listTasks('demo').length, 1, 'the refused task was not filed');
 });
+
+// ---------- send many drafts, close ----------
+test('releaseMany sends the unreleased drafts and skips everything else', () => {
+  const d = setup();
+  const a = d.createTask({ project: 'demo', kind: 'issue', title: 'A' });
+  const b = d.claudeCreateTask({ project: 'demo', kind: 'issue', title: 'B' });
+  const queued = queuedTask(d);
+  const claimed = queuedTask(d, 'Claimed');
+  d.claimTask(claimed.id);
+  assert.equal(d.releaseMany([a.id, b.id, queued.id, claimed.id, 9999]), 2);
+  assert.equal(d.getTaskDetail(a.id).task.released, 1);
+  assert.equal(d.getTaskDetail(b.id).task.released, 1);
+  assert.equal(d.getTaskDetail(claimed.id).task.status, 'planning');
+  for (const bad of ['1', [0], [1.5], null, [-2]]) {
+    assert.equal(errorCode(() => d.releaseMany(bad)), 'invalid_input', JSON.stringify(bad));
+  }
+});
+
+test('any open task can be closed, with or without a reason; done and closed ones cannot', () => {
+  const d = setup();
+  const draft = d.createTask({ project: 'demo', kind: 'issue', title: 'Draft' });
+  const waiting = waitingTask(d, []);
+  const t = d.closeTask(draft.id, '  Not needed anymore  ');
+  assert.equal(t.status, 'closed');
+  assert.equal(d.getTaskDetail(draft.id).closed!.reason, 'Not needed anymore');
+  assert.equal(d.closeTask(waiting.id).status, 'closed');
+  assert.equal(d.getTaskDetail(waiting.id).closed!.reason, '');
+  assert.equal(d.getTaskDetail(queuedTask(d).id).closed, null);
+  assert.equal(errorCode(() => d.closeTask(draft.id)), 'invalid_state');
+  // A finished task stays finished.
+  const done = waitingTask(d, []);
+  const accept = d.previewMessage(done.id, 'accept');
+  d.sendMessage(done.id, 'accept', accept.hash);
+  d.startImplementation(done.id);
+  d.submitForReview(done.id, 'ok');
+  d.markDone(done.id);
+  assert.equal(errorCode(() => d.closeTask(done.id)), 'invalid_state');
+  // Closed drafts can no longer be sent, edited or deleted.
+  assert.equal(errorCode(() => d.setReleased(draft.id, true)), 'invalid_state');
+  assert.equal(errorCode(() => d.updateTask(draft.id, { title: 'x' })), 'invalid_state');
+  assert.equal(d.releaseMany([draft.id]), 0);
+});
+
+test('claude is told to stop when it acts on a closed task', () => {
+  const d = setup();
+  const queued = queuedTask(d);
+  d.closeTask(queued.id, 'Duplicate of #1');
+  assert.throws(() => d.claimTask(queued.id), /The user closed task \d+ \(Duplicate of #1\)\. Stop working on it/);
+
+  const t = waitingTask(d, []);
+  const accept = d.previewMessage(t.id, 'accept');
+  d.sendMessage(t.id, 'accept', accept.hash);
+  d.startImplementation(t.id);
+  d.closeTask(t.id);
+  for (const act of [
+    () => d.reportProgress(t.id, 'note'),
+    () => d.submitForReview(t.id, 'done'),
+    () => d.submitPlan(t.id, { plan: 'p', changes: 'c' }),
+    () => d.startImplementation(t.id),
+  ]) {
+    assert.throws(act, /The user closed task \d+\. Stop working on it and don't change anything for it\./);
+  }
+  assert.match(d.claudeGetTask(t.id).text, /Closed by the user\./);
+});
+
+test("a closed task is never work, and claude's list says so", () => {
+  const d = setup();
+  const t = d.createTask({ project: 'demo', kind: 'issue', title: 'Will close', released: true });
+  d.claimTask(t.id);
+  d.submitPlan(t.id, { plan: 'p' });
+  d.addComment(t.id, 'change it');
+  const p = d.previewMessage(t.id, 'revise');
+  d.sendMessage(t.id, 'revise', p.hash); // planning, with an unread message
+  d.closeTask(t.id, 'Changed my mind');
+  assert.deepEqual(d.actionable('demo'), []);
+  const item = d.claudeListTasks('demo').find((i) => i.task_id === t.id)!;
+  assert.equal(item.status, 'closed');
+  assert.equal(item.next_step, 'Closed by the user. Do not work on it.');
+  assert.match(d.claudeGetTask(t.id).text, /Closed by the user: Changed my mind/);
+});
+
+test("closing the user's private draft keeps it hidden from claude", () => {
+  const d = setup();
+  const mine = d.createTask({ project: 'demo', kind: 'issue', title: 'Secret' });
+  d.closeTask(mine.id);
+  assert.deepEqual(d.claudeListTasks('demo'), []);
+  assert.throws(() => d.claudeGetTask(mine.id), /has not been released to Claude yet/);
+  assert.throws(() => d.claimTask(mine.id), /has not been released to Claude yet/);
+  assert.equal(errorCode(() => d.claudeSetTags(mine.id, ['bug'])), 'invalid_state');
+  d.closeTask(d.createTask({ project: 'demo', kind: 'issue', title: 'Other' }).id, 'private reason');
+  for (const act of [() => d.reportProgress(mine.id + 1, 'x'), () => d.submitForReview(mine.id + 1, 'x')]) {
+    assert.throws(act, (e: Error) => /has not been released to Claude yet/.test(e.message) && !e.message.includes('private reason'));
+  }
+});
