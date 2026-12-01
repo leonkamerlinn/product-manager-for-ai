@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb } from '../server/db.ts';
@@ -573,4 +573,261 @@ test('closing a task whose plan waits for the user retires that plan', () => {
   const rev = d.getTaskDetail(t.id).revisions.at(-1)!;
   assert.notEqual(rev.state, 'open');
   assert.ok(!d.claudeView(t.id).text.includes('waiting for the user'), 'Claude is not told the plan still waits');
+});
+
+// ---------- QA checklists and reply screenshots ----------
+const STEPS = [
+  { action: 'Open the app in Safari on your iPhone', expected: 'The chart loads within 3 seconds' },
+  { action: 'Tap Replay', expected: 'Candles move one per second' },
+  { action: 'Rotate the phone', expected: 'The chart fills the screen' },
+];
+const png = (name = 'IMG_0001.png') => ({ filename: name, mime: 'image/png', data: Buffer.from('png-bytes') });
+
+function inProgress(d: D, title = 'Build it') {
+  const t = d.createTask({ project: 'demo', kind: 'feature', title, body: '', released: true });
+  d.claimTask(t.id);
+  d.submitPlan(t.id, { plan: 'p' });
+  d.sendMessage(t.id, 'accept', d.previewMessage(t.id, 'accept').hash);
+  d.startImplementation(t.id);
+  return t;
+}
+
+/** After the user requested changes: Claude re-plans, the user accepts, Claude implements again. */
+function reimplement(d: D, id: number) {
+  d.claudeGetTask(id);
+  d.submitPlan(id, { plan: 'p2', changes: 'fix what failed' });
+  d.sendMessage(id, 'accept', d.previewMessage(id, 'accept').hash);
+  d.startImplementation(id);
+}
+
+test('claude files a test: it goes straight to the user, tagged qa', () => {
+  const d = setup();
+  const filed = d.claudeCreateTask({ project: 'demo', kind: 'issue', title: 'iPhone: Safari checks', tags: ['ops'], testSteps: STEPS });
+  assert.equal(filed.status, 'needs_review');
+  const detail = d.getTaskDetail(filed.id);
+  assert.deepEqual(detail.tags, ['qa', 'ops']);
+  assert.equal(detail.by_claude, true);
+  assert.deepEqual(
+    detail.tests.map((s) => [s.round, s.idx, s.action, s.expected, s.result]),
+    STEPS.map((s, i) => [1, i + 1, s.action, s.expected, null]),
+  );
+  assert.equal(d.listTasks('demo')[0].test_step_count, 3);
+  assert.deepEqual(d.actionable('demo'), [], 'a test waits for the user, not for Claude');
+  assert.equal(d.claudeListTasks('demo')[0].status, 'needs_review');
+
+  for (const bad of [[{ action: '', expected: 'x' }], [{ action: 'x' }], 'x', Array.from({ length: 31 }, () => STEPS[0]), [{ action: 'a'.repeat(4001), expected: 'b' }]]) {
+    assert.equal(errorCode(() => d.claudeCreateTask({ project: 'demo', kind: 'issue', title: 'Bad', testSteps: bad as never })), 'invalid_input', JSON.stringify(bad).slice(0, 60));
+  }
+  assert.equal(d.listTasks('demo').length, 1, 'refused tests were not filed');
+  // An empty list is the same as no steps: a normal draft.
+  assert.equal(d.claudeCreateTask({ project: 'demo', kind: 'issue', title: 'Plain', testSteps: [] }).status, 'draft');
+});
+
+test('each submit_for_review adds a round; only the current round can be edited', () => {
+  const d = setup();
+  const t = inProgress(d);
+  d.submitForReview(t.id, 'Ready', undefined, STEPS.slice(0, 2));
+  const [s1] = d.getTaskDetail(t.id).tests;
+  d.saveTestResult(s1.id, { outcome: 'fail', note: 'Blank screen' });
+  d.sendMessage(t.id, 'review_changes', d.previewMessage(t.id, 'review_changes').hash);
+  assert.equal(errorCode(() => d.saveTestResult(s1.id, { outcome: 'pass' })), 'invalid_state', 'a sent round is frozen');
+
+  reimplement(d, t.id);
+  d.submitForReview(t.id, 'Fixed', undefined, [STEPS[2]]);
+  const tests = d.getTaskDetail(t.id).tests;
+  assert.deepEqual(tests.map((s) => [s.round, s.idx]), [[1, 1], [1, 2], [2, 1]]);
+  assert.equal(d.listTasks('demo')[0].test_step_count, 1);
+  assert.equal(errorCode(() => d.saveTestResult(tests[1].id, { outcome: 'pass' })), 'invalid_state', 'older rounds stay closed');
+  assert.equal(d.saveTestResult(tests[2].id, { outcome: 'pass' })!.outcome, 'pass');
+
+  // A review without steps after a sent round: nothing is current.
+  d.addComment(t.id, 'one more thing');
+  d.sendMessage(t.id, 'review_changes', d.previewMessage(t.id, 'review_changes').hash);
+  reimplement(d, t.id);
+  d.submitForReview(t.id, 'Done again');
+  assert.equal(d.listTasks('demo')[0].test_step_count, 0);
+  assert.equal(errorCode(() => d.saveTestResult(tests[2].id, { outcome: 'fail' })), 'invalid_state');
+});
+
+test('results save as drafts and clear; bad outcomes and long notes are refused', () => {
+  const d = setup();
+  const filed = d.claudeCreateTask({ project: 'demo', kind: 'issue', title: 'Checks', testSteps: STEPS });
+  const [s] = d.getTaskDetail(filed.id).tests;
+  assert.equal(d.saveTestResult(s.id, { outcome: 'pass', note: '' })!.outcome, 'pass');
+  const noted = d.saveTestResult(s.id, { outcome: null, note: 'Started, then the phone died' })!;
+  assert.equal(noted.outcome, null);
+  assert.equal(noted.note, 'Started, then the phone died');
+  assert.equal(d.saveTestResult(s.id, { outcome: null, note: '  ' }), null);
+  assert.equal(d.getTaskDetail(filed.id).tests[0].result, null);
+  assert.equal(errorCode(() => d.saveTestResult(s.id, { outcome: 'maybe' })), 'invalid_input');
+  assert.equal(errorCode(() => d.saveTestResult(s.id, { outcome: 'fail', note: 'x'.repeat(5001) })), 'invalid_input');
+  assert.equal(errorCode(() => d.saveTestResult(9999, { outcome: 'pass' })), 'not_found');
+  d.markDone(filed.id);
+  assert.equal(errorCode(() => d.saveTestResult(s.id, { outcome: 'pass' })), 'invalid_state');
+});
+
+test('screenshots attach to a step or a draft comment, with the attachment rules', () => {
+  const d = setup();
+  const filed = d.claudeCreateTask({ project: 'demo', kind: 'issue', title: 'Checks', testSteps: STEPS });
+  const [s] = d.getTaskDetail(filed.id).tests;
+  const img = d.addReplyImage({ stepId: s.id }, png());
+  assert.equal(img.step_id, s.id);
+  assert.equal(img.comment_id, null);
+  assert.equal(img.task_id, filed.id);
+  assert.ok(existsSync(d.getReplyImage(img.id).path));
+  assert.equal(errorCode(() => d.addReplyImage({ stepId: s.id }, { filename: 'a.svg', mime: 'image/svg+xml', data: Buffer.from('x') })), 'invalid_input');
+  assert.equal(errorCode(() => d.addReplyImage({ stepId: s.id }, { filename: 'a.png', mime: 'image/png', data: Buffer.alloc(0) })), 'invalid_input');
+  assert.equal(errorCode(() => d.addReplyImage({ stepId: s.id }, { ...png(), data: Buffer.alloc(10 * 1024 * 1024 + 1) })), 'invalid_input');
+  for (let i = 0; i < 9; i++) d.addReplyImage({ stepId: s.id }, png(`shot-${i}.png`));
+  assert.equal(errorCode(() => d.addReplyImage({ stepId: s.id }, png())), 'invalid_input', 'at most 10 per step');
+  assert.equal(errorCode(() => d.addReplyImage({}, png())), 'invalid_input');
+
+  const c = d.addComment(filed.id, 'See the screenshot');
+  const ci = d.addReplyImage({ commentId: c.id }, png('comment.png'));
+  assert.equal(ci.comment_id, c.id);
+  assert.equal(d.getTaskDetail(filed.id).reply_images.length, 11);
+
+  const path = d.getReplyImage(ci.id).path;
+  d.deleteReplyImage(ci.id);
+  assert.ok(!existsSync(path), 'the file is gone');
+  assert.equal(errorCode(() => d.getReplyImage(ci.id)), 'not_found');
+});
+
+test('deleting a draft comment deletes its screenshots from disk', () => {
+  const d = setup();
+  const t = waitingTask(d, []);
+  const c = d.addComment(t.id, 'Look');
+  const img = d.addReplyImage({ commentId: c.id }, png());
+  const path = d.getReplyImage(img.id).path;
+  d.deleteComment(c.id);
+  assert.ok(!existsSync(path));
+  assert.deepEqual(d.getTaskDetail(t.id).reply_images, []);
+});
+
+test('a test the user marks done without sending stays private', () => {
+  const d = setup();
+  const filed = d.claudeCreateTask({ project: 'demo', kind: 'issue', title: 'Checks', testSteps: STEPS });
+  const [s] = d.getTaskDetail(filed.id).tests;
+  d.saveTestResult(s.id, { outcome: 'fail', note: 'secret note' });
+  d.addReplyImage({ stepId: s.id }, png());
+  assert.equal(d.markDone(filed.id).status, 'done');
+  const view = d.claudeGetTask(filed.id);
+  assert.ok(!view.text.includes('secret note'));
+  assert.deepEqual(view.images, []);
+});
+
+test('sending results freezes the round and tells claude what failed', () => {
+  const d = setup();
+  const filed = d.claudeCreateTask({ project: 'demo', kind: 'issue', title: 'Checks', testSteps: STEPS });
+  const [a, b] = d.getTaskDetail(filed.id).tests;
+  d.saveTestResult(a.id, { outcome: 'pass' });
+  d.saveTestResult(b.id, { outcome: 'fail', note: 'Nothing moves' });
+  const img = d.addReplyImage({ stepId: b.id }, png());
+  const p = d.previewMessage(filed.id, 'review_changes');
+  assert.deepEqual(p.blockers, []);
+  assert.match(p.body, /^Test results from the user: changes requested\./);
+  assert.ok(p.body.includes('## Test results (round 1): 1 passed, 1 failed, 0 skipped, 1 not tested'), p.body);
+  assert.ok(
+    p.body.includes(
+      `2. FAILED: Tap Replay\n   Expected: Candles move one per second\n   Note: Nothing moves\n   Screenshots (attached in get_task): IMG_0001.png (image ${img.id})`,
+    ),
+    p.body,
+  );
+  assert.ok(p.body.includes('3. NOT TESTED: Rotate the phone\n   Expected: The chart fills the screen'), p.body);
+  assert.ok(p.body.includes('Passed: 1'), p.body);
+
+  const m = d.sendMessage(filed.id, 'review_changes', p.hash);
+  const after = d.getTaskDetail(filed.id);
+  assert.equal(after.task.status, 'planning');
+  assert.ok(after.tests.every((s) => s.sent_message_id === m.id));
+  assert.equal(after.reply_images[0].sent_message_id, m.id);
+  assert.equal(errorCode(() => d.deleteReplyImage(img.id)), 'invalid_state');
+
+  const view = d.claudeGetTask(filed.id);
+  assert.ok(view.text.includes('### Test steps you gave the user (round 1)'), view.text);
+  assert.ok(view.text.includes('1. Do: Open the app in Safari on your iPhone\n   Expect: The chart loads within 3 seconds'), view.text);
+  assert.ok(view.text.includes(p.body), 'the message is in the history verbatim');
+  assert.deepEqual(view.images.map((i) => i.filename), ['IMG_0001.png']);
+});
+
+test('the blockers: everything passed, nothing marked', () => {
+  const d = setup();
+  const filed = d.claudeCreateTask({ project: 'demo', kind: 'issue', title: 'Checks', testSteps: STEPS });
+  const steps = d.getTaskDetail(filed.id).tests;
+  assert.deepEqual(d.previewMessage(filed.id, 'review_changes').blockers, [
+    'Mark the steps you tested, or add a comment describing what needs to change.',
+  ]);
+  for (const s of steps) d.saveTestResult(s.id, { outcome: 'pass' });
+  assert.deepEqual(d.previewMessage(filed.id, 'review_changes').blockers, [
+    'Everything passed. Mark it done, or add a comment if Claude should do something next.',
+  ]);
+  const c = d.addComment(filed.id, 'All good, now do E2');
+  assert.deepEqual(d.previewMessage(filed.id, 'review_changes').blockers, []);
+  d.deleteComment(c.id);
+  d.saveTestResult(steps[2].id, { outcome: 'skip', note: 'No Android phone' });
+  assert.deepEqual(d.previewMessage(filed.id, 'review_changes').blockers, []);
+});
+
+test('a screenshot added after the preview changes the hash', () => {
+  const d = setup();
+  const filed = d.claudeCreateTask({ project: 'demo', kind: 'issue', title: 'Checks', testSteps: STEPS });
+  const [s] = d.getTaskDetail(filed.id).tests;
+  d.saveTestResult(s.id, { outcome: 'fail' });
+  const p = d.previewMessage(filed.id, 'review_changes');
+  d.addReplyImage({ stepId: s.id }, png());
+  assert.equal(errorCode(() => d.sendMessage(filed.id, 'review_changes', p.hash)), 'conflict');
+});
+
+test('claude sees only sent screenshots, newest first, told apart by id', () => {
+  const d = setup();
+  const t = d.createTask({ project: 'demo', kind: 'feature', title: 'Build it', body: '' });
+  d.addAttachment(t.id, png('task.png'));
+  d.setReleased(t.id, true);
+  d.claimTask(t.id);
+  d.submitPlan(t.id, { plan: 'p' });
+  d.sendMessage(t.id, 'accept', d.previewMessage(t.id, 'accept').hash);
+  d.startImplementation(t.id);
+
+  d.submitForReview(t.id, 'Round 1', undefined, [STEPS[0]]);
+  const r1 = d.getTaskDetail(t.id).tests[0];
+  d.saveTestResult(r1.id, { outcome: 'fail' });
+  const old = d.addReplyImage({ stepId: r1.id }, png());
+  d.sendMessage(t.id, 'review_changes', d.previewMessage(t.id, 'review_changes').hash);
+  reimplement(d, t.id);
+
+  d.submitForReview(t.id, 'Round 2', undefined, [STEPS[1]]);
+  const r2 = d.getTaskDetail(t.id).tests[1];
+  d.saveTestResult(r2.id, { outcome: 'fail' });
+  const fresh = d.addReplyImage({ stepId: r2.id }, png());
+  d.sendMessage(t.id, 'review_changes', d.previewMessage(t.id, 'review_changes').hash);
+  reimplement(d, t.id);
+
+  d.submitForReview(t.id, 'Round 3', undefined, [STEPS[2]]);
+  const r3 = d.getTaskDetail(t.id).tests[2];
+  d.addReplyImage({ stepId: r3.id }, png('unsent.png'));
+
+  const view = d.claudeView(t.id);
+  assert.deepEqual(view.images.map((i) => i.filename), ['IMG_0001.png', 'task.png', 'IMG_0001.png']);
+  assert.equal(view.images[0].path, d.getReplyImage(fresh.id).path, 'the newest screenshot comes first');
+  assert.equal(view.images[2].path, d.getReplyImage(old.id).path);
+  assert.ok(view.text.includes(`image ${fresh.id}: IMG_0001.png (image/png), step 1 of test round 2`), view.text);
+  assert.ok(view.text.includes(`image ${old.id}: IMG_0001.png (image/png), step 1 of test round 1`), view.text);
+  assert.ok(!view.text.includes('unsent.png'));
+});
+
+test('comment screenshots go out with plan feedback too', () => {
+  const d = setup();
+  const t = waitingTask(d, []);
+  const c = d.addComment(t.id, 'The button is misaligned');
+  const img = d.addReplyImage({ commentId: c.id }, png('plan.png'));
+  const p = d.previewMessage(t.id, 'revise');
+  assert.ok(
+    p.body.includes(`1. The button is misaligned\n   Screenshots (attached in get_task): plan.png (image ${img.id})`),
+    p.body,
+  );
+  const m = d.sendMessage(t.id, 'revise', p.hash);
+  assert.equal(d.getReplyImage(img.id).sent_message_id, m.id);
+  const view = d.claudeView(t.id);
+  assert.deepEqual(view.images.map((i) => i.filename), ['plan.png']);
+  assert.ok(view.text.includes(`image ${img.id}: plan.png (image/png), with a comment`), view.text);
 });

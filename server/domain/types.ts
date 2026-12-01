@@ -80,6 +80,49 @@ export interface Answer {
   sent_message_id: number | null;
 }
 
+export const TEST_OUTCOMES = ['pass', 'fail', 'skip'] as const;
+export type TestOutcome = (typeof TEST_OUTCOMES)[number];
+
+/** One step of a checklist Claude gives the user. A round is the steps given with one hand-off. */
+export interface TestStep {
+  id: number;
+  task_id: number;
+  round: number;
+  idx: number;
+  action: string;
+  expected: string;
+  created_at: string;
+  /** Set when the user sent the round's results; the whole round is frozen from then on. */
+  sent_message_id: number | null;
+}
+
+/** The user's draft result for a step. Claude sees it only in the message that sends it. */
+export interface TestResult {
+  step_id: number;
+  outcome: TestOutcome | null;
+  note: string;
+  updated_at: string;
+}
+
+export interface TestStepInput {
+  action: string;
+  expected: string;
+}
+
+/** A screenshot the user adds to a test step or a comment. */
+export interface ReplyImage {
+  id: number;
+  task_id: number;
+  step_id: number | null;
+  comment_id: number | null;
+  filename: string;
+  stored_name: string;
+  mime: string;
+  size: number;
+  created_at: string;
+  sent_message_id: number | null;
+}
+
 export interface Comment {
   id: number;
   task_id: number;
@@ -143,6 +186,10 @@ export interface TaskDetail {
   tags: Tag[];
   /** Set when the user closed the task ("won't do"). */
   closed: { reason: string; closed_at: string } | null;
+  /** Every test round, oldest first, with the user's result for each step. */
+  tests: (TestStep & { result: TestResult | null })[];
+  /** Screenshots on test steps and comments, sent or not. */
+  reply_images: ReplyImage[];
 }
 
 export interface ActionItem {

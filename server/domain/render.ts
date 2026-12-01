@@ -1,7 +1,7 @@
 // Builds every text Claude receives. The UI previews use these same functions,
 // so what the user sees is byte-for-byte what MCP returns.
 import { createHash } from 'node:crypto';
-import type { Attachment, GitContext, Message, MessageKind, RevisionDetail, Status, TaskDetail } from './types.ts';
+import type { GitContext, Message, MessageKind, ReplyImage, RevisionDetail, Status, TaskDetail, TestOutcome } from './types.ts';
 
 export const BEGIN_MSG = '----- BEGIN MESSAGE FROM USER -----';
 export const END_MSG = '----- END MESSAGE FROM USER -----';
@@ -21,10 +21,36 @@ export interface QA {
   answer: string | null;
 }
 
+export interface CommentPart {
+  text: string;
+  /** References to its screenshots, e.g. "IMG_0001.png (image 12)". */
+  images: string[];
+}
+
+export interface TestStepPart {
+  idx: number;
+  action: string;
+  expected: string;
+  outcome: TestOutcome | null;
+  note: string;
+  images: string[];
+}
+
 export interface MessageParts {
   revisionNumber: number | null;
   qa: QA[];
-  comments: string[];
+  comments: CommentPart[];
+  /** The round of test results the message sends, if any. */
+  tests?: { round: number; steps: TestStepPart[] };
+}
+
+/** How a screenshot is named in a message: its file name plus its id, since names repeat. */
+export function imageRef(img: Pick<ReplyImage, 'id' | 'filename'>): string {
+  return `${img.filename} (image ${img.id})`;
+}
+
+function screenshotsLine(images: string[]): string {
+  return images.length ? `\n   Screenshots (attached in get_task): ${images.join(', ')}` : '';
 }
 
 function renderQA(qa: QA[]): string {
@@ -34,8 +60,32 @@ function renderQA(qa: QA[]): string {
     .join('\n\n');
 }
 
-function renderNumbered(items: string[]): string {
-  return items.map((c, i) => `${i + 1}. ${indent(c, 3)}`).join('\n\n');
+function renderComments(items: CommentPart[]): string {
+  return items.map((c, i) => `${i + 1}. ${indent(c.text, 3)}${screenshotsLine(c.images)}`).join('\n\n');
+}
+
+const OUTCOME_LABEL: Record<TestOutcome | 'none', string> = {
+  pass: 'PASSED',
+  fail: 'FAILED',
+  skip: 'SKIPPED',
+  none: 'NOT TESTED',
+};
+
+function renderTests(tests: NonNullable<MessageParts['tests']>): string {
+  const count = (o: TestOutcome | null) => tests.steps.filter((s) => s.outcome === o).length;
+  const head = `## Test results (round ${tests.round}): ${count('pass')} passed, ${count('fail')} failed, ${count('skip')} skipped, ${count(null)} not tested`;
+  // A passed step with nothing to add is listed by number; everything else in full.
+  const plain = (s: TestStepPart) => s.outcome === 'pass' && !s.note.trim() && !s.images.length;
+  const full = tests.steps
+    .filter((s) => !plain(s))
+    .map(
+      (s) =>
+        `${s.idx}. ${OUTCOME_LABEL[s.outcome ?? 'none']}: ${indent(s.action, 3)}\n   Expected: ${indent(s.expected, 3)}` +
+        (s.note.trim() ? `\n   Note: ${indent(s.note.trim(), 3)}` : '') +
+        screenshotsLine(s.images),
+    );
+  const passed = tests.steps.filter(plain).map((s) => s.idx);
+  return [head, ...full, ...(passed.length ? [`Passed: ${passed.join(', ')}`] : [])].join('\n\n');
 }
 
 export function renderMessage(kind: MessageKind, parts: MessageParts): string {
@@ -47,20 +97,21 @@ export function renderMessage(kind: MessageKind, parts: MessageParts): string {
     out.push(`Feedback on plan revision ${parts.revisionNumber}: please revise the plan.`);
     out.push('Submit the revised plan with submit_plan and describe what changed in `changes`.');
     if (answered.length) out.push(`## Answers to your questions\n\n${renderQA(answered)}`);
-    if (parts.comments.length) out.push(`## Comments\n\n${renderNumbered(parts.comments)}`);
+    if (parts.comments.length) out.push(`## Comments\n\n${renderComments(parts.comments)}`);
     if (unanswered.length) {
       out.push(`## Not answered yet\n\n${unanswered.map((q) => `- Q${q.idx}. ${q.text}`).join('\n')}`);
     }
   } else if (kind === 'accept') {
     out.push(`Plan revision ${parts.revisionNumber} is ACCEPTED. You may now call start_implementation.`);
     if (answered.length) out.push(`## Answers to your questions\n\n${renderQA(answered)}`);
-    if (parts.comments.length) out.push(`## Notes\n\n${renderNumbered(parts.comments)}`);
+    if (parts.comments.length) out.push(`## Notes\n\n${renderComments(parts.comments)}`);
   } else {
-    out.push('Review of your implementation: changes requested.');
+    out.push(parts.tests ? 'Test results from the user: changes requested.' : 'Review of your implementation: changes requested.');
     out.push(
       'Next: plan these changes as a new revision with submit_plan and wait for acceptance before implementing them.',
     );
-    if (parts.comments.length) out.push(`## Comments\n\n${renderNumbered(parts.comments)}`);
+    if (parts.tests) out.push(renderTests(parts.tests));
+    if (parts.comments.length) out.push(`## Comments\n\n${renderComments(parts.comments)}`);
   }
   return out.join('\n\n');
 }
@@ -145,7 +196,18 @@ export function renderGit(git: GitContext | null): string | null {
   return lines.length ? `## Git (as you reported it, ${git.updated_at})\n\n${lines.join('\n')}` : null;
 }
 
-export function renderClaudeView(detail: TaskDetail, imagePath: (a: Attachment) => string, nextStep: string): string {
+/** Where a sent screenshot belongs, for Claude: "step 2 of test round 1" or "with a comment". */
+function imagePlace(detail: TaskDetail, img: ReplyImage): string {
+  const step = detail.tests.find((s) => s.id === img.step_id);
+  return step ? `step ${step.idx} of test round ${step.round}` : 'with a comment';
+}
+
+export function renderClaudeView(
+  detail: TaskDetail,
+  imagePath: (a: { stored_name: string }) => string,
+  nextStep: string,
+  sentImages: ReplyImage[] = [],
+): string {
   const { task, project } = detail;
   const out: string[] = [];
   out.push(`# Task #${task.id} [${task.kind}] ${task.title}`);
@@ -161,6 +223,12 @@ export function renderClaudeView(detail: TaskDetail, imagePath: (a: Attachment) 
       `## Images (${detail.attachments.length})\n\nAttached inline after this text. Originals on disk (open with Read if needed):\n${lines.join('\n')}`,
     );
   }
+  if (sentImages.length) {
+    const lines = sentImages.map((i) => `- image ${i.id}: ${i.filename} (${i.mime}), ${imagePlace(detail, i)}: ${imagePath(i)}`);
+    out.push(
+      `## Screenshots the user sent (${sentImages.length})\n\nAttached inline after this text, newest first. Originals on disk:\n${lines.join('\n')}`,
+    );
+  }
 
   type Item = { at: string; order: number; text: string };
   const items: Item[] = [];
@@ -173,6 +241,15 @@ export function renderClaudeView(detail: TaskDetail, imagePath: (a: Attachment) 
   for (const p of detail.progress) {
     const label = p.kind === 'review_summary' ? 'Your review summary' : 'Your progress note';
     items.push({ at: p.created_at, order: 2, text: `### ${label}, ${p.created_at}\n\n${p.text}` });
+  }
+  for (const round of new Set(detail.tests.map((s) => s.round))) {
+    const steps = detail.tests.filter((s) => s.round === round);
+    const lines = steps.map((s) => `${s.idx}. Do: ${indent(s.action, 3)}\n   Expect: ${indent(s.expected, 3)}`);
+    items.push({
+      at: steps[0].created_at,
+      order: 3,
+      text: `### Test steps you gave the user (round ${round}), ${steps[0].created_at}\n\n${lines.join('\n')}`,
+    });
   }
   items.sort((a, b) => (a.at === b.at ? a.order - b.order : a.at < b.at ? -1 : 1));
 

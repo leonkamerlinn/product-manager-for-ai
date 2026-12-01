@@ -7,10 +7,12 @@ import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   hashText,
+  imageRef,
   nextStepFor,
   renderBrief,
   renderClaudeView,
   renderMessage,
+  type MessageParts,
   type QA,
 } from './render.ts';
 import type {
@@ -29,14 +31,19 @@ import type {
   Project,
   Question,
   QuestionInput,
+  ReplyImage,
   Revision,
   RevisionDetail,
   Status,
   Tag,
   Task,
   TaskDetail,
+  TestOutcome,
+  TestResult,
+  TestStep,
+  TestStepInput,
 } from './types.ts';
-import { GIT_FIELDS, TAGS } from './types.ts';
+import { GIT_FIELDS, TAGS, TEST_OUTCOMES } from './types.ts';
 
 export type ErrorCode = 'not_found' | 'invalid_state' | 'invalid_input' | 'conflict';
 
@@ -61,6 +68,10 @@ export const IMAGE_TYPES: Record<string, string> = {
   'image/webp': '.webp',
 };
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_STEPS = 30;
+const MAX_STEP_TEXT = 4000;
+const MAX_NOTE = 5000;
+const MAX_IMAGES_PER_ITEM = 10;
 
 export interface TaskSummary extends Task {
   project: string;
@@ -72,6 +83,8 @@ export interface TaskSummary extends Task {
   pr_url: string | null;
   /** 1 when Claude filed the task with create_task. */
   by_claude: number;
+  /** Steps in the round the user can still test (0 when there is none). */
+  test_step_count: number;
 }
 
 export interface ProjectSummary extends Project {
@@ -144,6 +157,29 @@ export function normalizeTags(raw: unknown): Tag[] {
     throw new DomainError('invalid_input', `Tags must be a list of: ${TAGS.join(', ')}.`);
   }
   return TAGS.filter((t) => raw.includes(t));
+}
+
+/** Validates test steps before anything is written. */
+export function normalizeSteps(raw: unknown): TestStepInput[] {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > MAX_STEPS) {
+    throw new DomainError('invalid_input', `test_steps must be a list of 1 to ${MAX_STEPS} steps.`);
+  }
+  return raw.map((s: { action?: unknown; expected?: unknown } | null, i) => {
+    const action = typeof s?.action === 'string' ? s.action.trim() : '';
+    const expected = typeof s?.expected === 'string' ? s.expected.trim() : '';
+    if (!action || !expected) {
+      throw new DomainError('invalid_input', `Step ${i + 1} needs both action (what to do) and expected (what the user should see).`);
+    }
+    if (action.length > MAX_STEP_TEXT || expected.length > MAX_STEP_TEXT) {
+      throw new DomainError('invalid_input', `Step ${i + 1} is too long (at most ${MAX_STEP_TEXT} characters each).`);
+    }
+    return { action, expected };
+  });
+}
+
+/** Steps were given: undefined and an empty list both mean none. */
+function hasSteps(raw: unknown): boolean {
+  return raw !== undefined && !(Array.isArray(raw) && raw.length === 0);
 }
 
 export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
@@ -252,7 +288,58 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       by_claude: filedByClaude(id),
       tags: tagsOf(id),
       closed: one<{ reason: string; closed_at: string }>('SELECT reason, closed_at FROM task_closed WHERE task_id = ?', id) ?? null,
+      tests: stepsOf(id),
+      reply_images: all<ReplyImage>('SELECT * FROM reply_images WHERE task_id = ? ORDER BY id', id),
     };
+  }
+
+  function stepsOf(taskId: number): (TestStep & { result: TestResult | null })[] {
+    return all<TestStep>('SELECT * FROM test_steps WHERE task_id = ? ORDER BY round, idx', taskId).map((s) => ({
+      ...s,
+      result: one<TestResult>('SELECT * FROM test_results WHERE step_id = ?', s.id) ?? null,
+    }));
+  }
+
+  /** The steps of the latest round while the user hasn't sent it; empty otherwise. */
+  function currentSteps(taskId: number): TestStep[] {
+    return all<TestStep>(
+      `SELECT * FROM test_steps WHERE task_id = ? AND sent_message_id IS NULL
+         AND round = (SELECT MAX(round) FROM test_steps WHERE task_id = ?) ORDER BY idx`,
+      taskId,
+      taskId,
+    );
+  }
+
+  /** Adds the next round of steps (already validated). */
+  function addRound(taskId: number, steps: TestStepInput[]): void {
+    const round = (one<{ r: number | null }>('SELECT MAX(round) AS r FROM test_steps WHERE task_id = ?', taskId)!.r ?? 0) + 1;
+    const t = now();
+    steps.forEach((s, i) =>
+      run(
+        'INSERT INTO test_steps (task_id, round, idx, action, expected, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        taskId,
+        round,
+        i + 1,
+        s.action,
+        s.expected,
+        t,
+      ),
+    );
+  }
+
+  function getStep(stepId: number): TestStep {
+    const s = one<TestStep>('SELECT * FROM test_steps WHERE id = ?', stepId);
+    if (!s) throw new DomainError('not_found', `Test step ${stepId} not found.`);
+    return s;
+  }
+
+  /** Results and screenshots can change only on the current round of a task waiting for the user's test. */
+  function requireEditableStep(step: TestStep): Task {
+    const task = getTask(step.task_id);
+    if (task.status !== 'needs_review' || !currentSteps(task.id).some((s) => s.id === step.id)) {
+      throw new DomainError('invalid_state', 'These test results were already sent or are no longer current, so they can no longer be changed.');
+    }
+    return task;
   }
 
   function tagsOf(taskId: number): Tag[] {
@@ -294,7 +381,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     });
   }
 
-  function attachmentPath(a: Attachment): string {
+  function attachmentPath(a: { stored_name: string }): string {
     return resolve(uploadsDir, a.stored_name);
   }
 
@@ -448,9 +535,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     emit(task);
   }
 
-  function addAttachment(taskId: number, file: { filename: string; mime: string; data: Buffer }): Attachment {
-    const task = getTask(taskId);
-    requireStatus(task, ['draft'], 'Images can only be added before Claude claims the task');
+  /** Checks an uploaded image and writes it to the uploads folder. Task images and screenshots share this. */
+  function storeImage(file: { filename: string; mime: string; data: Buffer }): { filename: string; stored: string; mime: string; size: number } {
     const ext = IMAGE_TYPES[file.mime];
     if (!ext) throw new DomainError('invalid_input', 'Only PNG, JPEG, GIF and WebP images are supported.');
     if (file.data.length === 0) throw new DomainError('invalid_input', 'The image is empty.');
@@ -458,13 +544,28 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     const stored = `${randomUUID()}${ext}`;
     writeFileSync(resolve(uploadsDir, stored), file.data);
     const filename = (file.filename || `image${ext}`).replace(/[\r\n]/g, ' ').slice(0, 200);
+    return { filename, stored, mime: file.mime, size: file.data.length };
+  }
+
+  function removeFile(storedName: string): void {
+    try {
+      unlinkSync(resolve(uploadsDir, storedName));
+    } catch {
+      // already gone
+    }
+  }
+
+  function addAttachment(taskId: number, file: { filename: string; mime: string; data: Buffer }): Attachment {
+    const task = getTask(taskId);
+    requireStatus(task, ['draft'], 'Images can only be added before Claude claims the task');
+    const img = storeImage(file);
     const id = insert(
       'INSERT INTO attachments (task_id, filename, stored_name, mime, size, created_at) VALUES (?, ?, ?, ?, ?, ?)',
       taskId,
-      filename,
-      stored,
-      file.mime,
-      file.data.length,
+      img.filename,
+      img.stored,
+      img.mime,
+      img.size,
       now(),
     );
     emit(task);
@@ -516,6 +617,90 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     return one<Answer>('SELECT * FROM answers WHERE question_id = ?', questionId)!;
   }
 
+  /** The user's draft result for a step. An empty result (no outcome, blank note) is removed. */
+  function saveTestResult(stepId: number, input: { outcome?: unknown; note?: unknown }): TestResult | null {
+    const step = getStep(stepId);
+    const task = requireEditableStep(step);
+    const raw = input.outcome ?? null;
+    if (raw !== null && raw !== '' && !(TEST_OUTCOMES as readonly unknown[]).includes(raw)) {
+      throw new DomainError('invalid_input', `outcome must be one of ${TEST_OUTCOMES.join(', ')}, or empty.`);
+    }
+    const outcome = raw === '' ? null : (raw as TestOutcome | null);
+    const note = typeof input.note === 'string' ? input.note : '';
+    if (note.length > MAX_NOTE) throw new DomainError('invalid_input', `The note must be at most ${MAX_NOTE} characters.`);
+    if (!outcome && !note.trim()) {
+      run('DELETE FROM test_results WHERE step_id = ?', stepId);
+      emit(task);
+      return null;
+    }
+    run(
+      `INSERT INTO test_results (step_id, outcome, note, updated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(step_id) DO UPDATE SET outcome = excluded.outcome, note = excluded.note, updated_at = excluded.updated_at`,
+      stepId,
+      outcome,
+      note,
+      now(),
+    );
+    emit(task);
+    return one<TestResult>('SELECT * FROM test_results WHERE step_id = ?', stepId)!;
+  }
+
+  /** A screenshot on a step of the current test round, or on a comment that hasn't been sent. */
+  function addReplyImage(target: { stepId?: number; commentId?: number }, file: { filename: string; mime: string; data: Buffer }): ReplyImage {
+    let task: Task;
+    let stepId: number | null = null;
+    let commentId: number | null = null;
+    if (target.stepId !== undefined) {
+      const step = getStep(target.stepId);
+      task = requireEditableStep(step);
+      stepId = step.id;
+    } else if (target.commentId !== undefined) {
+      const c = draftComment(target.commentId);
+      task = getTask(c.task_id);
+      commentId = c.id;
+    } else {
+      throw new DomainError('invalid_input', 'A screenshot belongs to a test step or a comment.');
+    }
+    const count = one<{ n: number }>(
+      'SELECT COUNT(*) AS n FROM reply_images WHERE (step_id = ? AND ? IS NOT NULL) OR (comment_id = ? AND ? IS NOT NULL)',
+      stepId,
+      stepId,
+      commentId,
+      commentId,
+    )!.n;
+    if (count >= MAX_IMAGES_PER_ITEM) {
+      throw new DomainError('invalid_input', `At most ${MAX_IMAGES_PER_ITEM} screenshots per step or comment.`);
+    }
+    const img = storeImage(file);
+    const id = insert(
+      'INSERT INTO reply_images (task_id, step_id, comment_id, filename, stored_name, mime, size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      task.id,
+      stepId,
+      commentId,
+      img.filename,
+      img.stored,
+      img.mime,
+      img.size,
+      now(),
+    );
+    emit(task);
+    return one<ReplyImage>('SELECT * FROM reply_images WHERE id = ?', id)!;
+  }
+
+  function getReplyImage(id: number): ReplyImage & { path: string } {
+    const img = one<ReplyImage>('SELECT * FROM reply_images WHERE id = ?', id);
+    if (!img) throw new DomainError('not_found', `Screenshot ${id} not found.`);
+    return { ...img, path: resolve(uploadsDir, img.stored_name) };
+  }
+
+  function deleteReplyImage(id: number): void {
+    const img = getReplyImage(id);
+    if (img.sent_message_id) throw new DomainError('invalid_state', 'This screenshot was already sent and can no longer be removed.');
+    run('DELETE FROM reply_images WHERE id = ?', id);
+    removeFile(img.stored_name);
+    emit(getTask(img.task_id));
+  }
+
   function addComment(taskId: number, body: string): Comment {
     const task = getTask(taskId);
     requireStatus(task, ['waiting_for_me', 'needs_review'], 'Comments can be written while a plan or a result waits for your review');
@@ -541,7 +726,9 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
 
   function deleteComment(id: number): void {
     const c = draftComment(id);
+    const images = all<ReplyImage>('SELECT * FROM reply_images WHERE comment_id = ?', id);
     run('DELETE FROM comments WHERE id = ?', id);
+    for (const img of images) removeFile(img.stored_name);
     emit(getTask(c.task_id));
   }
 
@@ -550,6 +737,10 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     task: Task;
     revision: RevisionDetail | undefined;
     commentIds: number[];
+    /** The test round this message sends, frozen on send. */
+    stepIds: number[];
+    /** Screenshots on those steps and comments, frozen on send. */
+    imageIds: number[];
   }
 
   function build(taskId: number, kind: MessageKind): Built {
@@ -557,9 +748,13 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     const revisions = revisionsOf(taskId);
     const latest = revisions.at(-1);
     const comments = all<Comment>('SELECT * FROM comments WHERE task_id = ? AND sent_message_id IS NULL ORDER BY id', taskId);
+    const images = all<ReplyImage>('SELECT * FROM reply_images WHERE task_id = ? AND sent_message_id IS NULL ORDER BY id', taskId);
+    const imagesOf = (pick: (i: ReplyImage) => boolean) => images.filter(pick);
     const blockers: string[] = [];
     let qa: QA[] = [];
     let revision: RevisionDetail | undefined;
+    let tests: MessageParts['tests'];
+    let stepIds: number[] = [];
 
     if (kind === 'revise' || kind === 'accept') {
       revision = revisions.find((r) => r.state === 'open');
@@ -577,14 +772,41 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       }
     } else {
       revision = latest;
-      if (task.status !== 'needs_review') blockers.push('Changes can be requested once Claude submits its work for review.');
-      else if (!comments.length) blockers.push('Add a comment describing what needs to change.');
+      const steps = task.status === 'needs_review' ? currentSteps(taskId) : [];
+      if (task.status !== 'needs_review') {
+        blockers.push('Changes can be requested once Claude submits its work for review.');
+      } else if (steps.length) {
+        const results = new Map(stepsOf(taskId).map((s) => [s.id, s.result]));
+        tests = {
+          round: steps[0].round,
+          steps: steps.map((s) => {
+            const r = results.get(s.id) ?? null;
+            const shots = imagesOf((i) => i.step_id === s.id);
+            return { idx: s.idx, action: s.action, expected: s.expected, outcome: r?.outcome ?? null, note: r?.note ?? '', images: shots.map(imageRef) };
+          }),
+        };
+        stepIds = steps.map((s) => s.id);
+        const worthSending = tests.steps.some((s) => s.outcome === 'fail' || s.outcome === 'skip');
+        if (!comments.length && !worthSending) {
+          blockers.push(
+            tests.steps.every((s) => s.outcome === 'pass')
+              ? 'Everything passed. Mark it done, or add a comment if Claude should do something next.'
+              : 'Mark the steps you tested, or add a comment describing what needs to change.',
+          );
+        }
+      } else if (!comments.length) {
+        blockers.push('Add a comment describing what needs to change.');
+      }
     }
 
-    const body = blockers.length && !revision
-      ? ''
-      : renderMessage(kind, { revisionNumber: revision?.number ?? null, qa, comments: comments.map((c) => c.body) });
-    return { kind, body, hash: hashText(body), blockers, task, revision, commentIds: comments.map((c) => c.id) };
+    const commentParts = comments.map((c) => ({ text: c.body, images: imagesOf((i) => i.comment_id === c.id).map(imageRef) }));
+    const sendable = new Set([...stepIds.map((id) => `s${id}`), ...comments.map((c) => `c${c.id}`)]);
+    const imageIds = images.filter((i) => sendable.has(i.step_id ? `s${i.step_id}` : `c${i.comment_id}`)).map((i) => i.id);
+    const body =
+      blockers.length && !revision && !tests
+        ? ''
+        : renderMessage(kind, { revisionNumber: revision?.number ?? null, qa, comments: commentParts, tests });
+    return { kind, body, hash: hashText(body), blockers, task, revision, commentIds: comments.map((c) => c.id), stepIds, imageIds };
   }
 
   function previewMessage(taskId: number, kind: MessageKind): Preview {
@@ -608,6 +830,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
         now(),
       );
       for (const cid of b.commentIds) run('UPDATE comments SET sent_message_id = ? WHERE id = ?', id, cid);
+      for (const sid of b.stepIds) run('UPDATE test_steps SET sent_message_id = ? WHERE id = ?', id, sid);
+      for (const iid of b.imageIds) run('UPDATE reply_images SET sent_message_id = ? WHERE id = ?', id, iid);
       if (kind === 'revise' || kind === 'accept') {
         for (const q of b.revision!.questions) {
           if (q.answer?.text.trim()) run('UPDATE answers SET sent_message_id = ? WHERE question_id = ?', id, q.id);
@@ -647,7 +871,9 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
         (SELECT COUNT(*) FROM messages m WHERE m.task_id = t.id AND m.delivered_at IS NULL) AS unread_by_claude,
         g.branch AS branch, g.pr_url AS pr_url,
         EXISTS(SELECT 1 FROM tasks_by_claude c WHERE c.task_id = t.id) AS by_claude,
-        (SELECT GROUP_CONCAT(tg.tag) FROM task_tags tg WHERE tg.task_id = t.id) AS tags
+        (SELECT GROUP_CONCAT(tg.tag) FROM task_tags tg WHERE tg.task_id = t.id) AS tags,
+        (SELECT COUNT(*) FROM test_steps s WHERE s.task_id = t.id AND s.sent_message_id IS NULL
+           AND s.round = (SELECT MAX(round) FROM test_steps s2 WHERE s2.task_id = t.id)) AS test_step_count
        FROM tasks t LEFT JOIN task_git g ON g.task_id = t.id
        WHERE t.project_id = ? ORDER BY t.id DESC`,
       p.name,
@@ -659,13 +885,20 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     });
   }
 
+  /**
+   * Everything Claude reads about a task. Images: the screenshots of the newest message first, then
+   * the task's own images, then older screenshots, so the inline cap keeps the freshest feedback.
+   */
   function claudeView(taskId: number): ClaudeView {
     const detail = getTaskDetail(taskId);
-    const text = renderClaudeView(detail, attachmentPath, nextStep(detail.task, true));
-    return {
-      text,
-      images: detail.attachments.map((a) => ({ filename: a.filename, mime: a.mime, path: attachmentPath(a) })),
-    };
+    const sent = detail.reply_images.filter((i) => i.sent_message_id !== null);
+    const newestMessage = Math.max(0, ...sent.map((i) => i.sent_message_id!));
+    const newest = sent.filter((i) => i.sent_message_id === newestMessage);
+    const older = sent.filter((i) => i.sent_message_id !== newestMessage).reverse();
+    const ordered = [...newest, ...older];
+    const text = renderClaudeView(detail, attachmentPath, nextStep(detail.task, true), ordered);
+    const img = (a: { filename: string; mime: string; stored_name: string }) => ({ filename: a.filename, mime: a.mime, path: attachmentPath(a) });
+    return { text, images: [...newest.map(img), ...detail.attachments.map(img), ...older.map(img)] };
   }
 
   // ---------- Claude actions (MCP) ----------
@@ -713,12 +946,25 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
   }
 
   /** Files a draft that waits for the user: Claude can read it but not claim it until the user sends it. */
-  function claudeCreateTask(input: { project: string; kind: Kind; title: string; body?: string; tags?: Tag[] }): Task {
-    return tx(() => {
-      const task = createTask({ ...input, released: false });
-      run('INSERT INTO tasks_by_claude (task_id, created_at) VALUES (?, ?)', task.id, now());
-      return task;
+  /**
+   * Files a draft that waits for the user: Claude can read it but not claim it until the user sends it.
+   * With test steps it is a test for the user instead: it goes straight to them (needs_review), tagged qa.
+   */
+  function claudeCreateTask(input: { project: string; kind: Kind; title: string; body?: string; tags?: Tag[]; testSteps?: TestStepInput[] }): Task {
+    const steps = hasSteps(input.testSteps) ? normalizeSteps(input.testSteps) : null;
+    const baseTags = input.tags === undefined ? [] : normalizeTags(input.tags);
+    const tags = steps ? normalizeTags([...baseTags, 'qa']) : baseTags;
+    const task = tx(() => {
+      const created = createTask({ project: input.project, kind: input.kind, title: input.title, body: input.body, tags, released: false });
+      run('INSERT INTO tasks_by_claude (task_id, created_at) VALUES (?, ?)', created.id, now());
+      if (steps) {
+        addRound(created.id, steps);
+        setStatus(created, 'needs_review');
+      }
+      return getTask(created.id);
     });
+    emit(task);
+    return task;
   }
 
   /** Claude labels a task it can see (never the user's own unsent drafts). */
@@ -844,15 +1090,17 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     return one<Progress>('SELECT * FROM progress WHERE id = ?', id)!;
   }
 
-  function submitForReview(taskId: number, summary: string, git?: GitInput): Task {
+  function submitForReview(taskId: number, summary: string, git?: GitInput, testSteps?: TestStepInput[]): Task {
     const task = getTask(taskId);
     visibleToClaude(task);
     notClosed(task);
     requireStatus(task, ['in_progress'], 'Only tasks in progress can be submitted for review');
     const text = requireText(summary, 'Summary');
     const g = normalizeGit(git);
+    const steps = hasSteps(testSteps) ? normalizeSteps(testSteps) : null;
     tx(() => {
       saveGit(taskId, g);
+      if (steps) addRound(taskId, steps);
       insert("INSERT INTO progress (task_id, kind, text, created_at) VALUES (?, 'review_summary', ?, ?)", taskId, text, now());
       setStatus(task, 'needs_review');
     });
@@ -925,6 +1173,10 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     addComment,
     updateComment,
     deleteComment,
+    saveTestResult,
+    addReplyImage,
+    getReplyImage,
+    deleteReplyImage,
     previewMessage,
     sendMessage,
     markDone,
