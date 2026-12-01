@@ -23,7 +23,8 @@ export const TAG_INFO: Record<Tag, { label: string; meaning: string }> = {
   manual: { label: 'Manual', meaning: 'Only you can do it' },
 };
 export type RevisionState = 'open' | 'accepted' | 'changes_requested' | 'superseded';
-export type MessageKind = 'revise' | 'accept' | 'review_changes';
+/** `note`: a message while Claude plans or builds; it doesn't change the status. */
+export type MessageKind = 'revise' | 'accept' | 'review_changes' | 'note';
 export type ProgressKind = 'note' | 'review_summary';
 
 export interface Project {
