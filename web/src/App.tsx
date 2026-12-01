@@ -3,6 +3,7 @@ import { api, useLoad, type AppConfig } from './api.ts';
 import { TaskList } from './pages/TaskList.tsx';
 import { TaskForm } from './pages/TaskForm.tsx';
 import { TaskDetailPage } from './pages/TaskDetail.tsx';
+import { ProblemsPage } from './pages/Problems.tsx';
 import type { Kind } from '../../server/domain/types.ts';
 
 export type Route =
@@ -10,10 +11,12 @@ export type Route =
   | { page: 'project'; project: string }
   | { page: 'new'; project: string; kind: Kind }
   | { page: 'task'; id: number }
-  | { page: 'edit'; id: number };
+  | { page: 'edit'; id: number }
+  | { page: 'problems' };
 
 function parse(hash: string): Route {
   const parts = hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
+  if (parts[0] === 'problems') return { page: 'problems' };
   if (parts[0] === 'p' && parts[1]) {
     if (parts[2] === 'new') return { page: 'new', project: parts[1], kind: parts[3] === 'feature' ? 'feature' : 'issue' };
     return { page: 'project', project: parts[1] };
@@ -29,6 +32,7 @@ export const href = {
   newTask: (p: string, kind: Kind) => `#/p/${encodeURIComponent(p)}/new/${kind}`,
   task: (id: number) => `#/t/${id}`,
   edit: (id: number) => `#/t/${id}/edit`,
+  problems: '#/problems',
 };
 
 export function go(to: string) {
@@ -45,7 +49,7 @@ function rememberProject(p: string) {
   }
 }
 
-function lastProject(): string | null {
+export function lastProject(): string | null {
   try {
     return localStorage.getItem(LAST_PROJECT);
   } catch {
@@ -56,6 +60,8 @@ function lastProject(): string | null {
 export function App() {
   const [route, setRoute] = useState<Route>(() => parse(window.location.hash));
   const { data: projects } = useLoad(() => api.projects(), []);
+  const { data: problems } = useLoad(() => api.problemSummary(), [], 'problems');
+  const openErrors = problems?.open_errors ?? 0;
   const [config, setConfig] = useState<AppConfig | null>(null);
   useEffect(() => {
     api.config().then(setConfig, () => setConfig(null));
@@ -105,6 +111,14 @@ export function App() {
             ))}
           </nav>
         )}
+        <a
+          href={href.problems}
+          className={route.page === 'problems' ? 'project problems-link active' : 'project problems-link'}
+          title={openErrors ? `${openErrors} open error${openErrors === 1 ? '' : 's'}` : 'Errors and warnings'}
+        >
+          Problems
+          {openErrors > 0 && <span className="count count-danger">{openErrors}</span>}
+        </a>
         {config?.publicMode && (
           <form method="post" action="/logout" className="signout">
             <button type="submit" className="linkish">
@@ -119,6 +133,7 @@ export function App() {
         {route.page === 'new' && <TaskForm project={route.project} kind={route.kind} />}
         {route.page === 'edit' && <TaskForm taskId={route.id} />}
         {route.page === 'task' && <TaskDetailPage id={route.id} />}
+        {route.page === 'problems' && <ProblemsPage />}
       </main>
     </div>
   );
