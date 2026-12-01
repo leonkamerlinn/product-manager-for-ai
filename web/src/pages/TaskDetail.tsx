@@ -7,6 +7,8 @@ import { Markdown, when } from '../components/Markdown.tsx';
 import { QuestionCard } from '../components/QuestionCard.tsx';
 import { ReplyPanel } from '../components/ReplyPanel.tsx';
 import { Comments } from '../components/Comments.tsx';
+import { ImageStrip } from '../components/ImageStrip.tsx';
+import { currentSteps, TestChecklist, useResultDrafts } from '../components/TestChecklist.tsx';
 import { GitLine } from '../components/Git.tsx';
 import type { ClaudeView, MessageKind, RevisionDetail, Tag, TaskDetail } from '../../../server/domain/types.ts';
 
@@ -36,6 +38,11 @@ function explain(d: TaskDetail): string {
     case 'in_progress':
       return 'Claude is implementing the accepted plan.';
     case 'needs_review':
+      if (currentSteps(d).length) {
+        return d.revisions.length
+          ? "Claude says it's done. Go through the test steps, then mark it done or send the results."
+          : 'Claude asks you to test this. Go through the steps, then mark it done or send the results.';
+      }
       return "Claude says it's done. Test it, then mark it done or request changes.";
     case 'done':
       return 'Done.';
@@ -195,6 +202,7 @@ function CloseTask({ taskId }: { taskId: number }) {
 export function TaskDetailPage({ id }: { id: number }) {
   const { data: d, error } = useLoad(() => api.task(id), [id]);
   const answers = useAnswerDrafts();
+  const results = useResultDrafts();
   const [selectedRev, setSelectedRev] = useState<number | null>(null);
   const [view, setView] = useState<ClaudeView | null>(null);
 
@@ -206,6 +214,9 @@ export function TaskDetailPage({ id }: { id: number }) {
   const rev: RevisionDetail | undefined = d.revisions.find((r) => r.number === selectedRev) ?? latest;
   const editable = rev?.state === 'open' && task.status === 'waiting_for_me';
   const reviewSummary = d.progress.filter((p) => p.kind === 'review_summary').at(-1);
+  // While there are steps to test, they come right after the description: they are what the page asks of you.
+  const testing = task.status === 'needs_review' && currentSteps(d).length > 0;
+  const checklist = <TestChecklist detail={d} drafts={results} />;
   const notes = d.progress.filter((p) => p.kind === 'note');
 
   async function toggleView(open: boolean) {
@@ -223,7 +234,7 @@ export function TaskDetailPage({ id }: { id: number }) {
             <KindTag kind={task.kind} />
             {d.by_claude && <ByClaudeTag />}
             <span className="muted">#{task.id}</span>
-            <StatusBadge status={task.status} released={!!task.released} />
+            <StatusBadge status={task.status} released={!!task.released} testing={testing} />
           </div>
           <h1>{task.title}</h1>
           <TagEditor taskId={task.id} tags={d.tags} />
@@ -284,6 +295,8 @@ export function TaskDetailPage({ id }: { id: number }) {
             </ul>
           )}
         </section>
+
+        {testing && checklist}
 
         {rev && (
           <section className="block plan">
@@ -354,6 +367,8 @@ export function TaskDetailPage({ id }: { id: number }) {
           </section>
         )}
 
+        {!testing && checklist}
+
         {(task.status !== 'draft' || !!task.released || d.by_claude) && (
           <details className="block claude-view" onToggle={(e) => toggleView((e.target as HTMLDetailsElement).open)}>
             <summary>What Claude sees</summary>
@@ -370,9 +385,21 @@ export function TaskDetailPage({ id }: { id: number }) {
       </div>
 
       <aside className="task-side">
-        <ReplyPanel detail={d} flush={answers.flush} />
+        <ReplyPanel
+          detail={d}
+          testing={testing}
+          flush={async () => {
+            await answers.flush();
+            await results.flush();
+          }}
+        />
         {(task.status === 'waiting_for_me' || task.status === 'needs_review') && (
-          <Comments taskId={task.id} comments={d.comments} label={task.status === 'waiting_for_me' ? 'Comments on the plan' : 'What needs to change'} />
+          <Comments
+            taskId={task.id}
+            comments={d.comments}
+            images={d.reply_images}
+            label={task.status === 'waiting_for_me' ? 'Comments on the plan' : testing ? 'Anything else for Claude' : 'What needs to change'}
+          />
         )}
         {d.messages.length > 0 && (
           <section className="sent">
@@ -382,12 +409,13 @@ export function TaskDetailPage({ id }: { id: number }) {
                 <li key={m.id}>
                   <details>
                     <summary>
-                      <span>{MSG_LABEL[m.kind]}</span>
+                      <span>{d.tests.some((t) => t.sent_message_id === m.id) ? 'You sent test results' : MSG_LABEL[m.kind]}</span>
                       <span className="muted small">
                         {when(m.created_at)}. {m.delivered_at ? `Claude read it ${when(m.delivered_at)}.` : 'Not read yet.'}
                       </span>
                     </summary>
                     <pre className="outbox-text">{m.body}</pre>
+                    <ImageStrip images={d.reply_images.filter((i) => i.sent_message_id === m.id)} editable={false} />
                   </details>
                 </li>
               ))}

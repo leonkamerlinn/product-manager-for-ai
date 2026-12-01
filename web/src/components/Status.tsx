@@ -5,7 +5,7 @@ interface StatusInfo {
   tone: 'quiet' | 'claude' | 'you' | 'go' | 'done';
 }
 
-export function statusInfo(status: Status, released: boolean): StatusInfo {
+export function statusInfo(status: Status, released: boolean, testing = false): StatusInfo {
   switch (status) {
     case 'draft':
       return released ? { label: 'Queued', tone: 'claude' } : { label: 'Draft', tone: 'quiet' };
@@ -18,7 +18,7 @@ export function statusInfo(status: Status, released: boolean): StatusInfo {
     case 'in_progress':
       return { label: 'In progress', tone: 'go' };
     case 'needs_review':
-      return { label: 'Needs review', tone: 'you' };
+      return { label: testing ? 'Ready to test' : 'Needs review', tone: 'you' };
     case 'done':
       return { label: 'Done', tone: 'done' };
     case 'closed':
@@ -26,8 +26,9 @@ export function statusInfo(status: Status, released: boolean): StatusInfo {
   }
 }
 
-export function StatusBadge({ status, released }: { status: Status; released: boolean }) {
-  const s = statusInfo(status, released);
+/** `testing`: the task has test steps waiting for the user. */
+export function StatusBadge({ status, released, testing }: { status: Status; released: boolean; testing?: boolean }) {
+  const s = statusInfo(status, released, testing);
   return <span className={`status tone-${s.tone}`}>{s.label}</span>;
 }
 

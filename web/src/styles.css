@@ -788,6 +788,142 @@ textarea:focus {
   border-radius: 6px;
 }
 
+/* ---------- test checklist ---------- */
+.checklist {
+  display: grid;
+  gap: 12px;
+}
+.checklist > p {
+  margin: 0;
+}
+.steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.step {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--line-strong);
+  border-radius: var(--radius);
+}
+.step-pass {
+  border-left-color: var(--go);
+}
+.step-fail {
+  border-left-color: var(--danger);
+}
+.step-skip {
+  border-left-color: var(--muted);
+}
+.step-head {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+.step-text {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.step-text .md > :first-child {
+  margin-top: 0;
+}
+.step-text .md > :last-child {
+  margin-bottom: 0;
+}
+.step-text > .md {
+  font-weight: 550;
+}
+.step-expect {
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--bg);
+}
+.outcomes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.outcome {
+  min-height: 44px;
+  padding: 8px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 550;
+  cursor: pointer;
+}
+.outcome:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.outcome-pass.on {
+  border-color: var(--go);
+  background: var(--go-soft);
+  color: var(--go);
+}
+.outcome-fail.on {
+  border-color: var(--danger);
+  background: var(--tag-bug-soft);
+  color: var(--danger);
+}
+.outcome-skip.on {
+  border-color: var(--muted);
+  background: var(--bg);
+  color: var(--muted);
+}
+.step-result {
+  margin: 0;
+  font-weight: 600;
+}
+.result-pass {
+  color: var(--go);
+}
+.result-fail {
+  color: var(--danger);
+}
+.step-note {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.step-tools {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.image-strip {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.image-strip .thumbs {
+  margin: 0;
+}
+.earlier-rounds summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.earlier-rounds h3 {
+  margin: 14px 0 8px;
+  font-size: 0.95rem;
+}
+@media (max-width: 600px) {
+  .outcome {
+    flex: 1 1 auto;
+  }
+  .step {
+    padding: 12px;
+  }
+}
+
 /* questions */
 .questions {
   margin-top: 22px;
@@ -1010,7 +1146,7 @@ textarea:focus {
   display: grid;
   gap: 8px;
 }
-.draft-comments li {
+.draft-comments > li {
   padding: 8px 10px;
   border: 1px dashed var(--line-strong);
   border-radius: 6px;

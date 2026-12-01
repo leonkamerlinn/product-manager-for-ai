@@ -10,7 +10,9 @@ const KIND_LABEL: Record<MessageKind, string> = {
 
 interface Props {
   detail: TaskDetail;
-  /** Saves any answer still being typed, so the preview includes it. */
+  /** The task has test steps waiting for the user's results. */
+  testing?: boolean;
+  /** Saves any answer or result still being typed, so the preview includes it. */
   flush: () => Promise<void>;
 }
 
@@ -18,7 +20,7 @@ interface Props {
  * The reply to Claude. Every send goes through a preview of the exact text,
  * and the server refuses the send if that text changed after you saw it.
  */
-export function ReplyPanel({ detail, flush }: Props) {
+export function ReplyPanel({ detail, testing = false, flush }: Props) {
   const { task } = detail;
   const [kind, setKind] = useState<MessageKind | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -82,6 +84,14 @@ export function ReplyPanel({ detail, flush }: Props) {
   async function markDone() {
     setBusy(true);
     try {
+      if (testing) {
+        // Results still unsent never reach Claude once the task is done, so ask first.
+        await flush();
+        const fresh = await api.task(task.id);
+        const latest = Math.max(0, ...fresh.tests.map((s) => s.round));
+        const failed = fresh.tests.filter((s) => s.round === latest && !s.sent_message_id && s.result?.outcome === 'fail').length;
+        if (failed && !window.confirm(`${failed} step${failed === 1 ? '' : 's'} failed. Mark it done anyway? Claude won't see these results.`)) return;
+      }
       await api.done(task.id);
     } catch (e) {
       setError((e as Error).message);
@@ -116,7 +126,7 @@ export function ReplyPanel({ detail, flush }: Props) {
                 Mark done
               </button>
               <button type="button" className="button" disabled={busy} onClick={() => open('review_changes')}>
-                Request changes
+                {testing ? 'Send results to Claude' : 'Request changes'}
               </button>
             </>
           )}
@@ -127,7 +137,7 @@ export function ReplyPanel({ detail, flush }: Props) {
       {preview && kind && (
         <div className="outbox">
           <div className="outbox-head">
-            <strong>{KIND_LABEL[kind]}</strong>
+            <strong>{testing && kind === 'review_changes' ? 'Send results' : KIND_LABEL[kind]}</strong>
             <span className="muted small">This exact text goes to Claude</span>
           </div>
           {notice && <p className="notice">{notice}</p>}
