@@ -9,6 +9,4 @@ export function Markdown({ children }: { children: string }) {
   );
 }
 
-export function when(iso: string): string {
-  return new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-}
+export { when } from '../time.ts';

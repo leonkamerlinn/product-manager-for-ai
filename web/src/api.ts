@@ -15,8 +15,9 @@ import type {
   TestResult,
 } from '../../server/domain/types.ts';
 import type { Preview, ProjectSummary, TaskSummary } from '../../server/domain/tasks.ts';
+import type { Problem, ProblemFilter, ProblemSummary } from '../../server/problems.ts';
 
-export type { Preview, ProjectSummary, TaskSummary };
+export type { Preview, ProjectSummary, TaskSummary, Problem, ProblemFilter, ProblemSummary };
 
 export class ApiError extends Error {
   status: number;
@@ -118,47 +119,76 @@ export const api = {
     },
     signal?: AbortSignal,
   ) => call<HelperReply>('POST', `/tasks/${taskId}/helper`, body, undefined, signal),
+  problems: (filter: ProblemFilter) => call<Problem[]>('GET', `/problems?filter=${filter}`),
+  problemSummary: () => call<ProblemSummary>('GET', '/problems/summary'),
+  resolveProblem: (id: number) => call<Problem>('POST', `/problems/${id}/resolve`),
+  reopenProblem: (id: number) => call<Problem>('POST', `/problems/${id}/reopen`),
+  resolveAllProblems: (filter: ProblemFilter) => call<{ resolved: number }>('POST', '/problems/resolve-all', { filter }),
+  problemTask: (id: number, project: string) => call<{ task_id: number }>('POST', `/problems/${id}/task`, { project }),
 };
 
 export const fileUrl = (attachmentId: number) => `/api/attachments/${attachmentId}/file`;
 export const replyImageUrl = (id: number) => `/api/reply-images/${id}/file`;
 
 // ---------- live updates ----------
-type Listener = () => void;
+/**
+ * Two kinds of change: tasks (everything the task pages show) and problems (the Problems page and the
+ * header count). A recorded problem never reloads a task page, so a page whose load is refused can't
+ * loop: refused, recorded, reloaded, refused again.
+ */
+export type LiveKind = 'tasks' | 'problems';
+interface Listener {
+  kind: LiveKind;
+  fn: () => void;
+}
 const listeners = new Set<Listener>();
 let source: EventSource | null = null;
+
+function kindOf(data: string): LiveKind {
+  try {
+    return (JSON.parse(data) as { type?: string })?.type === 'problems' ? 'problems' : 'tasks';
+  } catch {
+    return 'tasks';
+  }
+}
 
 function ensureSource() {
   if (source) return;
   source = new EventSource('/api/events');
-  source.onmessage = () => listeners.forEach((l) => l());
+  source.onmessage = (e: MessageEvent<string>) => {
+    const kind = kindOf(e.data);
+    listeners.forEach((l) => l.kind === kind && l.fn());
+  };
   source.onerror = () => {
-    // EventSource reconnects by itself; refresh once it is back.
-    source!.onopen = () => listeners.forEach((l) => l());
+    // EventSource reconnects by itself; refresh everything once it is back.
+    source!.onopen = () => listeners.forEach((l) => l.fn());
   };
 }
 
-/** Calls `onChange` (debounced) whenever anything changes on the server. */
-export function useLive(onChange: () => void) {
+/** Calls `onChange` (debounced) whenever something of this kind changes on the server. */
+export function useLive(onChange: () => void, kind: LiveKind = 'tasks') {
   const ref = useRef(onChange);
   ref.current = onChange;
   useEffect(() => {
     ensureSource();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const l = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => ref.current(), 150);
+    const l: Listener = {
+      kind,
+      fn: () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => ref.current(), 150);
+      },
     };
     listeners.add(l);
     return () => {
       clearTimeout(timer);
       listeners.delete(l);
     };
-  }, []);
+  }, [kind]);
 }
 
 /** Loads data, reloads on server changes. */
-export function useLoad<T>(load: () => Promise<T>, deps: unknown[]) {
+export function useLoad<T>(load: () => Promise<T>, deps: unknown[], kind: LiveKind = 'tasks') {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const loadRef = useRef(load);
@@ -176,6 +206,6 @@ export function useLoad<T>(load: () => Promise<T>, deps: unknown[]) {
     void reload();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
-  useLive(() => void reload());
+  useLive(() => void reload(), kind);
   return { data, error, reload };
 }
