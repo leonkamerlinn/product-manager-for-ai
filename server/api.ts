@@ -4,6 +4,7 @@ import { DomainError, IMAGE_TYPES, MAX_IMAGE_BYTES, type ChangeEvent, type Domai
 import type { MessageKind } from './domain/types.ts';
 import { buildHelperPrompt, HelperUnavailableError, parseSuggestion, type HelperMode, type HelperRunner } from './helper.ts';
 import { defaultHelperModel, enabledHelperModels, resolveHelperModel } from './helperModels.ts';
+import { MAX_TITLE, type Problem, type ProblemFilter, type Problems, type ProblemSource } from './problems.ts';
 
 const HTTP_STATUS: Record<string, number> = {
   not_found: 404,
@@ -40,8 +41,38 @@ function readImage(req: Request): { filename: string; mime: string; data: Buffer
 
 const rawImage = express.raw({ type: Object.keys(IMAGE_TYPES), limit: MAX_IMAGE_BYTES });
 
-export function apiRouter(domain: Domain, helper: HelperRunner): Router {
+/** Route pattern for the Problems page, e.g. "GET /api/tasks/:id": numbers never split a group. */
+export function routeOf(req: Request): string {
+  const path = req.route?.path ? `${req.baseUrl}${req.route.path}` : `${req.baseUrl}${req.path}`.replace(/\/\d+(?=\/|$)/g, '/:id');
+  return `${req.method} ${path}`;
+}
+
+const SOURCE_LABEL: Record<ProblemSource, string> = {
+  server: 'the server',
+  claude: "Claude's tools",
+  helper: 'the helper',
+  'sign-in': 'sign-in',
+  browser: 'the browser',
+};
+
+function taskBody(p: Problem): string {
+  const fence = p.detail.includes('```') ? '````' : '```';
+  return [
+    `From the Problems page: ${p.level === 'error' ? 'an error' : 'a warning'} from ${SOURCE_LABEL[p.source]}${p.where ? ` in \`${p.where}\`` : ''}.`,
+    '',
+    `**${p.title}**`,
+    '',
+    `Seen ${p.count} time${p.count === 1 ? '' : 's'}: first ${p.first_at}, last ${p.last_at}.`,
+    ...(p.detail ? ['', fence, p.detail, fence] : []),
+  ].join('\n');
+}
+
+const REPORTS_PER_MINUTE = 20;
+const cut = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max) : undefined);
+
+export function apiRouter(domain: Domain, helper: HelperRunner, problems: Problems): Router {
   const r = Router();
+  let reports: number[] = [];
 
   r.get('/projects', (_req, res) => {
     res.json(domain.listProjects());
@@ -186,6 +217,12 @@ export function apiRouter(domain: Domain, helper: HelperRunner): Router {
       res.json(mode === 'suggest' ? { text, ...parseSuggestion(text), ...meta } : { text, ...meta });
     } catch (e) {
       if (ac.signal.aborted) return;
+      const err = e as Error;
+      if (e instanceof HelperUnavailableError) {
+        problems.record({ level: 'warning', source: 'helper', where: 'helper', message: err.message });
+      } else {
+        problems.record({ level: 'error', source: 'helper', where: model.label, message: err?.message ?? String(e), stack: err?.stack, context: { mode, model: model.key, task: id(req) } });
+      }
       const status = e instanceof HelperUnavailableError ? 503 : 502;
       res.status(status).json({ error: 'helper_failed', message: (e as Error).message });
     } finally {
@@ -202,29 +239,98 @@ export function apiRouter(domain: Domain, helper: HelperRunner): Router {
     });
     res.write(': connected\n\n');
     const onChange = (e: ChangeEvent) => res.write(`data: ${JSON.stringify(e)}\n\n`);
+    // Problems are their own event type: only the header count and the Problems page reload on them.
+    const onProblems = () => res.write('data: {"type":"problems"}\n\n');
     const ping = setInterval(() => res.write(': ping\n\n'), 25_000);
     domain.events.on('change', onChange);
+    problems.events.on('problems', onProblems);
     req.on('close', () => {
       clearInterval(ping);
       domain.events.off('change', onChange);
+      problems.events.off('problems', onProblems);
     });
+  });
+
+  // ---------- the Problems page ----------
+  r.get('/problems', (req, res) => {
+    res.json(problems.list((req.query.filter ?? 'open') as ProblemFilter));
+  });
+
+  r.get('/problems/summary', (_req, res) => {
+    res.json(problems.summary());
+  });
+
+  r.post('/problems/resolve-all', (req, res) => {
+    res.json({ resolved: problems.resolveAll(req.body?.filter) });
+  });
+
+  r.post('/problems/report', (req, res) => {
+    const t = Date.now();
+    reports = reports.filter((at) => at > t - 60_000);
+    if (reports.length >= REPORTS_PER_MINUTE) {
+      res.status(429).json({ error: 'too_many', message: 'Too many reports. Try again in a minute.' });
+      return;
+    }
+    const message = cut(req.body?.message, 2000)?.trim();
+    if (!message) throw new DomainError('invalid_input', 'A report needs a message.');
+    reports.push(t);
+    problems.record({
+      level: 'error',
+      source: 'browser',
+      where: 'web app',
+      message,
+      stack: cut(req.body?.stack, 8000),
+      context: { page: cut(req.body?.page, 500), browser: cut(req.headers['user-agent'], 300) },
+    });
+    res.status(204).end();
+  });
+
+  r.post('/problems/:id/resolve', (req, res) => {
+    res.json(problems.resolve(id(req)));
+  });
+
+  r.post('/problems/:id/reopen', (req, res) => {
+    res.json(problems.reopen(id(req)));
+  });
+
+  // A private draft issue, tagged bug, that the user edits and sends like any other.
+  r.post('/problems/:id/task', (req, res) => {
+    const p = problems.get(id(req));
+    const title = `Problem: ${p.title}`;
+    const task = domain.createTask({
+      project: String(req.body?.project ?? ''),
+      kind: 'issue',
+      title: title.length > MAX_TITLE ? `${title.slice(0, MAX_TITLE - 1)}…` : title,
+      body: taskBody(p),
+      released: false,
+      tags: ['bug'],
+    });
+    problems.linkTask(p.id, task.id);
+    res.status(201).json({ task_id: task.id });
   });
 
   r.use((_req, res) => {
     res.status(404).json({ error: 'not_found', message: 'No such API route.' });
   });
 
-  r.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  // Refusals are warnings (not found and "the preview changed" are normal); anything unexpected is an error.
+  r.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    const where = routeOf(req);
     if (err instanceof DomainError) {
+      if (err.code !== 'not_found' && err.code !== 'conflict') {
+        problems.record({ level: 'warning', source: 'server', where, message: err.message, context: { code: err.code } });
+      }
       res.status(HTTP_STATUS[err.code] ?? 400).json({ error: err.code, message: err.message });
       return;
     }
-    const e = err as { type?: string; status?: number; message?: string };
+    const e = err as { type?: string; status?: number; message?: string; stack?: string };
     if (e?.type === 'entity.too.large') {
+      problems.record({ level: 'warning', source: 'server', where, message: 'An image larger than 10 MB was refused.' });
       res.status(413).json({ error: 'too_large', message: 'Images must be 10 MB or smaller.' });
       return;
     }
-    console.error(err);
+    problems.record({ level: 'error', source: 'server', where, message: e?.message ?? String(err), stack: e?.stack, context: { status: e?.status } });
+    if (res.headersSent) return;
     res.status(e?.status ?? 500).json({ error: 'server_error', message: e?.message ?? 'Unexpected error.' });
   });
 

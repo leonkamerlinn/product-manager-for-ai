@@ -1,0 +1,297 @@
+// Recording from every part of the app (local mode), and the Problems REST routes.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { AddressInfo } from 'node:net';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { startServer } from '../server/app.ts';
+import { openDb } from '../server/db.ts';
+import { createDomain } from '../server/domain/tasks.ts';
+import { createMcpServer } from '../server/mcp.ts';
+import { createProblems, type Problem } from '../server/problems.ts';
+import { HelperUnavailableError } from '../server/helper.ts';
+
+let server: Awaited<ReturnType<typeof startServer>>;
+let base: string;
+let dataDir: string;
+let mcp: Client;
+let helperMode: 'ok' | 'fail' | 'missing' = 'ok';
+
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+  'base64',
+);
+
+const logs = { error: console.error, warn: console.warn };
+
+before(async () => {
+  console.error = () => {};
+  console.warn = () => {};
+  dataDir = mkdtempSync(join(tmpdir(), 'pm-problems-'));
+  server = await startServer({
+    dataDir,
+    port: 0,
+    helper: async () => {
+      if (helperMode === 'fail') throw new Error('OpenRouter answered 500 for key sk-or-v1-abcdefabcdef1234');
+      if (helperMode === 'missing') throw new HelperUnavailableError('The helper is not set up: OPENROUTER_API_KEY is missing on the server.');
+      return { text: 'ok' };
+    },
+  });
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  mcp = new Client({ name: 'problems-test', version: '1.0.0' });
+  await mcp.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`)));
+});
+
+after(async () => {
+  await mcp.close();
+  server.closeAllConnections();
+  await new Promise((r) => server.close(r));
+  console.error = logs.error;
+  console.warn = logs.warn;
+});
+
+async function api(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
+  const res = await fetch(base + path, {
+    method,
+    headers: body !== undefined ? { 'content-type': 'application/json', ...headers } : headers,
+    body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
+  });
+  const data = res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text();
+  return { status: res.status, data: data as any };
+}
+
+async function tool(name: string, args: Record<string, unknown>) {
+  const r = (await mcp.callTool({ name, arguments: args })) as { content: any[]; isError?: boolean };
+  return { text: r.content.filter((c) => c.type === 'text').map((c) => c.text).join('\n'), isError: !!r.isError };
+}
+
+function all(): Problem[] {
+  return [...server.problems.list('open'), ...server.problems.list('resolved')];
+}
+
+function find(pred: (p: Problem) => boolean): Problem | undefined {
+  return all().find(pred);
+}
+
+/** Reads the live stream until `until` matches or the time runs out. */
+async function readEvents(trigger: () => void | Promise<void>, until: RegExp, ms = 3000): Promise<string> {
+  const ac = new AbortController();
+  const res = await fetch(`${base}/api/events`, { signal: ac.signal });
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  const timer = setTimeout(() => ac.abort(), ms);
+  await reader.read(); // ": connected"
+  await trigger();
+  try {
+    while (!until.test(text)) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value);
+    }
+  } catch {
+    // timed out
+  } finally {
+    clearTimeout(timer);
+    ac.abort();
+  }
+  return text;
+}
+
+test('the live stream sends problems as their own event type', async () => {
+  const text = await readEvents(() => server.problems.record({ level: 'error', source: 'server', message: 'first problem' }), /"type":"problems"/);
+  assert.match(text, /data: \{"type":"problems"\}/);
+
+  // Task changes keep their own shape, without the problems type.
+  await tool('register_project', { name: 'demo' });
+  const taskEvents = await readEvents(
+    () => api('POST', '/api/tasks', { project: 'demo', kind: 'issue', title: 'Live', released: false }).then(() => undefined),
+    /taskId/,
+  );
+  assert.match(taskEvents, /"taskId":\d+/);
+  assert.doesNotMatch(taskEvents, /"type":"problems"/);
+});
+
+test('an attachment missing on disk is recorded as an error; refusals are warnings; 404, 412 and bad JSON are classified', async () => {
+  await tool('register_project', { name: 'demo' });
+  const task = (await api('POST', '/api/tasks', { project: 'demo', kind: 'issue', title: 'Has a screenshot', released: false })).data;
+  const up = await fetch(`${base}/api/tasks/${task.id}/attachments`, {
+    method: 'POST',
+    headers: { 'content-type': 'image/png', 'x-filename': 'shot.png' },
+    body: PNG,
+  });
+  const att = (await up.json()) as { id: number; stored_name: string };
+  rmSync(join(dataDir, 'uploads', att.stored_name));
+  const missing = await fetch(`${base}/api/attachments/${att.id}/file`);
+  assert.equal(missing.status, 404);
+  const fileError = find((p) => p.where === 'GET /api/attachments/:id/file');
+  assert.ok(fileError, 'the missing file is recorded');
+  assert.equal(fileError.level, 'error');
+  assert.equal(fileError.source, 'server');
+  assert.ok(fileError.detail.length > 0, 'with a stack');
+
+  // A refusal: marking a draft done.
+  const done = await api('POST', `/api/tasks/${task.id}/done`);
+  assert.equal(done.status, 409);
+  const refused = find((p) => p.where === 'POST /api/tasks/:id/done');
+  assert.ok(refused);
+  assert.equal(refused.level, 'warning');
+  assert.match(refused.detail, /invalid_state/);
+
+  // Not found and "the preview changed" are normal: not recorded.
+  assert.equal((await api('GET', '/api/tasks/99999')).status, 404);
+  assert.equal(find((p) => p.where === 'GET /api/tasks/:id'), undefined);
+  const q = (await api('POST', '/api/tasks', { project: 'demo', kind: 'issue', title: 'Planned', released: true })).data;
+  await tool('claim_task', { task_id: q.id });
+  await tool('submit_plan', { task_id: q.id, plan: '1. Do it' });
+  const stale = await api('POST', `/api/tasks/${q.id}/send`, { kind: 'accept', hash: 'not-the-hash' });
+  assert.equal(stale.status, 412);
+  assert.equal(find((p) => p.where === 'POST /api/tasks/:id/send'), undefined);
+
+  // A body that isn't JSON is a warning, answered as JSON.
+  const bad = await api('POST', '/api/tasks', '{not json');
+  assert.equal(bad.status, 400);
+  assert.equal(bad.data.error, 'invalid_input');
+  const parse = find((p) => p.where === 'POST /api/tasks');
+  assert.ok(parse);
+  assert.equal(parse.level, 'warning');
+  assert.ok(!parse.detail.includes('{not json'), 'the body is never stored');
+});
+
+test("claude's refused and failing tool calls are recorded, and its last call is stamped", async () => {
+  const r = await tool('claim_task', { task_id: 99999 });
+  assert.equal(r.isError, true);
+  const refused = find((p) => p.source === 'claude' && p.where === 'claim_task');
+  assert.ok(refused);
+  assert.equal(refused.level, 'warning');
+  assert.match(refused.detail, /task: 99999/);
+
+  await tool('list_tasks', { project: 'demo' });
+  const s = server.problems.summary();
+  assert.equal(s.claude_last_call?.what, 'list_tasks');
+  assert.equal(s.claude_last_call?.project, 'demo');
+
+  // A tool that throws unexpectedly: same answer to Claude as before, and an error on the page.
+  const db = openDb(':memory:');
+  const domain = createDomain(db, { uploadsDir: mkdtempSync(join(tmpdir(), 'pm-problems-mem-')) });
+  const problems = createProblems(db);
+  const broken = {
+    ...domain,
+    claudeListTasks: () => {
+      throw new Error('database is locked');
+    },
+  };
+  const mem = createMcpServer(broken, problems);
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await mem.connect(a);
+  const client = new Client({ name: 'mem', version: '1.0.0' });
+  await client.connect(b);
+  const out = (await client.callTool({ name: 'list_tasks', arguments: { project: 'demo' } })) as { content: any[]; isError?: boolean };
+  assert.equal(out.isError, true);
+  assert.equal(out.content[0].text, 'database is locked');
+  const [err] = problems.list('errors');
+  assert.equal(err.source, 'claude');
+  assert.equal(err.where, 'list_tasks');
+  assert.match(err.detail, /project: demo/);
+  assert.match(err.detail, /at /, 'with a stack');
+  await client.close();
+});
+
+test('helper failures: a failed call is an error, a missing key is a warning', async () => {
+  const t = (await api('POST', '/api/tasks', { project: 'demo', kind: 'issue', title: 'Ask the helper', released: false })).data;
+  helperMode = 'fail';
+  const failed = await api('POST', `/api/tasks/${t.id}/helper`, { mode: 'ask', message: 'What is this?' });
+  assert.equal(failed.status, 502);
+  helperMode = 'missing';
+  const missing = await api('POST', `/api/tasks/${t.id}/helper`, { mode: 'ask', message: 'What is this?' });
+  assert.equal(missing.status, 503);
+  helperMode = 'ok';
+
+  const error = find((p) => p.source === 'helper' && p.level === 'error');
+  assert.ok(error);
+  assert.ok(!JSON.stringify(error).includes('sk-or-v1-abcdefabcdef1234'), 'the key is redacted');
+  assert.match(error.detail, /mode: ask/);
+  const warning = find((p) => p.source === 'helper' && p.level === 'warning');
+  assert.ok(warning);
+  assert.match(warning.title, /OPENROUTER_API_KEY/);
+});
+
+test('browser reports are recorded with the page and browser, capped, and rate limited', async () => {
+  const report = (message: string, extra: Record<string, unknown> = {}) =>
+    api('POST', '/api/problems/report', { message, stack: 'at render (App.tsx:10)', page: '#/t/4', ...extra }, { 'user-agent': 'Mobile Safari 18' });
+  assert.equal((await report('TypeError: x is undefined')).status, 204);
+  const row = find((p) => p.source === 'browser' && p.title === 'TypeError: x is undefined');
+  assert.ok(row);
+  assert.equal(row.level, 'error');
+  assert.match(row.detail, /page: #\/t\/4/);
+  assert.match(row.detail, /browser: Mobile Safari 18/);
+
+  assert.equal((await report('huge', { stack: 'x'.repeat(100_000) })).status, 204);
+  assert.ok(find((p) => p.title === 'huge')!.detail.length <= 16384);
+  assert.equal((await api('POST', '/api/problems/report', { stack: 'no message' })).status, 400);
+
+  // 20 a minute, server-wide: two are used above.
+  const statuses: number[] = [];
+  for (let i = 0; i < 20; i++) statuses.push((await report('TypeError: loop')).status);
+  assert.deepEqual(statuses.slice(0, 18), Array(18).fill(204));
+  assert.deepEqual(statuses.slice(18), [429, 429]);
+  assert.equal(find((p) => p.title === 'TypeError: loop')!.count, 18, 'repeats are one row');
+});
+
+test('list, resolve, reopen and resolve all over REST', async () => {
+  const open = await api('GET', '/api/problems?filter=open');
+  assert.equal(open.status, 200);
+  assert.ok(open.data.length > 0);
+  const id = open.data[0].id;
+
+  const resolved = await api('POST', `/api/problems/${id}/resolve`);
+  assert.ok(resolved.data.resolved_at);
+  assert.ok((await api('GET', '/api/problems?filter=resolved')).data.some((p: Problem) => p.id === id));
+  const reopened = await api('POST', `/api/problems/${id}/reopen`);
+  assert.equal(reopened.data.resolved_at, null);
+
+  const summary = (await api('GET', '/api/problems/summary')).data;
+  assert.ok(summary.open_errors > 0);
+  assert.equal(summary.claude_last_call.project, 'demo');
+
+  const warnings = (await api('GET', '/api/problems?filter=warnings')).data.length;
+  const all = await api('POST', '/api/problems/resolve-all', { filter: 'warnings' });
+  assert.equal(all.data.resolved, warnings);
+  assert.equal((await api('GET', '/api/problems?filter=warnings')).data.length, 0);
+  assert.equal((await api('GET', '/api/problems?filter=nope')).status, 400);
+  assert.equal((await api('POST', '/api/problems/99999/resolve')).status, 404);
+});
+
+test('make it a task files a private draft tagged bug and links it', async () => {
+  const p = server.problems.list('errors').find((x) => x.where === 'GET /api/attachments/:id/file')!;
+  const made = await api('POST', `/api/problems/${p.id}/task`, { project: 'demo' });
+  assert.equal(made.status, 201);
+  const detail = (await api('GET', `/api/tasks/${made.data.task_id}`)).data;
+  assert.equal(detail.task.kind, 'issue');
+  assert.equal(detail.task.released, 0);
+  assert.deepEqual(detail.tags, ['bug']);
+  assert.equal(detail.task.title, `Problem: ${p.title}`);
+  assert.match(detail.task.body, /GET \/api\/attachments\/:id\/file/);
+  assert.match(detail.task.body, /```/);
+  assert.equal(server.problems.get(p.id).task_id, made.data.task_id);
+
+  // Claude can't see it until the user sends it.
+  const list = await tool('list_tasks', { project: 'demo' });
+  assert.ok(!list.text.includes(`#${made.data.task_id} `));
+
+  // A second click links the newer task; a missing project is refused.
+  const again = await api('POST', `/api/problems/${p.id}/task`, { project: 'demo' });
+  assert.equal(server.problems.get(p.id).task_id, again.data.task_id);
+  assert.equal((await api('POST', `/api/problems/${p.id}/task`, { project: 'nope' })).status, 404);
+
+  // A long title is cut to fit.
+  server.problems.record({ level: 'error', source: 'server', message: 'L'.repeat(400) });
+  const long = server.problems.list('errors').find((x) => x.title.startsWith('LLL'))!;
+  const t = (await api('POST', `/api/problems/${long.id}/task`, { project: 'demo' })).data;
+  const title = (await api('GET', `/api/tasks/${t.task_id}`)).data.task.title as string;
+  assert.ok(title.startsWith('Problem: LLL') && title.length <= 200);
+});

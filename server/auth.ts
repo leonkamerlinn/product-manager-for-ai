@@ -13,6 +13,7 @@ import type { OAuthRegisteredClientsStore } from '@modelcontextprotocol/sdk/serv
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 import { InvalidGrantError, InvalidTargetError, InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import type { OAuthClientInformationFull, OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js';
+import type { Problems } from './problems.ts';
 
 export const ACCESS_TOKEN_TTL_S = 60 * 60;
 export const REFRESH_TOKEN_TTL_S = 90 * 24 * 60 * 60;
@@ -58,6 +59,12 @@ export function clientKey(ip: string | undefined): string {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** "Claude (abc123…)": the app's own name plus the start of its id, for the Problems page. */
+function clientLabel(client: OAuthClientInformationFull): string {
+  const name = client.client_name?.trim() || 'An MCP client';
+  return `${name.slice(0, 100)} (${client.client_id.slice(0, 8)}…)`;
+}
+
 /** A same-site path to return to after login; anything else goes home. */
 function safeNext(value: unknown): string {
   const s = typeof value === 'string' ? value : '';
@@ -87,6 +94,8 @@ export interface AuthOptions {
   db: DatabaseSync;
   publicUrl: URL;
   ownerPassword: string;
+  /** Wrong passwords, lockouts and rejected grants go onto the Problems page (never the password). */
+  problems?: Problems;
 }
 
 export interface Auth {
@@ -107,7 +116,9 @@ interface Pending {
   expires: number;
 }
 
-export function createAuth({ db, publicUrl, ownerPassword }: AuthOptions): Auth {
+export function createAuth({ db, publicUrl, ownerPassword, problems }: AuthOptions): Auth {
+  const warn = (where: 'sign-in' | 'connect' | 'token', message: string, context: Record<string, string>) =>
+    problems?.record({ level: 'warning', source: 'sign-in', where, message, context });
   if (ownerPassword.length < 12) throw new Error('PM_OWNER_PASSWORD must be at least 12 characters.');
   const origin = publicUrl.origin;
   const mcpUrl = new URL('/mcp', origin);
@@ -213,7 +224,10 @@ export function createAuth({ db, publicUrl, ownerPassword }: AuthOptions): Auth 
       const row = db
         .prepare('SELECT challenge FROM oauth_codes WHERE code_hash = ? AND client_id = ? AND expires_at >= ?')
         .get(sha256(code), client.client_id, now()) as { challenge: string } | undefined;
-      if (!row) throw new InvalidGrantError('The authorization code is invalid or expired.');
+      if (!row) {
+        warn('token', 'A connector used an authorization code that is invalid, used or expired.', { app: clientLabel(client) });
+        throw new InvalidGrantError('The authorization code is invalid or expired.');
+      }
       return row.challenge;
     },
 
@@ -226,6 +240,7 @@ export function createAuth({ db, publicUrl, ownerPassword }: AuthOptions): Auth 
       // One use only, whatever happens next.
       db.prepare('DELETE FROM oauth_codes WHERE code_hash = ?').run(hash);
       if (!row || row.client_id !== client.client_id || row.expires_at < now()) {
+        warn('token', 'A connector used an authorization code that is invalid, used or expired.', { app: clientLabel(client) });
         throw new InvalidGrantError('The authorization code is invalid or expired.');
       }
       if (redirectUri !== undefined && redirectUri !== row.redirect_uri) {
@@ -241,6 +256,7 @@ export function createAuth({ db, publicUrl, ownerPassword }: AuthOptions): Auth 
         .prepare("SELECT client_id, scopes, expires_at FROM oauth_tokens WHERE token_hash = ? AND kind = 'refresh'")
         .get(hash) as { client_id: string; scopes: string; expires_at: number } | undefined;
       if (!row || row.client_id !== client.client_id || row.expires_at < now()) {
+        warn('token', "A connector's refresh token was refused (invalid or expired): it must connect again with /mcp.", { app: clientLabel(client) });
         throw new InvalidGrantError('The refresh token is invalid or expired.');
       }
       // Rotate: the old refresh token stops working.
@@ -354,10 +370,12 @@ ${error ? `<p class="error">${escapeHtml(error)}</p>` : ''}
     const next = safeNext(req.body?.next);
     const ip = clientKey(req.ip);
     if (blocked(ip)) {
+      warn('sign-in', 'A client is locked out after too many wrong passwords.', { client: ip });
       res.status(429).type('html').send(loginPage(next, 'Too many wrong passwords. Try again in 15 minutes.'));
       return;
     }
     if (!(await checkPassword(ip, req.body?.password))) {
+      warn('sign-in', 'Wrong password at sign-in.', { client: ip });
       res.status(401).type('html').send(loginPage(next, 'Wrong password.'));
       return;
     }
@@ -392,10 +410,12 @@ ${error ? `<p class="error">${escapeHtml(error)}</p>` : ''}
     }
     const ip = clientKey(req.ip);
     if (blocked(ip)) {
+      warn('connect', 'A client is locked out after too many wrong passwords.', { client: ip, app: p.clientName });
       res.status(429).type('html').send(consentPage(id, p.clientName, p.params.redirectUri, 'Too many wrong passwords. Try again in 15 minutes.'));
       return;
     }
     if (!(await checkPassword(ip, req.body?.password))) {
+      warn('connect', 'Wrong password while connecting an app.', { client: ip, app: p.clientName });
       // The request may have expired or been used while we waited.
       if (!pending.has(id)) {
         res.status(400).type('html').send(page('Expired', '<h1>This request expired</h1><p>Start connecting again from your app.</p>'));

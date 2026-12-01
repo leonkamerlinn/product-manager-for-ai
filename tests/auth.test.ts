@@ -15,7 +15,7 @@ import { clientKey } from '../server/auth.ts';
 
 const PASSWORD = 'correct horse battery staple';
 const CALLBACK = 'https://claude.ai/api/mcp/auth_callback';
-let server: Server;
+let server: Awaited<ReturnType<typeof startServer>>;
 let base: string;
 
 async function freePort(): Promise<number> {
@@ -275,6 +275,27 @@ test('wrong passwords are limited per client', async () => {
   for (let i = 0; i < 10; i++) await fetch(`${base}/login`, form({ password: `wrong-${i}` }));
   const locked = await fetch(`${base}/login`, form({ password: PASSWORD }));
   assert.equal(locked.status, 429);
+});
+
+test('wrong passwords, lockouts, a bad refresh token and a refused bearer are recorded, and no password is stored', async () => {
+  const p = server.problems;
+  const rows = [...p.list('open'), ...p.list('resolved')];
+  const signIn = rows.filter((r) => r.source === 'sign-in');
+  assert.ok(signIn.some((r) => r.where === 'sign-in' && r.title === 'Wrong password at sign-in.' && r.count >= 10));
+  assert.ok(signIn.some((r) => r.title.includes('locked out')));
+  assert.ok(signIn.some((r) => r.where === 'token' && r.title.includes('refresh token')));
+  assert.ok(signIn.some((r) => r.where === 'token' && r.title.includes('authorization code')));
+  assert.ok(signIn.every((r) => r.level === 'warning'));
+  assert.match(signIn.find((r) => r.where === 'sign-in')!.detail, /client: 127\.0\.0\.1/);
+
+  const everything = JSON.stringify(rows);
+  assert.ok(!everything.includes(PASSWORD), 'the owner password is never stored');
+  assert.ok(!/wrong-\d/.test(everything), 'typed passwords are never stored');
+  assert.ok(!everything.includes('not the password') && !everything.includes('nope'), 'typed passwords are never stored');
+
+  // The forged bearer in the connector test was stamped as a refused call, not as a problem.
+  assert.ok(p.summary().claude_last_refused);
+  assert.ok(!rows.some((r) => /access token/i.test(r.title)));
 });
 
 test('public mode refuses to start without a password', async () => {
