@@ -8,6 +8,7 @@ All state changes live in `server/domain/tasks.ts`. The REST API (browser) and t
 
 ```
 (claude: create_task) ──▶ draft, marked by Claude
+(claude: create_task + test_steps) ──▶ needs_review, marked by Claude, tagged qa
 draft ──(you: send to Claude)──▶ draft·queued ──(claude: claim_task)──▶ planning
 planning ──(claude: submit_plan)──▶ waiting_for_me
 waiting_for_me ──(you: request changes)──▶ planning
@@ -16,7 +17,7 @@ plan_accepted ──(claude: start_implementation)──▶ in_progress
 in_progress ──(claude: submit_plan, a change)──▶ waiting_for_me
 in_progress ──(claude: submit_for_review)──▶ needs_review
 needs_review ──(you: mark done)──▶ done
-needs_review ──(you: request changes)──▶ planning
+needs_review ──(you: request changes / send test results)──▶ planning
 any status but done ──(you: close)──▶ closed
 ```
 
@@ -25,6 +26,8 @@ any status but done ──(you: close)──▶ closed
 - **Drafts Claude filed:** `create_task` files a draft (recorded in `tasks_by_claude`) that waits for you to send it. Claude can list and read the drafts it filed, so it doesn't file one twice; it never sees your own unsent drafts. The row goes with the task (`ON DELETE CASCADE`), so a task id SQLite reuses never inherits it.
 - **Visibility:** Claude sees a task once the user has sent it (`released` stays 1 after a claim) or if Claude filed it. So the user's own drafts stay hidden, even after the user closes one.
 - **Closed:** every Claude action that does work (`claim_task`, `submit_plan`, `start_implementation`, `report_progress`, `submit_for_review`) refuses a closed task. The refusal says the user closed it, gives the reason, and tells Claude to stop. The reason is stored in `task_closed`, not as a message, so a closed task never shows "Claude hasn't read your reply".
+- **Test rounds:** `create_task` and `submit_for_review` can add a round of `test_steps`. Only the latest round is current, and only while the task is `needs_review` and the round hasn't been sent. Results (`test_results`) and screenshots (`reply_images`) can change only on the current round. Sending results (`review_changes`) sets `sent_message_id` on every step of the round and on every screenshot it carries, which freezes them. With nothing failed or skipped and no comment, the send is refused ("Everything passed…"), so an all-green result never sends a task back to planning.
+- **Screenshots** on steps and comments use the same checks as task images (type, size, empty). There are at most 10 per step or comment, and Claude sees a screenshot only after it has been sent. Messages name them `file.png (image <id>)`, since file names repeat. `get_task` inlines the newest message's screenshots first, then the task's images, then older screenshots.
 - **Tags** (`task_tags`) are labels from a fixed set, validated in the domain. They can change in any status and never affect the flow. Claude can tag only tasks it can see.
 - **Claim:** `claim_task` works only on released drafts, Claude's included. It is a single conditional UPDATE, so two sessions can't both claim a task.
 - **Submitting a plan:** `submit_plan` is refused in these cases:
