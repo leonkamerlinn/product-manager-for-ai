@@ -7,6 +7,7 @@ import type {
   Kind,
   Message,
   MessageKind,
+  Tag,
   Task,
   TaskDetail,
 } from '../../server/domain/types.ts';
@@ -72,8 +73,11 @@ export const api = {
   projects: () => call<ProjectSummary[]>('GET', '/projects'),
   tasks: (project: string) => call<TaskSummary[]>('GET', `/projects/${encodeURIComponent(project)}/tasks`),
   task: (id: number) => call<TaskDetail>('GET', `/tasks/${id}`),
-  createTask: (t: { project: string; kind: Kind; title: string; body: string; released: boolean }) =>
+  createTask: (t: { project: string; kind: Kind; title: string; body: string; released: boolean; tags: Tag[] }) =>
     call<Task>('POST', '/tasks', t),
+  setTags: (id: number, tags: Tag[]) => call<{ tags: Tag[] }>('PUT', `/tasks/${id}/tags`, { tags }),
+  releaseMany: (ids: number[]) => call<{ released: number }>('POST', '/tasks/release', { ids }),
+  close: (id: number, reason: string) => call<Task>('POST', `/tasks/${id}/close`, { reason }),
   updateTask: (id: number, patch: { title?: string; body?: string; kind?: Kind }) => call<Task>('PATCH', `/tasks/${id}`, patch),
   release: (id: number, released: boolean) => call<Task>('POST', `/tasks/${id}/release`, { released }),
   deleteTask: (id: number) => call<void>('DELETE', `/tasks/${id}`),

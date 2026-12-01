@@ -16,6 +16,17 @@
   --claude: #5a46c8;
   --claude-soft: #ece8fc;
   --danger: #b4232f;
+  /* tags: text / soft background */
+  --tag-question: #a8650b;
+  --tag-question-soft: #fdf1dc;
+  --tag-qa: #0d7a5f;
+  --tag-qa-soft: #dcf3ea;
+  --tag-bug: #b4232f;
+  --tag-bug-soft: #fbe4e6;
+  --tag-ops: #1d6a96;
+  --tag-ops-soft: #dfeff9;
+  --tag-manual: #95397f;
+  --tag-manual-soft: #f6e3f1;
   --mono: ui-monospace, 'SF Mono', Menlo, monospace;
   --sans: system-ui, -apple-system, 'Segoe UI', sans-serif;
   --radius: 8px;
@@ -40,6 +51,16 @@
     --claude: #a796ff;
     --claude-soft: #282346;
     --danger: #ff7b85;
+    --tag-question: #f0b25a;
+    --tag-question-soft: #3a2c15;
+    --tag-qa: #4fcfa6;
+    --tag-qa-soft: #143329;
+    --tag-bug: #ff8b94;
+    --tag-bug-soft: #3d1a1f;
+    --tag-ops: #72c3f0;
+    --tag-ops-soft: #13303f;
+    --tag-manual: #eb94da;
+    --tag-manual-soft: #3a1a34;
     color-scheme: dark;
   }
 }
@@ -299,6 +320,75 @@ textarea:focus {
   white-space: nowrap;
 }
 
+/* ---------- tags ---------- */
+.tag-list {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.tag {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 650;
+  white-space: nowrap;
+  color: var(--tag-color);
+  background: var(--tag-soft);
+}
+.tag-question { --tag-color: var(--tag-question); --tag-soft: var(--tag-question-soft); }
+.tag-qa { --tag-color: var(--tag-qa); --tag-soft: var(--tag-qa-soft); }
+.tag-bug { --tag-color: var(--tag-bug); --tag-soft: var(--tag-bug-soft); }
+.tag-ops { --tag-color: var(--tag-ops); --tag-soft: var(--tag-ops-soft); }
+.tag-manual { --tag-color: var(--tag-manual); --tag-soft: var(--tag-manual-soft); }
+.tag-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.tag-toggle {
+  display: grid;
+  gap: 1px;
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 400;
+  text-align: left;
+  cursor: pointer;
+}
+.tag-toggle strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+.tag-toggle.on {
+  border-color: var(--tag-color);
+  background: var(--tag-soft);
+}
+.tag-toggle.on strong {
+  color: var(--tag-color);
+}
+.tag-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.tag-editor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.tag-editor .tag-picker,
+.tag-editor .error {
+  flex-basis: 100%;
+}
+.linkish.small {
+  font-size: 0.85rem;
+}
+
 /* ---------- list ---------- */
 .list-head {
   display: flex;
@@ -315,6 +405,34 @@ textarea:focus {
 }
 .filters {
   margin: 18px 0 8px;
+  align-items: center;
+}
+.tag-filters {
+  margin-top: 0;
+}
+.area-select {
+  width: auto;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.88rem;
+}
+.filters-empty {
+  margin-top: 24px;
+}
+.group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.group .group-head h2 {
+  margin: 0;
 }
 .group {
   margin-top: 26px;
@@ -573,6 +691,18 @@ textarea:focus {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+}
+.close-form {
+  flex-basis: 100%;
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.close-form p {
+  margin: 0;
 }
 .block {
   background: var(--surface);

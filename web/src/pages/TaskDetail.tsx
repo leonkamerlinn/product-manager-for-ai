@@ -2,12 +2,13 @@ import { useRef, useState } from 'react';
 import { api, fileUrl, useLoad } from '../api.ts';
 import { go, href } from '../App.tsx';
 import { ByClaudeTag, KindTag, StatusBadge } from '../components/Status.tsx';
+import { TagList, TagPicker } from '../components/Tags.tsx';
 import { Markdown, when } from '../components/Markdown.tsx';
 import { QuestionCard } from '../components/QuestionCard.tsx';
 import { ReplyPanel } from '../components/ReplyPanel.tsx';
 import { Comments } from '../components/Comments.tsx';
 import { GitLine } from '../components/Git.tsx';
-import type { ClaudeView, MessageKind, RevisionDetail, TaskDetail } from '../../../server/domain/types.ts';
+import type { ClaudeView, MessageKind, RevisionDetail, Tag, TaskDetail } from '../../../server/domain/types.ts';
 
 function explain(d: TaskDetail): string {
   const { task } = d;
@@ -98,6 +99,78 @@ function useAnswerDrafts() {
   return { local, change, flush, error };
 }
 
+/** Tags are labels only, so they can be edited in any status. Each toggle saves at once. */
+function TagEditor({ taskId, tags }: { taskId: number; tags: Tag[] }) {
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <div className="tag-editor">
+      <TagList tags={tags} />
+      <button type="button" className="linkish small" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? 'Done' : tags.length ? 'Edit tags' : 'Add tags'}
+      </button>
+      {open && (
+        <TagPicker
+          value={tags}
+          onChange={(next) =>
+            api
+              .setTags(taskId, next)
+              .then(() => setError(null))
+              .catch((e: Error) => setError(e.message))
+          }
+        />
+      )}
+      {error && <p className="error">{error}</p>}
+    </div>
+  );
+}
+
+/** "Won't do": closes any open task, with an optional reason Claude sees. */
+function CloseTask({ taskId }: { taskId: number }) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function close() {
+    setBusy(true);
+    try {
+      await api.close(taskId, reason);
+      setOpen(false);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!open) {
+    return (
+      <button type="button" className="button" onClick={() => setOpen(true)}>
+        Close…
+      </button>
+    );
+  }
+  return (
+    <div className="close-form">
+      <label className="field">
+        <span>Why close it? (optional, Claude sees this)</span>
+        <textarea value={reason} rows={2} onChange={(e) => setReason(e.target.value)} placeholder="Not needed anymore" autoFocus />
+      </label>
+      <p className="muted small">Claude stops working on a closed task. You can't reopen it.</p>
+      <div className="draft-actions">
+        <button type="button" className="button danger" disabled={busy} onClick={close}>
+          Close task
+        </button>
+        <button type="button" className="button" disabled={busy} onClick={() => setOpen(false)}>
+          Cancel
+        </button>
+      </div>
+      {error && <p className="error">{error}</p>}
+    </div>
+  );
+}
+
 export function TaskDetailPage({ id }: { id: number }) {
   const { data: d, error } = useLoad(() => api.task(id), [id]);
   const answers = useAnswerDrafts();
@@ -132,9 +205,16 @@ export function TaskDetailPage({ id }: { id: number }) {
             <StatusBadge status={task.status} released={!!task.released} />
           </div>
           <h1>{task.title}</h1>
+          <TagEditor taskId={task.id} tags={d.tags} />
           <p className="status-line">{explain(d)}</p>
           {d.git && <GitLine git={d.git} />}
         </header>
+
+        {task.status !== 'draft' && task.status !== 'done' && task.status !== 'closed' && (
+          <div className="draft-actions">
+            <CloseTask taskId={task.id} />
+          </div>
+        )}
 
         {task.status === 'draft' && (
           <div className="draft-actions">
@@ -162,6 +242,8 @@ export function TaskDetailPage({ id }: { id: number }) {
             >
               Delete
             </button>
+            {/* Closing Claude's draft (rather than deleting it) keeps it in Claude's list, so it isn't filed again. */}
+            {d.by_claude && <CloseTask taskId={task.id} />}
           </div>
         )}
 
