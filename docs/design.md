@@ -28,6 +28,11 @@ any status but done ──(you: close)──▶ closed
 - **Closed:** every Claude action that does work (`claim_task`, `submit_plan`, `start_implementation`, `report_progress`, `submit_for_review`) refuses a closed task. The refusal says the user closed it, gives the reason, and tells Claude to stop. The reason is stored in `task_closed`, not as a message, so a closed task never shows "Claude hasn't read your reply".
 - **Test rounds:** `create_task` and `submit_for_review` can add a round of `test_steps`. Only the latest round is current, and only while the task is `needs_review` and the round hasn't been sent. Results (`test_results`) and screenshots (`reply_images`) can change only on the current round. Sending results (`review_changes`) sets `sent_message_id` on every step of the round and on every screenshot it carries, which freezes them. With nothing failed or skipped and no comment, the send is refused ("Everything passed…"), so an all-green result never sends a task back to planning.
 - **Screenshots** on steps and comments use the same checks as task images (type, size, empty). There are at most 10 per step or comment, and Claude sees a screenshot only after it has been sent. Messages name them `file.png (image <id>)`, since file names repeat. `get_task` inlines the newest message's screenshots first, then the task's images, then older screenshots.
+- **Messages while Claude works** (`note`): in `planning`, `plan_accepted` and `in_progress`, the user's comments go out as a `note` message, and the status stays the same. Claude must read it before it moves on:
+  - `submit_plan` and `submit_for_review` refuse while a message is unread;
+  - `report_progress` returns unread messages verbatim and marks them read;
+  - the `start_implementation` brief includes the notes sent after acceptance;
+  - an `in_progress` task with an unread message ranks first in `wait_for_activity`.
 - **Tags** (`task_tags`) are labels from a fixed set, validated in the domain. They can change in any status and never affect the flow. Claude can tag only tasks it can see.
 - **Claim:** `claim_task` works only on released drafts, Claude's included. It is a single conditional UPDATE, so two sessions can't both claim a task.
 - **Submitting a plan:** `submit_plan` is refused in these cases:
@@ -49,7 +54,7 @@ Claude can attach where its work lives (`branch`, `worktree_path`, `pr_url`, `co
 
 ## What gets sent back
 
-A reply (`revise`, `accept`, `review_changes`) is built from your draft answers and comments:
+A reply (`revise`, `accept`, `review_changes`, `note`) is built from your draft answers and comments:
 1. The preview returns the text and a hash of it.
 2. Sending passes the hash back.
 3. The server rebuilds the text and refuses with 412 if the hash differs.
