@@ -23,6 +23,23 @@ function messageKind(value: unknown): MessageKind {
   throw new DomainError('invalid_input', 'kind must be revise, accept or review_changes.');
 }
 
+/** An uploaded image: the raw body, its type, and the file name from X-Filename. */
+function readImage(req: Request): { filename: string; mime: string; data: Buffer } {
+  if (!Buffer.isBuffer(req.body)) {
+    throw new DomainError('invalid_input', 'Only PNG, JPEG, GIF and WebP images are supported.');
+  }
+  let filename = 'image';
+  try {
+    filename = decodeURIComponent(String(req.headers['x-filename'] ?? 'image'));
+  } catch {
+    // keep the default name
+  }
+  const mime = String(req.headers['content-type']).split(';')[0].trim();
+  return { filename, mime, data: req.body };
+}
+
+const rawImage = express.raw({ type: Object.keys(IMAGE_TYPES), limit: MAX_IMAGE_BYTES });
+
 export function apiRouter(domain: Domain, helper: HelperRunner): Router {
   const r = Router();
 
@@ -70,23 +87,9 @@ export function apiRouter(domain: Domain, helper: HelperRunner): Router {
     res.status(204).end();
   });
 
-  r.post(
-    '/tasks/:id/attachments',
-    express.raw({ type: Object.keys(IMAGE_TYPES), limit: MAX_IMAGE_BYTES }),
-    (req, res) => {
-      if (!Buffer.isBuffer(req.body)) {
-        throw new DomainError('invalid_input', 'Only PNG, JPEG, GIF and WebP images are supported.');
-      }
-      let filename = 'image';
-      try {
-        filename = decodeURIComponent(String(req.headers['x-filename'] ?? 'image'));
-      } catch {
-        // keep the default name
-      }
-      const mime = String(req.headers['content-type']).split(';')[0].trim();
-      res.status(201).json(domain.addAttachment(id(req), { filename, mime, data: req.body }));
-    },
-  );
+  r.post('/tasks/:id/attachments', rawImage, (req, res) => {
+    res.status(201).json(domain.addAttachment(id(req), readImage(req)));
+  });
 
   r.get('/attachments/:id/file', (req, res) => {
     const a = domain.getAttachment(id(req));
@@ -96,6 +99,29 @@ export function apiRouter(domain: Domain, helper: HelperRunner): Router {
 
   r.delete('/attachments/:id', (req, res) => {
     domain.deleteAttachment(id(req));
+    res.status(204).end();
+  });
+
+  r.put('/test-steps/:id/result', (req, res) => {
+    res.json({ result: domain.saveTestResult(id(req), { outcome: req.body?.outcome, note: req.body?.note }) });
+  });
+
+  r.post('/test-steps/:id/images', rawImage, (req, res) => {
+    res.status(201).json(domain.addReplyImage({ stepId: id(req) }, readImage(req)));
+  });
+
+  r.post('/comments/:id/images', rawImage, (req, res) => {
+    res.status(201).json(domain.addReplyImage({ commentId: id(req) }, readImage(req)));
+  });
+
+  r.get('/reply-images/:id/file', (req, res) => {
+    const img = domain.getReplyImage(id(req));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.type(img.mime).sendFile(img.path);
+  });
+
+  r.delete('/reply-images/:id', (req, res) => {
+    domain.deleteReplyImage(id(req));
     res.status(204).end();
   });
 

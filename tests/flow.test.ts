@@ -303,3 +303,61 @@ test('the user sends all drafts and closes a task; Claude is told to stop', asyn
   assert.match(refused.text, /The user closed task \d+ \(Not needed\)\. Stop working on it/);
   assert.equal((await api('GET', `/api/tasks/${first}`)).data.closed.reason, 'Not needed');
 });
+
+test('Claude asks the user to test; failed steps come back with notes and the screenshot inline', async () => {
+  assert.match(mcp.getInstructions() ?? '', /test_steps/);
+  await tool('register_project', { name: 'qa' });
+  const r = await tool('create_task', {
+    project: 'qa',
+    kind: 'issue',
+    title: 'iPhone: Safari checks',
+    test_steps: [
+      { action: 'Open the app in Safari on your iPhone', expected: 'The chart loads' },
+      { action: 'Tap Replay', expected: 'Candles move one per second' },
+    ],
+  });
+  assert.equal(r.isError, false, r.text);
+  assert.match(r.text, /straight to the user/);
+  const id = Number(/#(\d+)/.exec(r.text)![1]);
+  const detail = (await api('GET', `/api/tasks/${id}`)).data;
+  assert.equal(detail.task.status, 'needs_review');
+  assert.deepEqual(detail.tags, ['qa']);
+  const [s1, s2] = detail.tests;
+
+  assert.equal((await api('PUT', `/api/test-steps/${s1.id}/result`, { outcome: 'pass' })).status, 200);
+  const saved = await api('PUT', `/api/test-steps/${s2.id}/result`, { outcome: 'fail', note: 'Nothing moves' });
+  assert.equal(saved.data.result.outcome, 'fail');
+  assert.equal((await api('PUT', `/api/test-steps/${s2.id}/result`, { outcome: 'maybe' })).status, 400);
+
+  const upload = (path: string) =>
+    fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'image/png', 'x-filename': encodeURIComponent('IMG 1.png') }, body: PNG });
+  const up = await upload(`/api/test-steps/${s2.id}/images`);
+  assert.equal(up.status, 201);
+  const img = await up.json();
+  assert.equal(img.filename, 'IMG 1.png');
+  const file = await fetch(`${base}/api/reply-images/${img.id}/file`);
+  assert.equal(file.status, 200);
+  assert.equal(file.headers.get('content-type'), 'image/png');
+  assert.equal(file.headers.get('x-content-type-options'), 'nosniff');
+
+  const c = (await api('POST', `/api/tasks/${id}/comments`, { body: 'Also slow to open' })).data;
+  const cu = await upload(`/api/comments/${c.id}/images`);
+  assert.equal(cu.status, 201);
+  assert.equal((await api('DELETE', `/api/reply-images/${(await cu.json()).id}`)).status, 204);
+
+  const p = (await api('GET', `/api/tasks/${id}/preview?kind=review_changes`)).data;
+  assert.match(p.body, /2\. FAILED: Tap Replay/);
+  assert.equal((await api('POST', `/api/tasks/${id}/send`, { kind: 'review_changes', hash: p.hash })).status, 200);
+  assert.equal((await api('DELETE', `/api/reply-images/${img.id}`)).status, 409, 'sent screenshots stay');
+
+  const got = await tool('get_task', { task_id: id });
+  assert.match(got.text, /Note: Nothing moves/);
+  assert.ok(got.content.some((x) => x.type === 'image' && x.mimeType === 'image/png'), 'the screenshot is inline');
+
+  const { tools } = await mcp.listTools();
+  for (const name of ['create_task', 'submit_for_review']) {
+    const schema = tools.find((x) => x.name === name)!.inputSchema as { properties: Record<string, unknown>; required?: string[] };
+    assert.ok('test_steps' in schema.properties, name);
+    assert.ok(!schema.required?.includes('test_steps'), `${name}: test_steps is optional`);
+  }
+});
