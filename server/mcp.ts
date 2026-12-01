@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { DomainError, type Domain } from './domain/tasks.ts';
+import type { Problems } from './problems.ts';
 import { STATUSES, TAGS, type ActionItem, type GitInput } from './domain/types.ts';
 
 export const INSTRUCTIONS = `This is the user's product-management app. Tasks (issues and features) are planned here and implemented only after the user accepts the plan in the app.
@@ -59,12 +60,6 @@ function gitOf(args: GitInput): GitInput {
 
 const GIT_NOTE = ' Optional Git context (branch, worktree_path, pr_url, commit_sha) is shown to the user; fields you pass replace the stored ones, fields you leave out keep their value.';
 
-function fail(e: unknown) {
-  if (e instanceof DomainError) {
-    return { isError: true, content: [{ type: 'text' as const, text: `Refused: ${e.message}` }] };
-  }
-  throw e;
-}
 
 function text(t: string) {
   return { content: [{ type: 'text' as const, text: t }] };
@@ -103,8 +98,20 @@ function taskContent(view: { text: string; images: { filename: string; mime: str
   return { content };
 }
 
-export function createMcpServer(domain: Domain): McpServer {
+export function createMcpServer(domain: Domain, problems?: Problems): McpServer {
   const server = new McpServer({ name: 'pm', version: '0.1.0' }, { instructions: INSTRUCTIONS });
+
+  /** A refusal goes back to Claude as a tool error and onto the Problems page as a warning; anything else is an error and is rethrown (the SDK answers it). */
+  function fail(e: unknown, tool: string, args: { project?: string; task_id?: number }) {
+    const context = { project: args.project, task: args.task_id };
+    if (e instanceof DomainError) {
+      problems?.record({ level: 'warning', source: 'claude', where: tool, message: e.message, context });
+      return { isError: true, content: [{ type: 'text' as const, text: `Refused: ${e.message}` }] };
+    }
+    const err = e instanceof Error ? e : new Error(String(e));
+    problems?.record({ level: 'error', source: 'claude', where: tool, message: err.message, stack: err.stack, context });
+    throw e;
+  }
   const taskId = z.number().int().positive().describe('Task id, e.g. 12');
   const project = z.string().min(1).describe("Project name: the git repository's root folder name");
   const testSteps = z
@@ -131,7 +138,7 @@ export function createMcpServer(domain: Domain): McpServer {
         const p = domain.registerProject(name);
         return text(`Project "${p.name}" is registered. Use this name for list_tasks and wait_for_activity.`);
       } catch (e) {
-        return fail(e);
+        return fail(e, 'register_project', { project: name });
       }
     },
   );
@@ -149,7 +156,7 @@ export function createMcpServer(domain: Domain): McpServer {
         const items = domain.claudeListTasks(project, status);
         return text(items.length ? formatItems(items) : 'No tasks.');
       } catch (e) {
-        return fail(e);
+        return fail(e, 'list_tasks', { project });
       }
     },
   );
@@ -185,7 +192,7 @@ export function createMcpServer(domain: Domain): McpServer {
           `Filed task #${t.id} "${t.title}" as a draft in ${project}. It waits for the user to send it to you; do not work on it before list_tasks shows it as queued.`,
         );
       } catch (e) {
-        return fail(e);
+        return fail(e, 'create_task', { project });
       }
     },
   );
@@ -202,7 +209,7 @@ export function createMcpServer(domain: Domain): McpServer {
         const set = domain.claudeSetTags(task_id, tags);
         return text(`Task #${task_id} is tagged ${set.length ? set.join(', ') : '(no tags)'}.`);
       } catch (e) {
-        return fail(e);
+        return fail(e, 'tag_task', { task_id });
       }
     },
   );
@@ -219,7 +226,7 @@ export function createMcpServer(domain: Domain): McpServer {
       try {
         return taskContent(domain.claudeGetTask(task_id));
       } catch (e) {
-        return fail(e);
+        return fail(e, 'get_task', { task_id });
       }
     },
   );
@@ -241,7 +248,7 @@ export function createMcpServer(domain: Domain): McpServer {
         });
         return view;
       } catch (e) {
-        return fail(e);
+        return fail(e, 'claim_task', { task_id });
       }
     },
   );
@@ -280,7 +287,7 @@ export function createMcpServer(domain: Domain): McpServer {
             (numbered.length ? `\nThe user sees your questions as:\n${numbered.join('\n')}` : ''),
         );
       } catch (e) {
-        return fail(e);
+        return fail(e, 'submit_plan', { task_id });
       }
     },
   );
@@ -298,7 +305,7 @@ export function createMcpServer(domain: Domain): McpServer {
       try {
         return text(domain.startImplementation(task_id, gitOf(git)));
       } catch (e) {
-        return fail(e);
+        return fail(e, 'start_implementation', { task_id });
       }
     },
   );
@@ -317,7 +324,7 @@ export function createMcpServer(domain: Domain): McpServer {
         const others = domain.actionable(detail.project.name).filter((i) => i.task_id !== task_id);
         return text(others.length ? `Noted. Other tasks that need you:\n${formatItems(others)}` : 'Noted.');
       } catch (e) {
-        return fail(e);
+        return fail(e, 'report_progress', { task_id });
       }
     },
   );
@@ -341,7 +348,7 @@ export function createMcpServer(domain: Domain): McpServer {
         domain.submitForReview(task_id, summary, gitOf(git), test_steps);
         return text(`Task #${task_id} is ready for the user's review. Next: wait_for_activity.`);
       } catch (e) {
-        return fail(e);
+        return fail(e, 'submit_for_review', { task_id });
       }
     },
   );
@@ -369,7 +376,7 @@ export function createMcpServer(domain: Domain): McpServer {
           `Nothing to do yet (waited ${timeout_seconds}s). ${waiting} task(s) are with the user. Call wait_for_activity again.`,
         );
       } catch (e) {
-        return fail(e);
+        return fail(e, 'wait_for_activity', { project });
       }
     },
   );
@@ -389,16 +396,36 @@ export function createMcpServer(domain: Domain): McpServer {
   return server;
 }
 
+/** What a JSON-RPC request asks for: the tool name for tools/call, else the method. */
+function callOf(body: unknown): { what: string; project: string | null } {
+  const msg = (Array.isArray(body) ? body[0] : body) as { method?: unknown; params?: { name?: unknown; arguments?: { project?: unknown } } } | undefined;
+  const method = typeof msg?.method === 'string' ? msg.method : 'request';
+  if (method !== 'tools/call') return { what: method, project: null };
+  const name = typeof msg?.params?.name === 'string' ? msg.params.name : 'tools/call';
+  const project = msg?.params?.arguments?.project;
+  return { what: name, project: typeof project === 'string' ? project : null };
+}
+
 /** Stateless Streamable HTTP: a fresh server + transport per request. */
-export function mcpHandler(domain: Domain) {
+export function mcpHandler(domain: Domain, problems?: Problems) {
   return async (req: Request, res: Response) => {
-    const server = createMcpServer(domain);
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-    res.on('close', () => {
-      void transport.close();
-      void server.close();
-    });
-    await server.connect(transport);
-    await transport.handleRequest(req, res, req.body);
+    const call = callOf(req.body);
+    problems?.noteClaudeCall(call.what, call.project);
+    try {
+      const server = createMcpServer(domain, problems);
+      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+      res.on('close', () => {
+        void transport.close();
+        void server.close();
+      });
+      await server.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch (e) {
+      const err = e instanceof Error ? e : new Error(String(e));
+      problems?.record({ level: 'error', source: 'claude', where: `MCP ${call.what}`, message: err.message, stack: err.stack, context: { project: call.project } });
+      if (!res.headersSent) {
+        res.status(500).json({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error.' }, id: null });
+      }
+    }
   };
 }

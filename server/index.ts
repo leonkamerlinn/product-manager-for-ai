@@ -22,9 +22,23 @@ console.log(`Connect Claude Code once:  claude mcp add --transport http --scope 
 console.log('Then, in a repo:            /pm:work');
 if (!process.env.OPENROUTER_API_KEY) console.log('Helper: OPENROUTER_API_KEY is not set; the helper will say so when asked.');
 
-// docker stop sends SIGTERM: finish open requests, then exit.
+// A previous run that never stopped cleanly (crash, out of memory) goes onto the Problems page.
+server.problems.markRunning();
+
+// A crash is recorded before the process exits; Docker (--restart unless-stopped) starts it again.
+function crash(kind: string, e: unknown) {
+  const err = e instanceof Error ? e : new Error(String(e));
+  console.error(`${kind}:`, err);
+  server.problems.record({ level: 'error', source: 'server', where: kind, message: err.message, stack: err.stack });
+  process.exit(1);
+}
+process.on('uncaughtException', (e) => crash('uncaughtException', e));
+process.on('unhandledRejection', (e) => crash('unhandledRejection', e));
+
+// docker stop sends SIGTERM: mark a clean stop, finish open requests, then exit.
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.once(signal, () => {
+    server.problems.markStopped();
     server.close(() => process.exit(0));
     server.closeIdleConnections();
     setTimeout(() => process.exit(0), 10_000).unref();
