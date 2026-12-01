@@ -154,7 +154,8 @@ export function createProblems(db: DatabaseSync, opts: { now?: () => number; not
       if (message !== title) lines.push(`message: ${message}`);
       for (const [k, v] of Object.entries(p.context ?? {})) {
         if (v === undefined || v === null || v === '') continue;
-        lines.push(`${k}: ${redact(String(v))}`);
+        // One line per value: a value can't forge another line of the detail.
+        lines.push(`${k}: ${redact(String(v)).replace(/[\r\n]+/g, ' ')}`);
       }
       let detail = lines.join('\n');
       if (p.stack) detail += `${detail ? '\n\n' : ''}${redact(p.stack)}`;

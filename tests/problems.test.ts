@@ -92,6 +92,10 @@ test('secrets are redacted and long messages and details are capped', () => {
   assert.match(row.detail, /model: gpt/);
   assert.match(row.detail, /second line/, 'the full message is kept in the detail');
   assert.doesNotMatch(row.detail, /empty:|none:/, 'empty context values are left out');
+
+  quiet(() => p.record({ level: 'warning', source: 'sign-in', message: 'forged', context: { app: 'Claude\nclient: 10.0.0.1\r\nx' } }));
+  const forged = p.list('open').find((r) => r.title === 'forged')!;
+  assert.equal(forged.detail, 'app: Claude client: 10.0.0.1 x', 'a context value stays on its own line');
 });
 
 test('resolved problems unseen for 30 days are pruned; at most 500 groups are kept, resolved and warnings first', () => {

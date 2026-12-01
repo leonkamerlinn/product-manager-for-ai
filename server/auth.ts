@@ -61,8 +61,13 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** "Claude (abc123…)": the app's own name plus the start of its id, for the Problems page. */
 function clientLabel(client: OAuthClientInformationFull): string {
-  const name = client.client_name?.trim() || 'An MCP client';
-  return `${name.slice(0, 100)} (${client.client_id.slice(0, 8)}…)`;
+  return `${safeName(client.client_name)} (${client.client_id.slice(0, 8)}…)`;
+}
+
+/** A name any client can register: one line of plain text, capped. */
+function safeName(name: string | undefined): string {
+  // eslint-disable-next-line no-control-regex
+  return (name ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 100) || 'An MCP client';
 }
 
 /** A same-site path to return to after login; anything else goes home. */
@@ -410,12 +415,12 @@ ${error ? `<p class="error">${escapeHtml(error)}</p>` : ''}
     }
     const ip = clientKey(req.ip);
     if (blocked(ip)) {
-      warn('connect', 'A client is locked out after too many wrong passwords.', { client: ip, app: p.clientName });
+      warn('connect', 'A client is locked out after too many wrong passwords.', { client: ip, app: safeName(p.clientName) });
       res.status(429).type('html').send(consentPage(id, p.clientName, p.params.redirectUri, 'Too many wrong passwords. Try again in 15 minutes.'));
       return;
     }
     if (!(await checkPassword(ip, req.body?.password))) {
-      warn('connect', 'Wrong password while connecting an app.', { client: ip, app: p.clientName });
+      warn('connect', 'Wrong password while connecting an app.', { client: ip, app: safeName(p.clientName) });
       // The request may have expired or been used while we waited.
       if (!pending.has(id)) {
         res.status(400).type('html').send(page('Expired', '<h1>This request expired</h1><p>Start connecting again from your app.</p>'));
