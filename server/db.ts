@@ -185,6 +185,29 @@ CREATE TABLE IF NOT EXISTS owner_sessions (
   id_hash TEXT PRIMARY KEY,
   expires_at INTEGER NOT NULL
 );
+
+-- The Problems page: one row per kind of error or warning (server/problems.ts).
+CREATE TABLE IF NOT EXISTS problems (
+  id INTEGER PRIMARY KEY,
+  fingerprint TEXT NOT NULL UNIQUE,
+  level TEXT NOT NULL CHECK (level IN ('error', 'warning')),
+  source TEXT NOT NULL,
+  title TEXT NOT NULL,
+  where_ TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '',
+  count INTEGER NOT NULL DEFAULT 1,
+  first_at TEXT NOT NULL,
+  last_at TEXT NOT NULL,
+  resolved_at TEXT,
+  came_back INTEGER NOT NULL DEFAULT 0,
+  task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS problems_open ON problems (resolved_at, level, last_at);
+
+CREATE TABLE IF NOT EXISTS app_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 `;
 
 export function openDb(path: string): DatabaseSync {
