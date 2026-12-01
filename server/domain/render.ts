@@ -105,6 +105,11 @@ export function renderMessage(kind: MessageKind, parts: MessageParts): string {
     out.push(`Plan revision ${parts.revisionNumber} is ACCEPTED. You may now call start_implementation.`);
     if (answered.length) out.push(`## Answers to your questions\n\n${renderQA(answered)}`);
     if (parts.comments.length) out.push(`## Notes\n\n${renderComments(parts.comments)}`);
+  } else if (kind === 'note') {
+    out.push(
+      'Message from the user about this task. Take it into account before you continue. If it changes a plan the user already accepted, call submit_plan with a new revision and stop until the user accepts it.',
+    );
+    out.push(`## Message\n\n${renderComments(parts.comments)}`);
   } else {
     out.push(parts.tests ? 'Test results from the user: changes requested.' : 'Review of your implementation: changes requested.');
     out.push(
@@ -138,7 +143,11 @@ export function nextStepFor(s: NextStepInput): string {
         : 'Not released by the user yet. Do not work on it.';
     case 'planning': {
       const numbering = ` New questions will be numbered from Q${s.nextQuestionNumber}.`;
-      if (s.hasUnreadMessages) return 'The user sent feedback. Call get_task to read it, then submit a revised plan.';
+      if (s.hasUnreadMessages) {
+        return s.revisionCount === 0
+          ? 'The user sent a message. Call get_task to read it, then submit_plan with your plan and questions.'
+          : 'The user sent feedback. Call get_task to read it, then submit a revised plan.';
+      }
       if (s.revisionCount === 0) return 'Claimed. Investigate, then call submit_plan with your plan and questions.';
       return 'The user requested changes (see their latest message). Call submit_plan with a revised plan and describe what changed in `changes`.' + numbering;
     }
@@ -147,6 +156,9 @@ export function nextStepFor(s: NextStepInput): string {
     case 'plan_accepted':
       return `Plan revision ${rev} was accepted. Call start_implementation to get the brief and begin.`;
     case 'in_progress':
+      if (s.hasUnreadMessages) {
+        return 'The user sent you a message on this task. Call get_task to read it before you continue. If it changes the accepted plan, call submit_plan with a new revision and stop until it is accepted.';
+      }
       return 'Implement the accepted plan. Use report_progress for milestones and submit_for_review when done. If the plan must change, call submit_plan with a new revision and stop implementing until it is accepted.';
     case 'needs_review':
       return 'Waiting for the user to test your work. Do not change anything.';
@@ -285,6 +297,8 @@ export function renderBrief(detail: TaskDetail, accepted: RevisionDetail, accept
     });
   out.push(`## Questions and the user's answers\n\n${qa.length ? qa.join('\n\n') : '(no questions were asked)'}`);
   if (acceptMessage) out.push(`## The user's acceptance message (verbatim)\n\n${wrapMessage(acceptMessage)}`);
+  const since = detail.messages.filter((m) => m.kind === 'note' && m.id > (acceptMessage?.id ?? 0));
+  if (since.length) out.push(`## Messages from the user since acceptance (verbatim)\n\n${since.map(wrapMessage).join('\n\n')}`);
   if (detail.attachments.length) out.push('Screenshots and the full history are available with get_task.');
   out.push(
     'Tell the user where your work is: pass `branch` (and `worktree_path` if you use a worktree) to start_implementation or report_progress, and `commit_sha` and `pr_url` once they exist. When finished, call submit_for_review with a short summary of what changed and how to test it.',

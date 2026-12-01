@@ -73,6 +73,8 @@ const MAX_STEPS = 30;
 const MAX_STEP_TEXT = 4000;
 const MAX_NOTE = 5000;
 const MAX_IMAGES_PER_ITEM = 10;
+/** While Claude plans or builds a task, the user can send it a message (`note`). */
+const WORKING: Status[] = ['planning', 'plan_accepted', 'in_progress'];
 
 export interface TaskSummary extends Task {
   project: string;
@@ -704,7 +706,11 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
 
   function addComment(taskId: number, body: string): Comment {
     const task = getTask(taskId);
-    requireStatus(task, ['waiting_for_me', 'needs_review'], 'Comments can be written while a plan or a result waits for your review');
+    requireStatus(
+      task,
+      [...WORKING, 'waiting_for_me', 'needs_review'],
+      'Comments can be written while Claude plans or builds a task, or while a plan or a result waits for your review',
+    );
     const text = requireText(body, 'Comment');
     const id = insert('INSERT INTO comments (task_id, body, created_at) VALUES (?, ?, ?)', taskId, text, now());
     emit(task);
@@ -770,6 +776,12 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
           const missing = qa.filter((q) => !q.answer).map((q) => `Q${q.idx}`);
           if (missing.length) blockers.push(`Answer every question before accepting (${missing.join(', ')} unanswered).`);
         }
+      }
+    } else if (kind === 'note') {
+      if (!WORKING.includes(task.status)) {
+        blockers.push('A message can be sent while Claude is planning or building this task.');
+      } else if (!comments.length) {
+        blockers.push('Write a message first.');
       }
     } else {
       revision = latest;
@@ -846,7 +858,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
         run("UPDATE revisions SET state = 'superseded' WHERE task_id = ? AND state = 'accepted'", taskId);
         run("UPDATE revisions SET state = 'accepted' WHERE id = ?", b.revision!.id);
         setStatus(b.task, 'plan_accepted');
-      } else {
+      } else if (kind === 'review_changes') {
         setStatus(b.task, 'planning');
       }
       return one<Message>('SELECT * FROM messages WHERE id = ?', id)!;
@@ -956,7 +968,17 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     return view;
   }
 
-  /** Files a draft that waits for the user: Claude can read it but not claim it until the user sends it. */
+  /** The user's messages Claude has not read yet, oldest first; they are marked read. */
+  function claudeReadMessages(taskId: number): Message[] {
+    const task = getTask(taskId);
+    visibleToClaude(task);
+    const unread = all<Message>('SELECT * FROM messages WHERE task_id = ? AND delivered_at IS NULL ORDER BY id', taskId);
+    if (!unread.length) return [];
+    run('UPDATE messages SET delivered_at = ? WHERE task_id = ? AND delivered_at IS NULL', now(), taskId);
+    emit(task);
+    return unread.map((m) => one<Message>('SELECT * FROM messages WHERE id = ?', m.id)!);
+  }
+
   /**
    * Files a draft that waits for the user: Claude can read it but not claim it until the user sends it.
    * With test steps it is a test for the user instead: it goes straight to them (needs_review), tagged qa.
@@ -1106,6 +1128,9 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     visibleToClaude(task);
     notClosed(task);
     requireStatus(task, ['in_progress'], 'Only tasks in progress can be submitted for review');
+    if (unreadCount(taskId) > 0) {
+      throw new DomainError('invalid_state', `The user sent you a message on task ${taskId} that you have not read. Call get_task first.`);
+    }
     const text = requireText(summary, 'Summary');
     const g = normalizeGit(git);
     const steps = hasSteps(testSteps) ? normalizeSteps(testSteps) : null;
@@ -1127,7 +1152,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       let rank = 0;
       if (t.status === 'planning') rank = unreadCount(t.id) > 0 ? 1 : 4;
       else if (t.status === 'plan_accepted') rank = 2;
-      else if (t.status === 'in_progress') rank = 3;
+      else if (t.status === 'in_progress') rank = unreadCount(t.id) > 0 ? 1 : 3;
       else if (t.status === 'draft' && t.released) rank = 5;
       if (rank) {
         ranked.push({
@@ -1197,6 +1222,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     // claude
     claudeListTasks,
     claudeGetTask,
+    claudeReadMessages,
     claudeCreateTask,
     claudeSetTags,
     claimTask,

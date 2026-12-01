@@ -854,3 +854,87 @@ test('comment screenshots go out with plan feedback too', () => {
   assert.deepEqual(view.images.map((i) => i.filename), ['plan.png']);
   assert.ok(view.text.includes(`image ${img.id}: plan.png (image/png), with a comment`), view.text);
 });
+
+// ---------- messages while Claude works ----------
+
+function sendNote(d: D, taskId: number, text: string) {
+  d.addComment(taskId, text);
+  return d.sendMessage(taskId, 'note', d.previewMessage(taskId, 'note').hash);
+}
+
+test('a message while claude builds: sent from comments, the status stays, claude reads it before review', () => {
+  const d = setup();
+  const accepted = queuedTask(d, 'Other task');
+  d.claimTask(accepted.id);
+  d.submitPlan(accepted.id, { plan: 'p' });
+  d.sendMessage(accepted.id, 'accept', d.previewMessage(accepted.id, 'accept').hash);
+  const t = inProgress(d);
+
+  const preview = d.previewMessage(t.id, 'note');
+  assert.deepEqual(preview.blockers, ['Write a message first.']);
+  const m = sendNote(d, t.id, 'Keep the Photos library, delete the rest.');
+  assert.equal(m.kind, 'note');
+  assert.equal(m.revision_id, null);
+  assert.match(m.body, /Keep the Photos library/);
+  const detail = d.getTaskDetail(t.id);
+  assert.equal(detail.task.status, 'in_progress');
+  assert.equal(detail.comments[0].sent_message_id, m.id);
+
+  assert.equal(errorCode(() => d.submitForReview(t.id, 'Done')), 'invalid_state');
+  assert.throws(() => d.submitForReview(t.id, 'Done'), /not read/);
+  const item = d.actionable('demo')[0];
+  assert.equal(item.task_id, t.id, 'a building task with an unread message comes first');
+  assert.match(item.next_step, /get_task/);
+
+  const read = d.claudeReadMessages(t.id);
+  assert.deepEqual(read.map((r) => r.id), [m.id]);
+  assert.deepEqual(d.claudeReadMessages(t.id), []);
+  assert.ok(d.getTaskDetail(t.id).messages.at(-1)!.delivered_at);
+  assert.equal(d.submitForReview(t.id, 'Done').status, 'needs_review');
+});
+
+test('a message needs text and goes only while claude plans or builds', () => {
+  const d = setup();
+  const waiting = waitingTask(d);
+  d.addComment(waiting.id, 'About step 2');
+  const blocked = 'A message can be sent while Claude is planning or building this task.';
+  assert.deepEqual(d.previewMessage(waiting.id, 'note').blockers, [blocked]);
+  assert.equal(errorCode(() => d.sendMessage(waiting.id, 'note', d.previewMessage(waiting.id, 'note').hash)), 'invalid_state');
+  const after = d.getTaskDetail(waiting.id);
+  assert.equal(after.task.status, 'waiting_for_me');
+  assert.equal(after.comments[0].sent_message_id, null, 'nothing is frozen');
+
+  const reviewed = inProgress(d, 'Reviewed');
+  d.submitForReview(reviewed.id, 'Done');
+  d.addComment(reviewed.id, 'Still broken');
+  assert.deepEqual(d.previewMessage(reviewed.id, 'note').blockers, [blocked]);
+
+  const draft = d.createTask({ project: 'demo', kind: 'issue', title: 'Mine', body: '' });
+  assert.equal(errorCode(() => d.addComment(draft.id, 'x')), 'invalid_state');
+});
+
+test('a message sent before claude starts is in its brief', () => {
+  const d = setup();
+  const t = waitingTask(d, []);
+  d.sendMessage(t.id, 'accept', d.previewMessage(t.id, 'accept').hash);
+  assert.equal(d.getTaskDetail(t.id).task.status, 'plan_accepted');
+  sendNote(d, t.id, 'Do not touch ~/Documents.');
+  assert.equal(d.getTaskDetail(t.id).task.status, 'plan_accepted');
+  assert.match(d.claudeListTasks('demo').find((i) => i.task_id === t.id)!.next_step, /start_implementation/);
+
+  const brief = d.startImplementation(t.id);
+  assert.match(brief, /## Messages from the user since acceptance \(verbatim\)[\s\S]*BEGIN MESSAGE FROM USER[\s\S]*Do not touch ~\/Documents\.[\s\S]*END MESSAGE FROM USER/);
+  assert.equal(d.getTaskDetail(t.id).messages.filter((m) => !m.delivered_at).length, 0);
+});
+
+test('a message while claude plans: read it before the plan', () => {
+  const d = setup();
+  const t = queuedTask(d);
+  d.claimTask(t.id);
+  sendNote(d, t.id, 'It only fails on Safari 17.');
+  assert.equal(d.getTaskDetail(t.id).task.status, 'planning');
+  assert.equal(errorCode(() => d.submitPlan(t.id, { plan: 'p' })), 'invalid_state');
+  assert.match(d.claudeListTasks('demo')[0].next_step, /get_task/);
+  assert.match(d.claudeGetTask(t.id).text, /It only fails on Safari 17\./);
+  assert.equal(d.submitPlan(t.id, { plan: 'p' }).number, 1);
+});

@@ -6,6 +6,7 @@ const KIND_LABEL: Record<MessageKind, string> = {
   revise: 'Request changes',
   accept: 'Accept plan',
   review_changes: 'Request changes',
+  note: 'Message to Claude',
 };
 
 interface Props {
