@@ -10,6 +10,17 @@ export const STATUSES = [
 export type Status = (typeof STATUSES)[number];
 
 export type Kind = 'issue' | 'feature';
+
+/** Labels that say what a task asks of the user. A fixed set, so colors and filters stay consistent. */
+export const TAGS = ['question', 'qa', 'bug', 'ops', 'manual'] as const;
+export type Tag = (typeof TAGS)[number];
+export const TAG_INFO: Record<Tag, { label: string; meaning: string }> = {
+  question: { label: 'Question', meaning: 'Needs your decision' },
+  qa: { label: 'QA', meaning: 'You test it' },
+  bug: { label: 'Bug', meaning: 'Something is broken' },
+  ops: { label: 'Ops', meaning: 'Servers, cloud, data, cleanup' },
+  manual: { label: 'Manual', meaning: 'Only you can do it' },
+};
 export type RevisionState = 'open' | 'accepted' | 'changes_requested' | 'superseded';
 export type MessageKind = 'revise' | 'accept' | 'review_changes';
 export type ProgressKind = 'note' | 'review_summary';
@@ -128,12 +139,14 @@ export interface TaskDetail {
   git: GitContext | null;
   /** Claude filed this task with create_task. */
   by_claude: boolean;
+  tags: Tag[];
 }
 
 export interface ActionItem {
   task_id: number;
   title: string;
   kind: Kind;
+  tags: Tag[];
   status: Status;
   next_step: string;
 }

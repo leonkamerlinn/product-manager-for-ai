@@ -423,3 +423,51 @@ test('deleting a draft claude filed drops its label, so a reused task id stays p
   assert.equal(d.getTaskDetail(mine.id).by_claude, false);
   assert.deepEqual(d.claudeListTasks('demo'), []);
 });
+
+// ---------- tags ----------
+test('tags are set, replaced, returned in a fixed order, and shown in the list and detail', () => {
+  const d = setup();
+  const t = d.createTask({ project: 'demo', kind: 'issue', title: 'Tagged', tags: ['ops', 'question'] });
+  assert.deepEqual(d.getTaskDetail(t.id).tags, ['question', 'ops']);
+  assert.deepEqual(d.setTags(t.id, ['manual', 'qa', 'qa']), ['qa', 'manual']);
+  assert.deepEqual(d.getTaskDetail(t.id).tags, ['qa', 'manual']);
+  assert.deepEqual(d.listTasks('demo').find((x) => x.id === t.id)!.tags, ['qa', 'manual']);
+  assert.deepEqual(d.setTags(t.id, []), []);
+  assert.deepEqual(d.listTasks('demo').find((x) => x.id === t.id)!.tags, []);
+  // Tags are labels: they can change in any status.
+  const w = waitingTask(d);
+  assert.deepEqual(d.setTags(w.id, ['bug']), ['bug']);
+});
+
+test('unknown or malformed tags are refused and nothing changes', () => {
+  const d = setup();
+  const t = d.createTask({ project: 'demo', kind: 'issue', title: 'Tagged', tags: ['bug'] });
+  for (const bad of [['urgent'], ['bug,qa'], 'bug', [1], null]) {
+    assert.equal(errorCode(() => d.setTags(t.id, bad)), 'invalid_input', JSON.stringify(bad));
+  }
+  assert.deepEqual(d.getTaskDetail(t.id).tags, ['bug']);
+  assert.equal(errorCode(() => d.createTask({ project: 'demo', kind: 'issue', title: 'x', tags: ['nope'] as never })), 'invalid_input');
+  assert.equal(d.listTasks('demo').length, 1, 'no task was created');
+});
+
+test("claude can tag what it can see, never the user's private drafts", () => {
+  const d = setup();
+  const mine = d.createTask({ project: 'demo', kind: 'issue', title: 'Private' });
+  const queued = queuedTask(d);
+  const filed = d.claudeCreateTask({ project: 'demo', kind: 'issue', title: 'Filed' });
+  assert.equal(errorCode(() => d.claudeSetTags(mine.id, ['qa'])), 'invalid_state');
+  assert.deepEqual(d.getTaskDetail(mine.id).tags, []);
+  assert.deepEqual(d.claudeSetTags(queued.id, ['bug']), ['bug']);
+  assert.deepEqual(d.claudeSetTags(filed.id, ['question']), ['question']);
+  const items = d.claudeListTasks('demo');
+  assert.deepEqual(items.find((i) => i.task_id === queued.id)!.tags, ['bug']);
+  assert.match(d.claudeGetTask(queued.id).text, /^Tags: bug$/m);
+});
+
+test('claude files a task with tags', () => {
+  const d = setup();
+  const filed = d.claudeCreateTask({ project: 'demo', kind: 'issue', title: 'Strategy: S/R zones', tags: ['question'] });
+  assert.deepEqual(d.getTaskDetail(filed.id).tags, ['question']);
+  assert.equal(errorCode(() => d.claudeCreateTask({ project: 'demo', kind: 'issue', title: 'x', tags: ['nope'] as never })), 'invalid_input');
+  assert.equal(d.listTasks('demo').length, 1, 'the refused task was not filed');
+});
