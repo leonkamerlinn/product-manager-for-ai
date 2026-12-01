@@ -65,6 +65,8 @@ export function ReplyPanel({ detail, testing = false, flush }: Props) {
     setBusy(true);
     setError(null);
     try {
+      // Save anything typed since the preview: if it changed the text, the server refuses (412) and shows the new text.
+      await flush();
       await api.send(task.id, kind, preview.hash);
       setSent(kind === 'accept' ? 'Accepted. Claude can start implementing.' : 'Sent to Claude.');
       setKind(null);
@@ -89,8 +91,24 @@ export function ReplyPanel({ detail, testing = false, flush }: Props) {
         await flush();
         const fresh = await api.task(task.id);
         const latest = Math.max(0, ...fresh.tests.map((s) => s.round));
-        const failed = fresh.tests.filter((s) => s.round === latest && !s.sent_message_id && s.result?.outcome === 'fail').length;
-        if (failed && !window.confirm(`${failed} step${failed === 1 ? '' : 's'} failed. Mark it done anyway? Claude won't see these results.`)) return;
+        // Failures, skips, notes and screenshots Claude would never see.
+        const unseen = fresh.tests.filter(
+          (s) =>
+            s.round === latest &&
+            !s.sent_message_id &&
+            (s.result?.outcome === 'fail' ||
+              s.result?.outcome === 'skip' ||
+              !!s.result?.note.trim() ||
+              fresh.reply_images.some((i) => i.step_id === s.id)),
+        ).length;
+        if (
+          unseen &&
+          !window.confirm(
+            `${unseen} step${unseen === 1 ? ' has' : 's have'} results you haven't sent (failures, skips, notes or screenshots). Mark it done anyway? Claude won't see them.`,
+          )
+        ) {
+          return;
+        }
       }
       await api.done(task.id);
     } catch (e) {

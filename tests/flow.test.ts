@@ -352,7 +352,9 @@ test('Claude asks the user to test; failed steps come back with notes and the sc
 
   const got = await tool('get_task', { task_id: id });
   assert.match(got.text, /Note: Nothing moves/);
-  assert.ok(got.content.some((x) => x.type === 'image' && x.mimeType === 'image/png'), 'the screenshot is inline');
+  const at = got.content.findIndex((x) => x.type === 'image' && x.mimeType === 'image/png');
+  assert.ok(at > 0, 'the screenshot is inline');
+  assert.match(got.content[at - 1].text, new RegExp(`^Screenshot image ${img.id}: IMG 1\\.png, step 2 of test round 1$`), 'a label names it');
 
   const { tools } = await mcp.listTools();
   for (const name of ['create_task', 'submit_for_review']) {

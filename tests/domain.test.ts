@@ -768,6 +768,23 @@ test('the blockers: everything passed, nothing marked', () => {
   assert.deepEqual(d.previewMessage(filed.id, 'review_changes').blockers, []);
 });
 
+test('a note or screenshot on a passed or unmarked step is worth sending', () => {
+  const d = setup();
+  const filed = d.claudeCreateTask({ project: 'demo', kind: 'issue', title: 'Checks', testSteps: STEPS });
+  const [a, b, c] = d.getTaskDetail(filed.id).tests;
+  for (const s of [a, b, c]) d.saveTestResult(s.id, { outcome: 'pass' });
+  d.saveTestResult(b.id, { outcome: 'pass', note: 'Works, but takes 8 seconds' });
+  const p = d.previewMessage(filed.id, 'review_changes');
+  assert.deepEqual(p.blockers, []);
+  assert.ok(p.body.includes('2. PASSED: Tap Replay\n   Expected: Candles move one per second\n   Note: Works, but takes 8 seconds'), p.body);
+  assert.ok(p.body.includes('Passed: 1, 3'), p.body);
+
+  const other = d.claudeCreateTask({ project: 'demo', kind: 'issue', title: 'More', testSteps: STEPS });
+  const [x] = d.getTaskDetail(other.id).tests;
+  d.addReplyImage({ stepId: x.id }, png());
+  assert.deepEqual(d.previewMessage(other.id, 'review_changes').blockers, [], 'a screenshot alone is worth sending');
+});
+
 test('a screenshot added after the preview changes the hash', () => {
   const d = setup();
   const filed = d.claudeCreateTask({ project: 'demo', kind: 'issue', title: 'Checks', testSteps: STEPS });
@@ -810,6 +827,12 @@ test('claude sees only sent screenshots, newest first, told apart by id', () => 
   assert.deepEqual(view.images.map((i) => i.filename), ['IMG_0001.png', 'task.png', 'IMG_0001.png']);
   assert.equal(view.images[0].path, d.getReplyImage(fresh.id).path, 'the newest screenshot comes first');
   assert.equal(view.images[2].path, d.getReplyImage(old.id).path);
+  // Each inline image says what it is, since the order differs from the text.
+  assert.deepEqual(view.images.map((i) => i.label), [
+    `Screenshot image ${fresh.id}: IMG_0001.png, step 1 of test round 2`,
+    'Task image: task.png',
+    `Screenshot image ${old.id}: IMG_0001.png, step 1 of test round 1`,
+  ]);
   assert.ok(view.text.includes(`image ${fresh.id}: IMG_0001.png (image/png), step 1 of test round 2`), view.text);
   assert.ok(view.text.includes(`image ${old.id}: IMG_0001.png (image/png), step 1 of test round 1`), view.text);
   assert.ok(!view.text.includes('unsent.png'));

@@ -72,7 +72,8 @@ function StepCard({ step, draft, editable, images, onChange }: {
   images: ReplyImage[];
   onChange: (next: Draft, delay: number) => void;
 }) {
-  const [noteOpen, setNoteOpen] = useState(false);
+  // Once open, the note box stays open, even if you clear it.
+  const [noteOpen, setNoteOpen] = useState(() => !!draft.note);
   const { outcome, note } = draft;
   const showNote = noteOpen || outcome === 'fail' || !!note;
 
@@ -113,6 +114,7 @@ function StepCard({ step, draft, editable, images, onChange }: {
           value={note}
           aria-label={`Note for step ${step.idx}`}
           placeholder={outcome === 'fail' ? 'What happened instead?' : 'Note (optional)'}
+          onFocus={() => setNoteOpen(true)}
           onChange={(e) => onChange({ outcome, note: e.target.value }, 500)}
         />
       )}
@@ -141,7 +143,9 @@ export function TestChecklist({ detail, drafts }: { detail: TaskDetail; drafts: 
   if (!detail.tests.length) return null;
   const current = currentSteps(detail);
   const editable = detail.task.status === 'needs_review' && current.length > 0;
-  const draftOf = (s: Step): Draft => drafts.local[s.id] ?? { outcome: s.result?.outcome ?? null, note: s.result?.note ?? '' };
+  const saved = (s: Step): Draft => ({ outcome: s.result?.outcome ?? null, note: s.result?.note ?? '' });
+  // Local drafts only on the round you can still edit; anything else shows what the server holds.
+  const draftOf = (s: Step): Draft => (editable && current.includes(s) ? (drafts.local[s.id] ?? saved(s)) : saved(s));
   const imagesOf = (s: Step) => detail.reply_images.filter((i) => i.step_id === s.id);
   const earlier = detail.tests.filter((s) => !current.includes(s));
   const rounds = [...new Set(earlier.map((s) => s.round))].reverse();

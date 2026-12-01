@@ -3,6 +3,14 @@ import { api, replyImageUrl } from '../api.ts';
 import type { ReplyImage } from '../../../server/domain/types.ts';
 
 export const ACCEPTED_IMAGES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+
+/** Splits picked files into ones the server accepts and a message about the rest. */
+export function checkImages(files: File[]): { ok: File[]; problem: string | null } {
+  const ok = files.filter((f) => ACCEPTED_IMAGES.includes(f.type) && f.size > 0 && f.size <= MAX_IMAGE_BYTES);
+  if (ok.length === files.length) return { ok, problem: null };
+  return { ok, problem: 'Only PNG, JPEG, GIF and WebP images up to 10 MB can be added.' };
+}
 
 interface Props {
   images: ReplyImage[];
@@ -18,9 +26,8 @@ export function ImageStrip({ images, editable, onAdd }: Props) {
   const [error, setError] = useState<string | null>(null);
 
   async function pick(list: FileList) {
-    const files = [...list];
-    const ok = files.filter((f) => ACCEPTED_IMAGES.includes(f.type));
-    setError(ok.length < files.length ? 'Only PNG, JPEG, GIF and WebP images can be added.' : null);
+    const { ok, problem } = checkImages([...list]);
+    setError(problem);
     if (!ok.length || !onAdd) return;
     setBusy(true);
     try {

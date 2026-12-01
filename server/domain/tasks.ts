@@ -12,6 +12,7 @@ import {
   renderBrief,
   renderClaudeView,
   renderMessage,
+  replyImageLabel,
   type MessageParts,
   type QA,
 } from './render.ts';
@@ -786,7 +787,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
           }),
         };
         stepIds = steps.map((s) => s.id);
-        const worthSending = tests.steps.some((s) => s.outcome === 'fail' || s.outcome === 'skip');
+        // A failure, a skip, a note or a screenshot is something Claude should hear about.
+        const worthSending = tests.steps.some((s) => s.outcome === 'fail' || s.outcome === 'skip' || s.note.trim() || s.images.length);
         if (!comments.length && !worthSending) {
           blockers.push(
             tests.steps.every((s) => s.outcome === 'pass')
@@ -897,8 +899,17 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     const older = sent.filter((i) => i.sent_message_id !== newestMessage).reverse();
     const ordered = [...newest, ...older];
     const text = renderClaudeView(detail, attachmentPath, nextStep(detail.task, true), ordered);
-    const img = (a: { filename: string; mime: string; stored_name: string }) => ({ filename: a.filename, mime: a.mime, path: attachmentPath(a) });
-    return { text, images: [...newest.map(img), ...detail.attachments.map(img), ...older.map(img)] };
+    const img = (a: { filename: string; mime: string; stored_name: string }, label: string) => ({
+      filename: a.filename,
+      mime: a.mime,
+      path: attachmentPath(a),
+      label,
+    });
+    const shot = (i: ReplyImage) => img(i, replyImageLabel(detail, i));
+    return {
+      text,
+      images: [...newest.map(shot), ...detail.attachments.map((a) => img(a, `Task image: ${a.filename}`)), ...older.map(shot)],
+    };
   }
 
   // ---------- Claude actions (MCP) ----------

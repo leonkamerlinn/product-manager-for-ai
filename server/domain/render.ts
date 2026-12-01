@@ -202,6 +202,11 @@ function imagePlace(detail: TaskDetail, img: ReplyImage): string {
   return step ? `step ${step.idx} of test round ${step.round}` : 'with a comment';
 }
 
+/** The line put before a screenshot sent inline, so Claude knows which one it is looking at. */
+export function replyImageLabel(detail: TaskDetail, img: ReplyImage): string {
+  return `Screenshot image ${img.id}: ${img.filename}, ${imagePlace(detail, img)}`;
+}
+
 export function renderClaudeView(
   detail: TaskDetail,
   imagePath: (a: { stored_name: string }) => string,
@@ -220,13 +225,13 @@ export function renderClaudeView(
   if (detail.attachments.length) {
     const lines = detail.attachments.map((a) => `- ${a.filename} (${a.mime}): ${imagePath(a)}`);
     out.push(
-      `## Images (${detail.attachments.length})\n\nAttached inline after this text. Originals on disk (open with Read if needed):\n${lines.join('\n')}`,
+      `## Images (${detail.attachments.length})\n\nAttached inline after this text, each after a line that names it. Originals on disk (open with Read if needed):\n${lines.join('\n')}`,
     );
   }
   if (sentImages.length) {
     const lines = sentImages.map((i) => `- image ${i.id}: ${i.filename} (${i.mime}), ${imagePlace(detail, i)}: ${imagePath(i)}`);
     out.push(
-      `## Screenshots the user sent (${sentImages.length})\n\nAttached inline after this text, newest first. Originals on disk:\n${lines.join('\n')}`,
+      `## Screenshots the user sent (${sentImages.length})\n\nAttached inline after this text (the newest message's first), each after a line that names it. Originals on disk:\n${lines.join('\n')}`,
     );
   }
 
