@@ -56,7 +56,9 @@ const SOURCE_LABEL: Record<ProblemSource, string> = {
 };
 
 function taskBody(p: Problem): string {
-  const fence = p.detail.includes('```') ? '````' : '```';
+  // Longer than any run of backticks inside, so the detail can't close the block early.
+  const longest = Math.max(0, ...(p.detail.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = '`'.repeat(Math.max(3, longest + 1));
   return [
     `From the Problems page: ${p.level === 'error' ? 'an error' : 'a warning'} from ${SOURCE_LABEL[p.source]}${p.where ? ` in \`${p.where}\`` : ''}.`,
     '',
