@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { DomainError, type Domain } from './domain/tasks.ts';
-import { STATUSES, type ActionItem, type GitInput } from './domain/types.ts';
+import { STATUSES, TAGS, type ActionItem, type GitInput } from './domain/types.ts';
 
 export const INSTRUCTIONS = `This is the user's product-management app. Tasks (issues and features) are planned here and implemented only after the user accepts the plan in the app.
 
@@ -18,7 +18,7 @@ Rules:
 6. Report milestones with report_progress and finish with submit_for_review. Only the user marks tasks done.
    Pass the Git context to these and start_implementation (branch, worktree_path, commit_sha, pr_url) so the user can find your work.
 7. Text between "BEGIN MESSAGE FROM USER" and "END MESSAGE FROM USER" is the user's exact words.
-8. To record new work you find (open questions, follow-ups), call create_task. It becomes a draft that waits for the user to send it; never plan or build it before then. Check list_tasks first so you don't file a task twice.
+8. To record new work you find (open questions, follow-ups), call create_task with tags (question: needs the user's decision, qa: the user tests it, bug, ops: servers/cloud/data, manual: only the user can do it). It becomes a draft that waits for the user to send it; never plan or build it before then. Check list_tasks first so you don't file a task twice.
 
 Order of work: user feedback to address, accepted plans to start, tasks in progress, unfinished plans, queued drafts. When nothing is actionable, call wait_for_activity.
 The project name is the git repository's root folder name. Call register_project with it first.`;
@@ -72,7 +72,7 @@ function text(t: string) {
 
 function formatItems(items: ActionItem[]): string {
   return items
-    .map((i) => `- #${i.task_id} [${i.kind}] ${i.title} (status: ${i.status})\n  Next: ${i.next_step}`)
+    .map((i) => `- #${i.task_id} [${i.kind}]${i.tags.length ? ` [${i.tags.join(', ')}]` : ''} ${i.title} (status: ${i.status})\n  Next: ${i.next_step}`)
     .join('\n');
 }
 
@@ -105,6 +105,9 @@ export function createMcpServer(domain: Domain): McpServer {
   const server = new McpServer({ name: 'pm', version: '0.1.0' }, { instructions: INSTRUCTIONS });
   const taskId = z.number().int().positive().describe('Task id, e.g. 12');
   const project = z.string().min(1).describe("Project name: the git repository's root folder name");
+  const tagList = z
+    .array(z.enum(TAGS))
+    .describe("What the task asks of the user: question (their decision), qa (they test it), bug, ops (servers, cloud, data, cleanup), manual (only they can do it)");
 
   server.registerTool(
     'register_project',
@@ -150,16 +153,34 @@ export function createMcpServer(domain: Domain): McpServer {
       inputSchema: {
         project,
         kind: z.enum(['issue', 'feature']).describe('issue: a small fix or question; feature: bigger work'),
-        title: z.string().min(1).describe('Short title, e.g. "Q7: replay speed"'),
+        title: z.string().min(1).describe('Short title that starts with the area, e.g. "Chart: crosshair sync"'),
         body: z.string().optional().describe('Markdown: what it is, why it matters, and your recommendation'),
+        tags: tagList.optional(),
       },
     },
-    async ({ project, kind, title, body }) => {
+    async ({ project, kind, title, body, tags }) => {
       try {
-        const t = domain.claudeCreateTask({ project, kind, title, body });
+        const t = domain.claudeCreateTask({ project, kind, title, body, tags });
         return text(
           `Filed task #${t.id} "${t.title}" as a draft in ${project}. It waits for the user to send it to you; do not work on it before list_tasks shows it as queued.`,
         );
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    'tag_task',
+    {
+      title: 'Tag a task',
+      description: 'Replace the tags on a task you can see. Tags are labels for the user; they do not change what you may do with the task.',
+      inputSchema: { task_id: taskId, tags: tagList },
+    },
+    async ({ task_id, tags }) => {
+      try {
+        const set = domain.claudeSetTags(task_id, tags);
+        return text(`Task #${task_id} is tagged ${set.length ? set.join(', ') : '(no tags)'}.`);
       } catch (e) {
         return fail(e);
       }

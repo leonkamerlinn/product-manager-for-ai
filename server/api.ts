@@ -35,8 +35,13 @@ export function apiRouter(domain: Domain, helper: HelperRunner): Router {
   });
 
   r.post('/tasks', (req, res) => {
-    const { project, kind, title, body, released } = req.body ?? {};
-    res.status(201).json(domain.createTask({ project, kind, title, body, released: !!released }));
+    const { project, kind, title, body, released, tags } = req.body ?? {};
+    res.status(201).json(domain.createTask({ project, kind, title, body, released: !!released, tags }));
+  });
+
+  // Several drafts at once ("Send all"); ids that are no longer unsent drafts are skipped.
+  r.post('/tasks/release', (req, res) => {
+    res.json({ released: domain.releaseMany(req.body?.ids) });
   });
 
   r.get('/tasks/:id', (req, res) => {
@@ -50,6 +55,14 @@ export function apiRouter(domain: Domain, helper: HelperRunner): Router {
 
   r.post('/tasks/:id/release', (req, res) => {
     res.json(domain.setReleased(id(req), req.body?.released !== false));
+  });
+
+  r.put('/tasks/:id/tags', (req, res) => {
+    res.json({ tags: domain.setTags(id(req), req.body?.tags) });
+  });
+
+  r.post('/tasks/:id/close', (req, res) => {
+    res.json(domain.closeTask(id(req), req.body?.reason === undefined ? undefined : String(req.body.reason)));
   });
 
   r.delete('/tasks/:id', (req, res) => {

@@ -259,3 +259,47 @@ test('Claude files a task over MCP; the UI shows it as a draft by Claude', async
   assert.equal((await tool('claim_task', { task_id: id })).isError, true);
   assert.equal((await tool('create_task', { project: 'nope', kind: 'issue', title: 'x' })).isError, true);
 });
+
+test('tags from Claude and the user show up on both sides', async () => {
+  assert.match(mcp.getInstructions() ?? '', /tags/);
+  const r = await tool('create_task', { project: 'demo', kind: 'issue', title: 'Strategy: S/R zones', tags: ['question'] });
+  assert.equal(r.isError, false, r.text);
+  const id = Number(/task #(\d+)/.exec(r.text)![1]);
+  assert.deepEqual((await api('GET', `/api/tasks/${id}`)).data.tags, ['question']);
+  assert.match((await tool('list_tasks', { project: 'demo' })).text, new RegExp(`#${id} \\[issue\\] \\[question\\] Strategy: S/R zones`));
+
+  // The user adds a tag in the UI; Claude retags over MCP.
+  assert.deepEqual((await api('PUT', `/api/tasks/${id}/tags`, { tags: ['question', 'ops'] })).data, { tags: ['question', 'ops'] });
+  assert.equal((await api('PUT', `/api/tasks/${id}/tags`, { tags: ['urgent'] })).status, 400);
+  const tagged = await tool('tag_task', { task_id: id, tags: ['bug'] });
+  assert.equal(tagged.isError, false, tagged.text);
+  const row = (await api('GET', '/api/projects/demo/tasks')).data.find((t: any) => t.id === id);
+  assert.deepEqual(row.tags, ['bug']);
+
+  // The user's own draft, created with tags, stays out of Claude's reach.
+  const mine = (await api('POST', '/api/tasks', { project: 'demo', kind: 'issue', title: 'Mine', body: '', tags: ['manual'] })).data;
+  assert.deepEqual((await api('GET', `/api/tasks/${mine.id}`)).data.tags, ['manual']);
+  assert.equal((await tool('tag_task', { task_id: mine.id, tags: ['bug'] })).isError, true);
+});
+
+test('the user sends all drafts and closes a task; Claude is told to stop', async () => {
+  await tool('register_project', { name: 'bulk' });
+  const ids: number[] = [];
+  for (const title of ['One', 'Two', 'Three']) {
+    ids.push((await api('POST', '/api/tasks', { project: 'bulk', kind: 'issue', title, body: '' })).data.id);
+  }
+  assert.deepEqual((await api('POST', '/api/tasks/release', { ids })).data, { released: 3 });
+  assert.equal((await api('POST', '/api/tasks/release', { ids: 'x' })).status, 400);
+  assert.match((await tool('wait_for_activity', { project: 'bulk', timeout_seconds: 1 })).text, /3 task\(s\) need you/);
+
+  const [first] = ids;
+  await tool('claim_task', { task_id: first });
+  const closed = await api('POST', `/api/tasks/${first}/close`, { reason: 'Not needed' });
+  assert.equal(closed.status, 200);
+  assert.equal(closed.data.status, 'closed');
+  assert.equal((await api('POST', `/api/tasks/${first}/close`, {})).status, 409);
+  const refused = await tool('submit_plan', { task_id: first, plan: 'p' });
+  assert.equal(refused.isError, true);
+  assert.match(refused.text, /The user closed task \d+ \(Not needed\)\. Stop working on it/);
+  assert.equal((await api('GET', `/api/tasks/${first}`)).data.closed.reason, 'Not needed');
+});
