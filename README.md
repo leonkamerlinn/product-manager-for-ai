@@ -151,6 +151,26 @@ Comments on a plan or a review can carry screenshots too (**Add screenshot** und
 - **Send all N to Claude**, on the Drafts group, sends every draft in the current view at once.
 - **Close…** drops a task you no longer want ("won't do"), in any status except Done, with an optional reason Claude sees. Claude stops working on a closed task and is refused if it tries. A closed task can't be reopened. On your own drafts, use **Delete** instead. Close the drafts Claude filed rather than deleting them: Claude still sees a closed task, so it won't file it again.
 
+## Problems
+
+**Problems** in the header lists what went wrong, so you can fix it or improve the app. The red count is the number of open errors; warnings don't add to it.
+
+| From | Errors | Warnings |
+|---|---|---|
+| Server | something broke while answering a request, a crash, a file missing on disk | the app refused something you clicked, a body that wasn't valid JSON, a restart after a crash |
+| Claude | a tool failed | a tool call was refused (for example `start_implementation` before you accepted the plan) |
+| Helper | the call to OpenRouter failed | the helper isn't set up (`OPENROUTER_API_KEY`) |
+| Sign-in | | a wrong password, a lockout, a connector whose sign-in was refused |
+| Browser | a crash in this web app, on any device | |
+
+- **Grouped:** each kind of problem is one row with a count and when it was last seen.
+- **Resolve** hides a row until it happens again. Then it comes back, marked **Came back**. Resolved rows are deleted after 30 days, and at most 500 rows are kept.
+- **Make it a task** files a private draft issue, tagged Bug, with the details, in the project you pick. Edit it and send it to Claude as usual.
+- **Claude's last call:** the page says when Claude's last call reached the server. If Claude reports an error (like a 503) and that time didn't change, the call never reached the app: the problem is between Claude and the app. If the last attempt was refused because the sign-in expired, the page says so: run `/mcp` in that session and reconnect.
+- **Never stored:** passwords, tokens, cookies, request bodies or files. API keys and bearer tokens in error messages are replaced with `[redacted]`.
+
+Problems live in the app's database, so a deploy doesn't wipe them. The server log (`docker logs`) also gets one line per problem.
+
 ## Statuses
 
 | Status | Meaning |
