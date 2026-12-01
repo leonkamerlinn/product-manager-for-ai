@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { DomainError, type Domain } from './domain/tasks.ts';
+import { wrapMessage } from './domain/render.ts';
 import type { Problems } from './problems.ts';
 import { STATUSES, TAGS, type ActionItem, type GitInput } from './domain/types.ts';
 
@@ -314,15 +315,22 @@ export function createMcpServer(domain: Domain, problems?: Problems): McpServer 
     'report_progress',
     {
       title: 'Report progress',
-      description: 'Add a progress note to a task you are implementing. The reply lists other tasks that need you.' + GIT_NOTE,
+      description:
+        'Add a progress note to a task you are implementing. The reply includes any message the user sent on this task, and lists other tasks that need you.' +
+        GIT_NOTE,
       inputSchema: { task_id: taskId, note: z.string().min(1), ...gitFields },
     },
     async ({ task_id, note, ...git }) => {
       try {
         domain.reportProgress(task_id, note, gitOf(git));
+        // A message the user sent while Claude builds reaches it here, mid-work.
+        const messages = domain.claudeReadMessages(task_id);
         const detail = domain.getTaskDetail(task_id);
         const others = domain.actionable(detail.project.name).filter((i) => i.task_id !== task_id);
-        return text(others.length ? `Noted. Other tasks that need you:\n${formatItems(others)}` : 'Noted.');
+        const otherWork = others.length ? `Other tasks that need you:\n${formatItems(others)}` : '';
+        if (!messages.length) return text(otherWork ? `Noted. ${otherWork}` : 'Noted.');
+        const read = `Noted. The user sent you a message on this task. Read it before you continue:\n\n${messages.map(wrapMessage).join('\n\n')}`;
+        return text(otherWork ? `${read}\n\n${otherWork}` : read);
       } catch (e) {
         return fail(e, 'report_progress', { task_id });
       }

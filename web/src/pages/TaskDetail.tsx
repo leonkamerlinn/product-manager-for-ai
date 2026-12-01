@@ -16,6 +16,8 @@ function explain(d: TaskDetail): string {
   const { task } = d;
   const latest = d.revisions.at(-1);
   const answered = latest?.questions.filter((q) => q.answer?.text.trim()).length ?? 0;
+  const unreadNote = d.messages.some((m) => m.kind === 'note' && !m.delivered_at);
+  const notRead = unreadNote ? " It hasn't read your message yet." : '';
   switch (task.status) {
     case 'draft':
       return task.released
@@ -28,7 +30,7 @@ function explain(d: TaskDetail): string {
         ? d.messages.at(-1)?.delivered_at
           ? 'Claude read your reply and is revising the plan.'
           : "Claude hasn't read your reply yet."
-        : 'Claude is reading the task and writing a plan.';
+        : `Claude is reading the task and writing a plan.${notRead}`;
     case 'waiting_for_me':
       return latest!.questions.length
         ? `Plan revision ${latest!.number} is ready. ${answered} of ${latest!.questions.length} questions answered.`
@@ -36,7 +38,7 @@ function explain(d: TaskDetail): string {
     case 'plan_accepted':
       return 'You accepted the plan. Claude starts implementing when it picks this up.';
     case 'in_progress':
-      return 'Claude is implementing the accepted plan.';
+      return `Claude is implementing the accepted plan.${notRead}`;
     case 'needs_review':
       if (currentSteps(d).length) {
         return d.revisions.length
@@ -400,6 +402,16 @@ export function TaskDetailPage({ id }: { id: number }) {
             comments={d.comments}
             images={d.reply_images}
             label={task.status === 'waiting_for_me' ? 'Comments on the plan' : testing ? 'Anything else for Claude' : 'What needs to change'}
+          />
+        )}
+        {(task.status === 'planning' || task.status === 'plan_accepted' || task.status === 'in_progress') && (
+          <Comments
+            taskId={task.id}
+            comments={d.comments}
+            images={d.reply_images}
+            label="Message Claude"
+            placeholder="Answer Claude, or tell it something while it works"
+            addLabel="Add to message"
           />
         )}
         {d.messages.length > 0 && (

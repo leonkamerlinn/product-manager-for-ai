@@ -69,7 +69,13 @@ export function ReplyPanel({ detail, testing = false, flush }: Props) {
       // Save anything typed since the preview: if it changed the text, the server refuses (412) and shows the new text.
       await flush();
       await api.send(task.id, kind, preview.hash);
-      setSent(kind === 'accept' ? 'Accepted. Claude can start implementing.' : 'Sent to Claude.');
+      setSent(
+        kind === 'accept'
+          ? 'Accepted. Claude can start implementing.'
+          : kind === 'note'
+            ? 'Sent. Claude reads it at its next step.'
+            : 'Sent to Claude.',
+      );
       setKind(null);
       setPreview(null);
     } catch (e) {
@@ -119,7 +125,10 @@ export function ReplyPanel({ detail, testing = false, flush }: Props) {
     }
   }
 
-  const canReply = task.status === 'waiting_for_me' || task.status === 'needs_review';
+  // While Claude plans or builds, the reply is a message: it doesn't change the task's status.
+  const working = task.status === 'planning' || task.status === 'plan_accepted' || task.status === 'in_progress';
+  const canReply = task.status === 'waiting_for_me' || task.status === 'needs_review' || working;
+  const drafts = detail.comments.filter((c) => !c.sent_message_id).length;
 
   return (
     <section className="reply" aria-label="Reply to Claude">
@@ -139,6 +148,10 @@ export function ReplyPanel({ detail, testing = false, flush }: Props) {
                 Request changes
               </button>
             </>
+          ) : working ? (
+            <button type="button" className="button primary" disabled={busy || !drafts} onClick={() => open('note')}>
+              Send to Claude
+            </button>
           ) : (
             <>
               <button type="button" className="button primary" disabled={busy} onClick={markDone}>
@@ -149,7 +162,11 @@ export function ReplyPanel({ detail, testing = false, flush }: Props) {
               </button>
             </>
           )}
-          <p className="muted small">You'll see the exact message before anything is sent.</p>
+          <p className="muted small">
+            {working && !drafts
+              ? 'Write a message under Message Claude to answer Claude or tell it something while it works.'
+              : "You'll see the exact message before anything is sent."}
+          </p>
         </div>
       )}
 

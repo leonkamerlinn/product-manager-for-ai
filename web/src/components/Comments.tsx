@@ -9,10 +9,20 @@ interface Props {
   /** The task's screenshots; each comment shows its own. */
   images: ReplyImage[];
   label: string;
+  placeholder?: string;
+  /** The button that adds a draft, e.g. "Add to message". */
+  addLabel?: string;
 }
 
 /** Draft comments, with screenshots. They go out with your next reply, and stay editable until then. */
-export function Comments({ taskId, comments, images, label }: Props) {
+export function Comments({
+  taskId,
+  comments,
+  images,
+  label,
+  placeholder = 'What should change, or what you disagree with',
+  addLabel = 'Add comment',
+}: Props) {
   const drafts = comments.filter((c) => !c.sent_message_id);
   const [text, setText] = useState('');
   const [files, setFiles] = useState<{ file: File; url: string }[]>([]);
@@ -116,7 +126,7 @@ export function Comments({ taskId, comments, images, label }: Props) {
           value={text}
           rows={3}
           onChange={(e) => setText(e.target.value)}
-          placeholder="What should change, or what you disagree with"
+          placeholder={placeholder}
           aria-label="New comment"
         />
         {files.length > 0 && (
@@ -133,7 +143,7 @@ export function Comments({ taskId, comments, images, label }: Props) {
         )}
         <div className="row-actions">
           <button type="submit" className="button small" disabled={busy || !text.trim()}>
-            {busy ? 'Adding…' : 'Add comment'}
+            {busy ? 'Adding…' : addLabel}
           </button>
           <button type="button" className="button small" disabled={busy} onClick={() => inputRef.current?.click()}>
             Add screenshot

@@ -363,3 +363,29 @@ test('Claude asks the user to test; failed steps come back with notes and the sc
     assert.ok(!schema.required?.includes('test_steps'), `${name}: test_steps is optional`);
   }
 });
+
+test('the user messages claude mid-build: report_progress carries it once', async () => {
+  await tool('register_project', { name: 'notes' });
+  const t = (await api('POST', '/api/tasks', { project: 'notes', kind: 'issue', title: 'This Mac: disk nearly full', body: '', released: true })).data;
+  await tool('claim_task', { task_id: t.id });
+  await tool('submit_plan', { task_id: t.id, plan: 'Clear caches' });
+  const accept = (await api('GET', `/api/tasks/${t.id}/preview?kind=accept`)).data;
+  assert.equal((await api('POST', `/api/tasks/${t.id}/send`, { kind: 'accept', hash: accept.hash })).status, 200);
+  assert.equal((await tool('start_implementation', { task_id: t.id })).isError, false);
+
+  assert.equal((await api('POST', `/api/tasks/${t.id}/comments`, { body: 'Keep the Xcode simulators.' })).status, 201);
+  const note = (await api('GET', `/api/tasks/${t.id}/preview?kind=note`)).data;
+  assert.deepEqual(note.blockers, []);
+  const sent = await api('POST', `/api/tasks/${t.id}/send`, { kind: 'note', hash: note.hash });
+  assert.equal(sent.status, 200);
+  assert.equal((await api('GET', `/api/tasks/${t.id}`)).data.task.status, 'in_progress');
+
+  const first = await tool('report_progress', { task_id: t.id, note: 'Caches cleared' });
+  assert.equal(first.isError, false);
+  assert.match(first.text, /The user sent you a message on this task/);
+  assert.match(first.text, /BEGIN MESSAGE FROM USER[\s\S]*Keep the Xcode simulators\.[\s\S]*END MESSAGE FROM USER/);
+  const second = await tool('report_progress', { task_id: t.id, note: 'Old downloads removed' });
+  assert.doesNotMatch(second.text, /BEGIN MESSAGE FROM USER/);
+  assert.ok((await api('GET', `/api/tasks/${t.id}`)).data.messages.every((m: any) => m.delivered_at));
+  assert.equal((await tool('submit_for_review', { task_id: t.id, summary: 'Freed 40 GB' })).isError, false);
+});
