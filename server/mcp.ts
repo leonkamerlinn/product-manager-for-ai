@@ -79,7 +79,7 @@ function formatItems(items: ActionItem[]): string {
 const MAX_INLINE_IMAGES = 8;
 const MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024;
 
-function taskContent(view: { text: string; images: { filename: string; mime: string; path: string }[] }) {
+function taskContent(view: { text: string; images: { filename: string; mime: string; path: string; label: string }[] }) {
   const content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[] = [
     { type: 'text', text: view.text },
   ];
@@ -87,12 +87,14 @@ function taskContent(view: { text: string; images: { filename: string; mime: str
   view.images.forEach((img, i) => {
     try {
       if (i >= MAX_INLINE_IMAGES || statSync(img.path).size > MAX_INLINE_IMAGE_BYTES) {
-        skipped.push(`${img.filename}: ${img.path}`);
+        skipped.push(`${img.label}: ${img.path}`);
         return;
       }
-      content.push({ type: 'image', data: readFileSync(img.path).toString('base64'), mimeType: img.mime });
+      const data = readFileSync(img.path).toString('base64');
+      content.push({ type: 'text', text: img.label });
+      content.push({ type: 'image', data, mimeType: img.mime });
     } catch {
-      skipped.push(`${img.filename}: missing on disk (${img.path})`);
+      skipped.push(`${img.label}: missing on disk (${img.path})`);
     }
   });
   if (skipped.length) {

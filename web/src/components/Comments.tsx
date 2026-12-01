@@ -1,6 +1,6 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { api } from '../api.ts';
-import { ACCEPTED_IMAGES, ImageStrip } from './ImageStrip.tsx';
+import { ACCEPTED_IMAGES, checkImages, ImageStrip } from './ImageStrip.tsx';
 import type { Comment, ReplyImage } from '../../../server/domain/types.ts';
 
 interface Props {
@@ -23,9 +23,8 @@ export function Comments({ taskId, comments, images, label }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
 
   function pick(list: FileList) {
-    const all = [...list];
-    const ok = all.filter((f) => ACCEPTED_IMAGES.includes(f.type));
-    setError(ok.length < all.length ? 'Only PNG, JPEG, GIF and WebP images can be added.' : null);
+    const { ok, problem } = checkImages([...list]);
+    setError(problem);
     setFiles((prev) => [...prev, ...ok.map((file) => ({ file, url: URL.createObjectURL(file) }))]);
     if (inputRef.current) inputRef.current.value = '';
   }
@@ -34,15 +33,20 @@ export function Comments({ taskId, comments, images, label }: Props) {
     e.preventDefault();
     if (!text.trim()) return;
     setBusy(true);
+    let created = false;
     try {
-      // The comment exists first, then its screenshots attach to it.
+      // The comment exists first, then its screenshots attach to it. The form clears as soon as the
+      // comment exists, so a failed upload can't lead to a second copy of it.
       const c = await api.addComment(taskId, text);
-      for (const f of files) await api.uploadCommentImage(c.id, f.file);
+      created = true;
+      const picked = files;
       setText('');
       setFiles([]);
       setError(null);
+      for (const f of picked) await api.uploadCommentImage(c.id, f.file);
     } catch (err) {
-      setError((err as Error).message);
+      const why = (err as Error).message;
+      setError(created ? `The comment was added, but a screenshot failed: ${why} Add it again under the comment.` : why);
     } finally {
       setBusy(false);
     }

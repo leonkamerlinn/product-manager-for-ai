@@ -203,7 +203,8 @@ export interface ActionItem {
 
 export interface ClaudeView {
   text: string;
-  images: { filename: string; mime: string; path: string }[];
+  /** In inline order; `label` names each one, since the order differs from the text. */
+  images: { filename: string; mime: string; path: string; label: string }[];
 }
 
 export interface QuestionInput {

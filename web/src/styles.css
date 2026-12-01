@@ -808,17 +808,23 @@ textarea:focus {
   gap: 10px;
   padding: 14px 16px;
   border: 1px solid var(--line);
-  border-left: 4px solid var(--line-strong);
   border-radius: var(--radius);
 }
+/* The result shows in the outline and the step number; the chosen button says it in words. */
 .step-pass {
-  border-left-color: var(--go);
+  border-color: color-mix(in srgb, var(--go) 45%, var(--line));
 }
 .step-fail {
-  border-left-color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 50%, var(--line));
 }
-.step-skip {
-  border-left-color: var(--muted);
+.step-pass .q-num {
+  color: var(--go);
+}
+.step-fail .q-num {
+  color: var(--danger);
+}
+.step-skip .q-num {
+  color: var(--muted);
 }
 .step-head {
   display: flex;
