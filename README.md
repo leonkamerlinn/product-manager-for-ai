@@ -110,9 +110,29 @@ Run the server's own `work` prompt; it sends the same text. Its name comes from 
 3. **You review.** Answer the questions and add comments. If a question is unclear, use **Explain this question** or **Suggest an answer**. The helper sees the whole task and plan, but nothing it writes is sent anywhere. **Use as my answer** copies a suggestion into your answer box, where you can still edit it.
 4. **Reply.** **Request changes** or **Accept plan** first shows the exact text Claude will receive. If anything changes before you press send, the app refuses and shows you the new text. Accept needs every question answered.
 5. **Claude implements** only after `start_implementation` succeeds, which needs your acceptance. If the plan has to change midway, Claude submits a new revision and you accept again.
-6. **Review.** When Claude submits its work, test it, then **Mark done** or **Request changes**.
+6. **Review.** When Claude submits its work, test it, then **Mark done** or **Request changes**. Claude usually adds test steps: see [Testing with a checklist](#testing-with-a-checklist).
 
 Each task page has **What Claude sees**, showing the full text Claude gets for that task. **Sent to Claude** lists every message you sent, and when Claude read it.
+
+### Testing with a checklist
+
+Claude gives you step-by-step checks in two cases:
+- with finished work (`submit_for_review`);
+- when only you can check something, like a page on your iPhone or a sign-in with your account. Claude files those as a test (`create_task` with `test_steps`). A test skips the draft stage: it goes straight to **Needs you**, tagged QA.
+
+Either way, the task reads **Ready to test**, and its page shows **Test it**:
+
+1. Each step says what to do and what you should see. Mark it **Works**, **Doesn't work** or **Skip**. You can add a note, and add screenshots, which open the photo library or the camera on a phone.
+2. Your results save as drafts while you go. Claude sees nothing until you send.
+3. Finish:
+   - **Send results to Claude** shows the exact message first: failed and skipped steps in full, with your notes and screenshots, and passed ones by number. Claude then plans what to do about them, and you accept the plan as usual.
+   - **Mark done** closes the task. If steps failed and you never sent them, it asks first, because Claude won't see them.
+
+   If everything passed and you have nothing to add, mark it done. To have Claude carry on anyway ("all good, now do the next step"), add a comment and send.
+
+Sending freezes the round. The next time Claude hands the work back, it adds a new round, and earlier rounds stay on the page, read-only.
+
+Comments on a plan or a review can carry screenshots too (**Add screenshot** under the comment box).
 
 ### Keeping the list tidy
 
@@ -141,6 +161,7 @@ Each task page has **What Claude sees**, showing the full text Claude gets for t
 | Plan accepted | Claude may start implementing. |
 | In progress | Claude is implementing the accepted plan. |
 | Needs review | Claude says it's done. Test it. |
+| Ready to test | Claude gave you test steps: work through the checklist. |
 | Done | You marked it done. |
 | Closed | You closed it ("won't do"). Claude doesn't work on it. |
 
@@ -151,13 +172,13 @@ Each task page has **What Claude sees**, showing the full text Claude gets for t
 | `register_project` | Creates the project for a repository, or finds it if it exists. |
 | `list_tasks` | Lists tasks with the next allowed step for each. |
 | `get_task` | Returns the full task: description, screenshots, every revision, your messages word for word, and progress. |
-| `create_task` | Files an issue or feature as a draft, with optional `tags`. It waits for you to send it; Claude sees its own drafts, never yours. |
+| `create_task` | Files an issue or feature as a draft, with optional `tags`. It waits for you to send it; Claude sees its own drafts, never yours. With `test_steps` it files a test for you instead, which goes straight to **Needs you**. |
 | `tag_task` | Replaces the tags on a task Claude can see. |
 | `claim_task` | Takes a queued draft so Claude can plan it. |
 | `submit_plan` | Submits a plan revision with questions. Refused while a plan is waiting for you. |
 | `start_implementation` | The only way to start building. Returns the accepted plan and all your answers. Takes Git context (below). |
 | `report_progress` | Adds a progress note while Claude implements. Takes Git context. |
-| `submit_for_review` | Hands finished work to you for testing. Takes Git context. |
+| `submit_for_review` | Hands finished work to you for testing, with optional `test_steps` for your checklist. Takes Git context. |
 | `wait_for_activity` | Returns the next work, or waits for some (`timeout_seconds`, default 100, at most 110). Use a lower value if a client cuts long calls short. |
 
 **Git context.** `start_implementation`, `report_progress` and `submit_for_review` take optional `branch`, `worktree_path`, `pr_url` and `commit_sha`. Each call updates the fields it passes; the others keep their value. The task page shows the branch, a link to the pull request, the commit (linked to GitHub when the PR is there) and the worktree; the task list shows the branch and the PR link. `pr_url` must be an http(s) URL, `commit_sha` 7 to 64 hex characters.
