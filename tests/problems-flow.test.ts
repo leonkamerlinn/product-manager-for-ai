@@ -342,3 +342,29 @@ test('an error after the response started closes it instead of leaving it hangin
   assert.equal(destroyed, true);
   assert.equal(problems.list('errors')[0].where, 'GET /api/attachments/:id/file');
 });
+
+test('an unexpected error answers with a fixed message; the detail stays on the Problems page', () => {
+  const problems = createProblems(openDb(':memory:'));
+  const sent: { status?: number; body?: { error: string; message: string } } = {};
+  const res = {
+    headersSent: false,
+    status(code: number) {
+      sent.status = code;
+      return this;
+    },
+    json(body: { error: string; message: string }) {
+      sent.body = body;
+    },
+  };
+  const req = { method: 'POST', baseUrl: '', path: '/token' };
+  errorHandler(problems)(new Error('SQLITE_IOERR at /var/lib/pm/data/pm.db'), req as never, res as never, () => {});
+  assert.equal(sent.status, 500);
+  assert.deepEqual(sent.body, { error: 'server_error', message: "Unexpected error. It's recorded on the Problems page." });
+  assert.match(problems.list('errors')[0].title, /SQLITE_IOERR/);
+
+  // A missing file keeps its 404, without the path.
+  const notFound = Object.assign(new Error("ENOENT: no such file or directory, stat '/data/uploads/x.png'"), { status: 404 });
+  errorHandler(problems)(notFound, req as never, res as never, () => {});
+  assert.equal(sent.status, 404);
+  assert.ok(!sent.body!.message.includes('/data/uploads'));
+});

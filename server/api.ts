@@ -117,7 +117,9 @@ export function errorHandler(problems: Problems, opts: { tooLarge?: string } = {
       return;
     }
     problems.record({ level: 'error', source: 'server', where, message: e?.message ?? String(err), stack: e?.stack, context: { status: e?.status } });
-    answer(e?.status ?? 500, { error: 'server_error', message: e?.message ?? 'Unexpected error.' });
+    // The message can name files and internals; it stays on the Problems page. A 4xx (a file missing on disk) keeps its status.
+    const status = typeof e?.status === 'number' && e.status >= 400 && e.status < 500 ? e.status : 500;
+    answer(status, { error: 'server_error', message: "Unexpected error. It's recorded on the Problems page." });
   };
 }
 
