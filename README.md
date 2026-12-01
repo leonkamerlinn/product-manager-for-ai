@@ -110,6 +110,11 @@ Run the server's own `work` prompt; it sends the same text. Its name comes from 
 3. **You review.** Answer the questions and add comments. If a question is unclear, use **Explain this question** or **Suggest an answer**. The helper sees the whole task and plan, but nothing it writes is sent anywhere. **Use as my answer** copies a suggestion into your answer box, where you can still edit it.
 4. **Reply.** **Request changes** or **Accept plan** first shows the exact text Claude will receive. If anything changes before you press send, the app refuses and shows you the new text. Accept needs every question answered.
 5. **Claude implements** only after `start_implementation` succeeds, which needs your acceptance. If the plan has to change midway, Claude submits a new revision and you accept again.
+
+   **Message Claude.** While Claude plans or builds a task, you can still write to it, for example to answer a question it asked in a progress note. Write in **Message Claude**, then **Send to Claude**. You see the exact text first, as with every reply. The task keeps its status. Claude can't miss the message:
+   - its next progress report returns the message to it;
+   - a plan accepted but not started carries the message in its brief;
+   - Claude can't submit a plan or hand in its work until it has read the message.
 6. **Review.** When Claude submits its work, test it, then **Mark done** or **Request changes**. Claude usually adds test steps: see [Testing with a checklist](#testing-with-a-checklist).
 
 Each task page has **What Claude sees**, showing the full text Claude gets for that task. **Sent to Claude** lists every message you sent, and when Claude read it.
@@ -197,7 +202,7 @@ Problems live in the app's database, so a deploy doesn't wipe them. The server l
 | `claim_task` | Takes a queued draft so Claude can plan it. |
 | `submit_plan` | Submits a plan revision with questions. Refused while a plan is waiting for you. |
 | `start_implementation` | The only way to start building. Returns the accepted plan and all your answers. Takes Git context (below). |
-| `report_progress` | Adds a progress note while Claude implements. Takes Git context. |
+| `report_progress` | Adds a progress note while Claude implements. The reply carries any message you sent on the task. Takes Git context. |
 | `submit_for_review` | Hands finished work to you for testing, with optional `test_steps` for your checklist. Takes Git context. |
 | `wait_for_activity` | Returns the next work, or waits for some (`timeout_seconds`, default 100, at most 110). Use a lower value if a client cuts long calls short. |
 
