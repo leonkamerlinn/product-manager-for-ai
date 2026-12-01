@@ -164,7 +164,7 @@ export function ReplyPanel({ detail, testing = false, flush }: Props) {
           )}
           <p className="muted small">
             {working && !drafts
-              ? 'Write a message under Message Claude to answer Claude or tell it something while it works.'
+              ? 'To answer Claude or tell it something while it works: write under Message Claude, press Add to message, then Send to Claude.'
               : "You'll see the exact message before anything is sent."}
           </p>
         </div>

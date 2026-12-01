@@ -16,7 +16,7 @@ The user approved this design in the conversation ("yes, build it and put it on 
    - **Starting:** the brief from `start_implementation` includes it.
    - **Planning:** `submit_plan` already refuses while a message is unread.
    - **Finishing:** `submit_for_review` refuses until the message is read.
-   - **Choosing work:** in `list_tasks` and `wait_for_activity`, a building task with an unread message comes first, with a next step that says to read it.
+   - **Choosing work:** in `wait_for_activity`, a building task with an unread message comes first. In `list_tasks` (sorted by id) its next step says to read it.
 3. Sending a message doesn't change the task's status.
 
 ## Non-goals
@@ -60,7 +60,7 @@ The user approved this design in the conversation ("yes, build it and put it on 
   - **`renderBrief`** adds "## Messages from the user since acceptance (verbatim)" for `note` messages sent after the acceptance message.
   - **`nextStepFor`**, when a message is unread:
     - `planning` with no revision yet: "The user sent a message. Call get_task to read it, then submit_plan with your plan and questions."
-    - `plan_accepted`: "Plan revision N was accepted, and the user sent a message since. Call start_implementation: the brief includes it."
+    - `plan_accepted`: unchanged (builder's call). The accept message is always unread in this status, so the flag can't tell a note apart. The brief carries the note anyway.
     - `in_progress`: "The user sent you a message on this task. Call get_task to read it before you continue. If it changes the accepted plan, call submit_plan with a new revision and stop until it is accepted."
   - **`actionable`:** an `in_progress` task with an unread message ranks 1, with feedback.
 - **REST:** `messageKind` accepts `note`.

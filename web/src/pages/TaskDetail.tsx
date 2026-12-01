@@ -219,6 +219,19 @@ export function TaskDetailPage({ id }: { id: number }) {
   const reviewSummary = d.progress.filter((p) => p.kind === 'review_summary').at(-1);
   // While there are steps to test, they come right after the description: they are what the page asks of you.
   const testing = task.status === 'needs_review' && currentSteps(d).length > 0;
+  const working = task.status === 'planning' || task.status === 'plan_accepted' || task.status === 'in_progress';
+  const commentBox = working
+    ? {
+        label: 'Message Claude',
+        placeholder: 'Answer Claude, or tell it something while it works',
+        addLabel: 'Add to message',
+        footer: 'Press Add to message, then Send to Claude. Until then, only you can see it.',
+      }
+    : task.status === 'waiting_for_me'
+      ? { label: 'Comments on the plan' }
+      : task.status === 'needs_review'
+        ? { label: testing ? 'Anything else for Claude' : 'What needs to change' }
+        : null;
   const checklist = <TestChecklist detail={d} drafts={results} />;
   const notes = d.progress.filter((p) => p.kind === 'note');
 
@@ -396,24 +409,9 @@ export function TaskDetailPage({ id }: { id: number }) {
             await results.flush();
           }}
         />
-        {(task.status === 'waiting_for_me' || task.status === 'needs_review') && (
-          <Comments
-            taskId={task.id}
-            comments={d.comments}
-            images={d.reply_images}
-            label={task.status === 'waiting_for_me' ? 'Comments on the plan' : testing ? 'Anything else for Claude' : 'What needs to change'}
-          />
-        )}
-        {(task.status === 'planning' || task.status === 'plan_accepted' || task.status === 'in_progress') && (
-          <Comments
-            taskId={task.id}
-            comments={d.comments}
-            images={d.reply_images}
-            label="Message Claude"
-            placeholder="Answer Claude, or tell it something while it works"
-            addLabel="Add to message"
-          />
-        )}
+        {/* One element for every status that takes comments: Claude can change the status while you
+            type, and a remount would lose the text you haven't added yet. */}
+        {commentBox && <Comments taskId={task.id} comments={d.comments} images={d.reply_images} {...commentBox} />}
         {d.messages.length > 0 && (
           <section className="sent">
             <h2>Sent to Claude</h2>

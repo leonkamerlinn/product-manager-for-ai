@@ -385,7 +385,7 @@ test('the user messages claude mid-build: report_progress carries it once', asyn
   assert.match(first.text, /The user sent you a message on this task/);
   assert.match(first.text, /BEGIN MESSAGE FROM USER[\s\S]*Keep the Xcode simulators\.[\s\S]*END MESSAGE FROM USER/);
   const second = await tool('report_progress', { task_id: t.id, note: 'Old downloads removed' });
-  assert.doesNotMatch(second.text, /BEGIN MESSAGE FROM USER/);
+  assert.equal(second.text, 'Noted.', 'with nothing unread the reply is as before');
   assert.ok((await api('GET', `/api/tasks/${t.id}`)).data.messages.every((m: any) => m.delivered_at));
   assert.equal((await tool('submit_for_review', { task_id: t.id, summary: 'Freed 40 GB' })).isError, false);
 });

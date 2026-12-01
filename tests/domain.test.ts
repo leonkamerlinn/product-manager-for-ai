@@ -938,3 +938,18 @@ test('a message while claude plans: read it before the plan', () => {
   assert.match(d.claudeGetTask(t.id).text, /It only fails on Safari 17\./);
   assert.equal(d.submitPlan(t.id, { plan: 'p' }).number, 1);
 });
+
+test('a message previewed while claude builds is refused once claude hands the task in', () => {
+  const d = setup();
+  const t = inProgress(d);
+  d.addComment(t.id, 'One more thing');
+  const preview = d.previewMessage(t.id, 'note');
+  assert.deepEqual(preview.blockers, []);
+  d.submitForReview(t.id, 'Done');
+  assert.equal(errorCode(() => d.sendMessage(t.id, 'note', preview.hash)), 'invalid_state');
+  const after = d.getTaskDetail(t.id);
+  assert.equal(after.task.status, 'needs_review');
+  assert.equal(after.messages.filter((m) => m.kind === 'note').length, 0);
+  assert.equal(after.comments[0].sent_message_id, null, 'the draft goes out with the next reply instead');
+  assert.match(d.previewMessage(t.id, 'review_changes').body, /One more thing/);
+});
