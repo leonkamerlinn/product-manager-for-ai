@@ -17,11 +17,15 @@ in_progress ──(claude: submit_plan, a change)──▶ waiting_for_me
 in_progress ──(claude: submit_for_review)──▶ needs_review
 needs_review ──(you: mark done)──▶ done
 needs_review ──(you: request changes)──▶ planning
+any status but done ──(you: close)──▶ closed
 ```
 
 ## Guards
 
 - **Drafts Claude filed:** `create_task` files a draft (recorded in `tasks_by_claude`) that waits for you to send it. Claude can list and read the drafts it filed, so it doesn't file one twice; it never sees your own unsent drafts. The row goes with the task (`ON DELETE CASCADE`), so a task id SQLite reuses never inherits it.
+- **Visibility:** Claude sees a task once the user has sent it (`released` stays 1 after a claim) or if Claude filed it. So the user's own drafts stay hidden, even after the user closes one.
+- **Closed:** every Claude action that does work (`claim_task`, `submit_plan`, `start_implementation`, `report_progress`, `submit_for_review`) refuses a closed task. The refusal says the user closed it, gives the reason, and tells Claude to stop. The reason is stored in `task_closed`, not as a message, so a closed task never shows "Claude hasn't read your reply".
+- **Tags** (`task_tags`) are labels from a fixed set, validated in the domain. They can change in any status and never affect the flow. Claude can tag only tasks it can see.
 - **Claim:** `claim_task` works only on released drafts, Claude's included. It is a single conditional UPDATE, so two sessions can't both claim a task.
 - **Submitting a plan:** `submit_plan` is refused in these cases:
   - while the task is `waiting_for_me`, so a waiting plan can't change silently;

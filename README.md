@@ -114,6 +114,23 @@ Run the server's own `work` prompt; it sends the same text. Its name comes from 
 
 Each task page has **What Claude sees**, showing the full text Claude gets for that task. **Sent to Claude** lists every message you sent, and when Claude read it.
 
+### Keeping the list tidy
+
+- **Tags** say what a task asks of you:
+
+  | Tag | Meaning |
+  |---|---|
+  | Question | needs your decision |
+  | QA | you test it |
+  | Bug | something is broken |
+  | Ops | servers, cloud, data, cleanup |
+  | Manual | only you can do it |
+
+  You set them when you write a task, or with **Edit tags** on any task, at any time. Claude adds them when it files a task (`create_task`) and can retag tasks it can see (`tag_task`). Tags are labels only: they don't change what Claude may do.
+- **Filters**: Issues or Features, one tag, and the area. The area is the label before the colon in a title ("Chart: crosshair sync"). Claude starts the titles of the tasks it files that way.
+- **Send all N to Claude**, on the Drafts group, sends every draft in the current view at once.
+- **Close…** drops a task you no longer want ("won't do"), in any status except Done, with an optional reason Claude sees. Claude stops working on a closed task and is refused if it tries. A closed task can't be reopened. On your own drafts, use **Delete** instead. Close the drafts Claude filed rather than deleting them: Claude still sees a closed task, so it won't file it again.
+
 ## Statuses
 
 | Status | Meaning |
@@ -125,6 +142,7 @@ Each task page has **What Claude sees**, showing the full text Claude gets for t
 | In progress | Claude is implementing the accepted plan. |
 | Needs review | Claude says it's done. Test it. |
 | Done | You marked it done. |
+| Closed | You closed it ("won't do"). Claude doesn't work on it. |
 
 ## MCP tools
 
@@ -133,7 +151,8 @@ Each task page has **What Claude sees**, showing the full text Claude gets for t
 | `register_project` | Creates the project for a repository, or finds it if it exists. |
 | `list_tasks` | Lists tasks with the next allowed step for each. |
 | `get_task` | Returns the full task: description, screenshots, every revision, your messages word for word, and progress. |
-| `create_task` | Files an issue or feature as a draft. It waits for you to send it; Claude sees its own drafts, never yours. |
+| `create_task` | Files an issue or feature as a draft, with optional `tags`. It waits for you to send it; Claude sees its own drafts, never yours. |
+| `tag_task` | Replaces the tags on a task Claude can see. |
 | `claim_task` | Takes a queued draft so Claude can plan it. |
 | `submit_plan` | Submits a plan revision with questions. Refused while a plan is waiting for you. |
 | `start_implementation` | The only way to start building. Returns the accepted plan and all your answers. Takes Git context (below). |
