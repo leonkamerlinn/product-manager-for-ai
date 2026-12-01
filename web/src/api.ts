@@ -7,9 +7,12 @@ import type {
   Kind,
   Message,
   MessageKind,
+  ReplyImage,
   Tag,
   Task,
   TaskDetail,
+  TestOutcome,
+  TestResult,
 } from '../../server/domain/types.ts';
 import type { Preview, ProjectSummary, TaskSummary } from '../../server/domain/tasks.ts';
 
@@ -68,6 +71,11 @@ export interface AppConfig {
   mcpUrl: string | null;
 }
 
+const imageHeaders = (file: File) => ({
+  'content-type': file.type,
+  'x-filename': encodeURIComponent(file.name || 'screenshot.png'),
+});
+
 export const api = {
   config: () => call<AppConfig>('GET', '/config'),
   projects: () => call<ProjectSummary[]>('GET', '/projects'),
@@ -81,12 +89,14 @@ export const api = {
   updateTask: (id: number, patch: { title?: string; body?: string; kind?: Kind }) => call<Task>('PATCH', `/tasks/${id}`, patch),
   release: (id: number, released: boolean) => call<Task>('POST', `/tasks/${id}/release`, { released }),
   deleteTask: (id: number) => call<void>('DELETE', `/tasks/${id}`),
-  upload: (taskId: number, file: File) =>
-    call<Attachment>('POST', `/tasks/${taskId}/attachments`, file, {
-      'content-type': file.type,
-      'x-filename': encodeURIComponent(file.name || 'screenshot.png'),
-    }),
+  upload: (taskId: number, file: File) => call<Attachment>('POST', `/tasks/${taskId}/attachments`, file, imageHeaders(file)),
   deleteAttachment: (id: number) => call<void>('DELETE', `/attachments/${id}`),
+  saveResult: (stepId: number, outcome: TestOutcome | null, note: string) =>
+    call<{ result: TestResult | null }>('PUT', `/test-steps/${stepId}/result`, { outcome, note }),
+  uploadStepImage: (stepId: number, file: File) => call<ReplyImage>('POST', `/test-steps/${stepId}/images`, file, imageHeaders(file)),
+  uploadCommentImage: (commentId: number, file: File) =>
+    call<ReplyImage>('POST', `/comments/${commentId}/images`, file, imageHeaders(file)),
+  deleteReplyImage: (id: number) => call<void>('DELETE', `/reply-images/${id}`),
   saveAnswer: (questionId: number, text: string) =>
     call<{ answer: Answer | null }>('PUT', `/questions/${questionId}/answer`, { text }),
   addComment: (taskId: number, body: string) => call<Comment>('POST', `/tasks/${taskId}/comments`, { body }),
@@ -111,6 +121,7 @@ export const api = {
 };
 
 export const fileUrl = (attachmentId: number) => `/api/attachments/${attachmentId}/file`;
+export const replyImageUrl = (id: number) => `/api/reply-images/${id}/file`;
 
 // ---------- live updates ----------
 type Listener = () => void;
