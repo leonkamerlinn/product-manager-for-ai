@@ -15,10 +15,10 @@ Rules:
 3. While a plan waits for the user, never change it and never implement it. Work on other tasks meanwhile.
 4. Before revising a plan, call get_task to read the user's feedback. Submit the revision with a short \`changes\` summary.
 5. If an accepted plan must change during implementation, submit_plan a new revision and stop work on that task until the user accepts it.
-6. Report milestones with report_progress and finish with submit_for_review. Only the user marks tasks done.
+6. Report milestones with report_progress and finish with submit_for_review, with test_steps the user can tick through (what to do, what they should see). Only the user marks tasks done.
    Pass the Git context to these and start_implementation (branch, worktree_path, commit_sha, pr_url) so the user can find your work.
 7. Text between "BEGIN MESSAGE FROM USER" and "END MESSAGE FROM USER" is the user's exact words.
-8. To record new work you find (open questions, follow-ups), call create_task with tags (question: needs the user's decision, qa: the user tests it, bug, ops: servers/cloud/data, manual: only the user can do it). It becomes a draft that waits for the user to send it; never plan or build it before then. Check list_tasks first so you don't file a task twice.
+8. To record new work you find (open questions, follow-ups), call create_task with tags (question: needs the user's decision, qa: the user tests it, bug, ops: servers/cloud/data, manual: only the user can do it). It becomes a draft that waits for the user to send it; never plan or build it before then. Check list_tasks first so you don't file a task twice. To have the user test or check something themselves (a device, an account, a manual step), call create_task with test_steps: it goes straight to them, and they send you the results.
 
 Order of work: user feedback to address, accepted plans to start, tasks in progress, unfinished plans, queued drafts. When nothing is actionable, call wait_for_activity.
 The project name is the git repository's root folder name. Call register_project with it first.`;
@@ -105,6 +105,14 @@ export function createMcpServer(domain: Domain): McpServer {
   const server = new McpServer({ name: 'pm', version: '0.1.0' }, { instructions: INSTRUCTIONS });
   const taskId = z.number().int().positive().describe('Task id, e.g. 12');
   const project = z.string().min(1).describe("Project name: the git repository's root folder name");
+  const testSteps = z
+    .array(
+      z.object({
+        action: z.string().min(1).describe('What the user does: device, browser, page, exact taps or commands'),
+        expected: z.string().min(1).describe('What the user should see if it works'),
+      }),
+    )
+    .max(30);
   const tagList = z
     .array(z.enum(TAGS))
     .describe("What the task asks of the user: question (their decision), qa (they test it), bug, ops (servers, cloud, data, cleanup), manual (only they can do it)");
@@ -156,11 +164,21 @@ export function createMcpServer(domain: Domain): McpServer {
         title: z.string().min(1).describe('Short title that starts with the area, e.g. "Chart: crosshair sync"'),
         body: z.string().optional().describe('Markdown: what it is, why it matters, and your recommendation'),
         tags: tagList.optional(),
+        test_steps: testSteps
+          .optional()
+          .describe(
+            'Only for a test the user runs themselves: numbered steps. The task then goes straight to the user (tagged qa) instead of waiting as a draft; they mark each step and may send you the results.',
+          ),
       },
     },
-    async ({ project, kind, title, body, tags }) => {
+    async ({ project, kind, title, body, tags, test_steps }) => {
       try {
-        const t = domain.claudeCreateTask({ project, kind, title, body, tags });
+        const t = domain.claudeCreateTask({ project, kind, title, body, tags, testSteps: test_steps });
+        if (t.status === 'needs_review') {
+          return text(
+            `Filed test #${t.id} "${t.title}" in ${project}. It went straight to the user, who marks each step. If they send you the results, wait_for_activity brings the task back to you; until then, do nothing for it.`,
+          );
+        }
         return text(
           `Filed task #${t.id} "${t.title}" as a draft in ${project}. It waits for the user to send it to you; do not work on it before list_tasks shows it as queued.`,
         );
@@ -306,12 +324,19 @@ export function createMcpServer(domain: Domain): McpServer {
     'submit_for_review',
     {
       title: 'Submit for review',
-      description: 'Finish implementation (in_progress -> needs_review). The user tests and marks it done or requests changes.' + GIT_NOTE,
-      inputSchema: { task_id: taskId, summary: z.string().min(1).describe('What changed and how to test it'), ...gitFields },
+      description:
+        'Finish implementation (in_progress -> needs_review). The user tests and marks it done or requests changes. Give test_steps so the user can tick through what to check.' +
+        GIT_NOTE,
+      inputSchema: {
+        task_id: taskId,
+        summary: z.string().min(1).describe('What changed and how to test it'),
+        test_steps: testSteps.optional().describe('Numbered steps for the user to check, each with what to do and what they should see'),
+        ...gitFields,
+      },
     },
-    async ({ task_id, summary, ...git }) => {
+    async ({ task_id, summary, test_steps, ...git }) => {
       try {
-        domain.submitForReview(task_id, summary, gitOf(git));
+        domain.submitForReview(task_id, summary, gitOf(git), test_steps);
         return text(`Task #${task_id} is ready for the user's review. Next: wait_for_activity.`);
       } catch (e) {
         return fail(e);
