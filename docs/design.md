@@ -57,6 +57,22 @@ A reply (`revise`, `accept`, `review_changes`) is built from your draft answers 
 
 Unsent answers and comments, and helper conversations, are never part of anything Claude reads.
 
+## Problems
+
+`server/problems.ts` owns the Problems page. Hooks call `problems.record()`, which never throws: recording must not change the answer the user or Claude gets.
+
+- **Hooks:**
+  - the REST error middleware (`server/api.ts`): refusals are warnings, except `not_found` and `conflict`; anything else is an error;
+  - the app-level error handler (`server/app.ts`): body parsing and `/mcp`;
+  - MCP tools (`server/mcp.ts`): refusals are warnings, a throw is an error and is rethrown;
+  - the helper route;
+  - sign-in (`server/auth.ts`);
+  - browser reports (`POST /api/problems/report`, at most 20 a minute);
+  - the process handlers and the clean-shutdown marker in `server/index.ts`.
+- **Grouping:** source, level, where, and the message's first line with digits replaced by `#`. A repeat bumps the count, and a resolved group that repeats reopens as "came back".
+- **Live updates:** problems go out on `/api/events` as `{"type":"problems"}`. Only the header count and the Problems page listen for them, and only a new or returning group notifies, at most every 5 seconds. A page whose load is refused therefore can't reload itself into a loop.
+- **Claude's last call:** two stamps in `app_meta`. One is written once a request is past the bearer check (`noteClaudeCall`). The other is written when a bearer token was refused (`noteRefusedCall`). Neither notifies.
+
 ## Waiting
 
 Claude Code cuts off silent HTTP tool calls after 5 minutes and moves calls longer than 2 minutes into the background. So `wait_for_activity` returns after at most 110 seconds, and the `work` prompt calls it in a loop. A change in the project wakes it immediately.
