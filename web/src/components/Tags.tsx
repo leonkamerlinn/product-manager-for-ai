@@ -19,11 +19,16 @@ export function TagList({ tags }: { tags: Tag[] }) {
   );
 }
 
-/** Toggle chips for the fixed tag set. Each one says what it means. */
-export function TagPicker({ value, onChange, disabled }: { value: Tag[]; onChange: (tags: Tag[]) => void; disabled?: boolean }) {
-  function toggle(t: Tag) {
-    onChange(TAGS.filter((x) => (x === t ? !value.includes(t) : value.includes(x))));
-  }
+/** The list with `tag` switched on or off, in TAGS order. */
+export function toggleTag(list: Tag[], tag: Tag): Tag[] {
+  return TAGS.filter((x) => (x === tag ? !list.includes(tag) : list.includes(x)));
+}
+
+/**
+ * Toggle chips for the fixed tag set. Each one says what it means. It reports the tag that was
+ * toggled, so the owner can apply it to its latest list (quick clicks never use a stale one).
+ */
+export function TagPicker({ value, onToggle, disabled }: { value: Tag[]; onToggle: (tag: Tag) => void; disabled?: boolean }) {
   return (
     <div className="tag-picker" role="group" aria-label="Tags">
       {TAGS.map((t) => (
@@ -33,7 +38,7 @@ export function TagPicker({ value, onChange, disabled }: { value: Tag[]; onChang
           className={value.includes(t) ? `tag-toggle tag-${t} on` : `tag-toggle tag-${t}`}
           aria-pressed={value.includes(t)}
           disabled={disabled}
-          onClick={() => toggle(t)}
+          onClick={() => onToggle(t)}
         >
           <strong>{TAG_INFO[t].label}</strong>
           <span>{TAG_INFO[t].meaning}</span>

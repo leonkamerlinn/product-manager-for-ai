@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, fileUrl } from '../api.ts';
 import { go, href } from '../App.tsx';
-import { TagPicker } from '../components/Tags.tsx';
+import { TagPicker, toggleTag } from '../components/Tags.tsx';
 import type { Attachment, Kind, Tag } from '../../../server/domain/types.ts';
 
 const ACCEPTED = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
@@ -134,7 +134,7 @@ export function TaskForm(props: Props) {
 
       <div className="field">
         <span>Tags</span>
-        <TagPicker value={tags} onChange={setTags} />
+        <TagPicker value={tags} onToggle={(t) => setTags((prev) => toggleTag(prev, t))} />
       </div>
 
       <div className={dragging ? 'dropzone over' : 'dropzone'}>
