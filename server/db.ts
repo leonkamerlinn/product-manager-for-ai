@@ -105,6 +105,13 @@ CREATE TABLE IF NOT EXISTS tasks_by_claude (
   created_at TEXT NOT NULL
 );
 
+-- Labels on a task (question, qa, bug, ops, manual). The domain validates them.
+CREATE TABLE IF NOT EXISTS task_tags (
+  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  tag TEXT NOT NULL,
+  PRIMARY KEY (task_id, tag)
+);
+
 -- Public mode only (PM_PUBLIC_URL): OAuth for MCP clients, and the owner's browser sessions.
 -- Codes, tokens and session ids are stored as SHA-256 hashes; expires_at is in epoch seconds.
 CREATE TABLE IF NOT EXISTS oauth_clients (

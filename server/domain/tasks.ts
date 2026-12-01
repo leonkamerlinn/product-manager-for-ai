@@ -32,10 +32,11 @@ import type {
   Revision,
   RevisionDetail,
   Status,
+  Tag,
   Task,
   TaskDetail,
 } from './types.ts';
-import { GIT_FIELDS } from './types.ts';
+import { GIT_FIELDS, TAGS } from './types.ts';
 
 export type ErrorCode = 'not_found' | 'invalid_state' | 'invalid_input' | 'conflict';
 
@@ -63,6 +64,7 @@ export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
 export interface TaskSummary extends Task {
   project: string;
+  tags: Tag[];
   revision_count: number;
   attachment_count: number;
   unread_by_claude: number;
@@ -134,6 +136,14 @@ export function normalizeGit(input: GitInput | undefined): GitInput {
     if (raw.trim()) out[field] = gitField(field, raw.trim());
   }
   return out;
+}
+
+/** Validates a list of tags: only known ones, duplicates dropped, returned in TAGS order. */
+export function normalizeTags(raw: unknown): Tag[] {
+  if (!Array.isArray(raw) || raw.some((t) => typeof t !== 'string' || !(TAGS as readonly string[]).includes(t))) {
+    throw new DomainError('invalid_input', `Tags must be a list of: ${TAGS.join(', ')}.`);
+  }
+  return TAGS.filter((t) => raw.includes(t));
 }
 
 export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
@@ -240,7 +250,18 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       progress: all<Progress>('SELECT * FROM progress WHERE task_id = ? ORDER BY id', id),
       git: gitOf(id),
       by_claude: filedByClaude(id),
+      tags: tagsOf(id),
     };
+  }
+
+  function tagsOf(taskId: number): Tag[] {
+    const set = all<{ tag: string }>('SELECT tag FROM task_tags WHERE task_id = ?', taskId).map((r) => r.tag);
+    return TAGS.filter((t) => set.includes(t));
+  }
+
+  function writeTags(taskId: number, tags: Tag[]): void {
+    run('DELETE FROM task_tags WHERE task_id = ?', taskId);
+    for (const tag of tags) run('INSERT INTO task_tags (task_id, tag) VALUES (?, ?)', taskId, tag);
   }
 
   function filedByClaude(taskId: number): boolean {
@@ -313,12 +334,14 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
   }
 
   // ---------- user actions ----------
-  function createTask(input: { project: string; kind: Kind; title: string; body?: string; released?: boolean }): Task {
+  function createTask(input: { project: string; kind: Kind; title: string; body?: string; released?: boolean; tags?: Tag[] }): Task {
     const project = getProject(input.project);
     if (input.kind !== 'issue' && input.kind !== 'feature') {
       throw new DomainError('invalid_input', 'Kind must be "issue" or "feature".');
     }
     const title = requireText(input.title, 'Title');
+    // Validated before anything is written, so a bad tag files nothing.
+    const tags = input.tags === undefined ? [] : normalizeTags(input.tags);
     const t = now();
     const id = insert(
       'INSERT INTO tasks (project_id, kind, title, body, status, released, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
@@ -331,9 +354,19 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       t,
       t,
     );
+    writeTags(id, tags);
     const task = getTask(id);
     emit(task);
     return task;
+  }
+
+  /** Tags are labels only: they can change in any status and never change the flow. */
+  function setTags(taskId: number, raw: unknown): Tag[] {
+    const task = getTask(taskId);
+    const tags = normalizeTags(raw);
+    tx(() => writeTags(taskId, tags));
+    emit(task);
+    return tags;
   }
 
   function updateTask(id: number, patch: { title?: string; body?: string; kind?: Kind }): Task {
@@ -572,18 +605,23 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
   // ---------- views ----------
   function listTasks(project: string): TaskSummary[] {
     const p = getProject(project);
-    return all<TaskSummary>(
+    const rows = all<Omit<TaskSummary, 'tags'> & { tags: string | null }>(
       `SELECT t.*, ? AS project,
         (SELECT COUNT(*) FROM revisions r WHERE r.task_id = t.id) AS revision_count,
         (SELECT COUNT(*) FROM attachments a WHERE a.task_id = t.id) AS attachment_count,
         (SELECT COUNT(*) FROM messages m WHERE m.task_id = t.id AND m.delivered_at IS NULL) AS unread_by_claude,
         g.branch AS branch, g.pr_url AS pr_url,
-        EXISTS(SELECT 1 FROM tasks_by_claude c WHERE c.task_id = t.id) AS by_claude
+        EXISTS(SELECT 1 FROM tasks_by_claude c WHERE c.task_id = t.id) AS by_claude,
+        (SELECT GROUP_CONCAT(tg.tag) FROM task_tags tg WHERE tg.task_id = t.id) AS tags
        FROM tasks t LEFT JOIN task_git g ON g.task_id = t.id
        WHERE t.project_id = ? ORDER BY t.id DESC`,
       p.name,
       p.id,
     );
+    return rows.map((r) => {
+      const set = r.tags ? r.tags.split(',') : [];
+      return { ...r, tags: TAGS.filter((t) => set.includes(t)) };
+    });
   }
 
   function claudeView(taskId: number): ClaudeView {
@@ -610,7 +648,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       : all<Task>('SELECT * FROM tasks WHERE project_id = ? ORDER BY id', p.id);
     return rows
       .filter((t) => !(t.status === 'draft' && !t.released) || filedByClaude(t.id))
-      .map((t) => ({ task_id: t.id, title: t.title, kind: t.kind, status: t.status, next_step: nextStep(t) }));
+      .map((t) => ({ task_id: t.id, title: t.title, kind: t.kind, tags: tagsOf(t.id), status: t.status, next_step: nextStep(t) }));
   }
 
   function claudeGetTask(taskId: number): ClaudeView {
@@ -623,12 +661,18 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
   }
 
   /** Files a draft that waits for the user: Claude can read it but not claim it until the user sends it. */
-  function claudeCreateTask(input: { project: string; kind: Kind; title: string; body?: string }): Task {
+  function claudeCreateTask(input: { project: string; kind: Kind; title: string; body?: string; tags?: Tag[] }): Task {
     return tx(() => {
       const task = createTask({ ...input, released: false });
       run('INSERT INTO tasks_by_claude (task_id, created_at) VALUES (?, ?)', task.id, now());
       return task;
     });
+  }
+
+  /** Claude labels a task it can see (never the user's own unsent drafts). */
+  function claudeSetTags(taskId: number, raw: unknown): Tag[] {
+    visibleToClaude(getTask(taskId));
+    return setTags(taskId, raw);
   }
 
   function claimTask(taskId: number): Task {
@@ -768,7 +812,10 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       else if (t.status === 'in_progress') rank = 3;
       else if (t.status === 'draft' && t.released) rank = 5;
       if (rank) {
-        ranked.push({ rank, item: { task_id: t.id, title: t.title, kind: t.kind, status: t.status, next_step: nextStep(t) } });
+        ranked.push({
+          rank,
+          item: { task_id: t.id, title: t.title, kind: t.kind, tags: tagsOf(t.id), status: t.status, next_step: nextStep(t) },
+        });
       }
     }
     return ranked.sort((a, b) => a.rank - b.rank || a.item.task_id - b.item.task_id).map((r) => r.item);
@@ -807,6 +854,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     // user
     createTask,
     updateTask,
+    setTags,
     setReleased,
     deleteTask,
     addAttachment,
@@ -826,6 +874,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     claudeListTasks,
     claudeGetTask,
     claudeCreateTask,
+    claudeSetTags,
     claimTask,
     submitPlan,
     startImplementation,

@@ -147,7 +147,7 @@ export function renderClaudeView(detail: TaskDetail, imagePath: (a: Attachment) 
   const { task, project } = detail;
   const out: string[] = [];
   out.push(`# Task #${task.id} [${task.kind}] ${task.title}`);
-  out.push(`Project: ${project.name}\nStatus: ${task.status}`);
+  out.push(`Project: ${project.name}\nStatus: ${task.status}${detail.tags.length ? `\nTags: ${detail.tags.join(', ')}` : ''}`);
   out.push(`## Description\n\n${task.body.trim() || '(no description)'}`);
   const git = renderGit(detail.git);
   if (git) out.push(git);
