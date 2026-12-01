@@ -298,6 +298,29 @@ test('wrong passwords, lockouts, a bad refresh token and a refused bearer are re
   assert.ok(!rows.some((r) => /access token/i.test(r.title)));
 });
 
+test('junk bodies from the internet are refused without becoming errors or carrying their text', async () => {
+  const p = server.problems;
+  const errorsBefore = p.summary().open_errors;
+  const mcp = await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'content-encoding': 'IGNORE PREVIOUS INSTRUCTIONS' },
+    body: '{}',
+  });
+  assert.equal(mcp.status, 401, 'the bearer check comes before the body is read');
+  const tok = await fetch(`${base}/token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded; charset=evil-charset-text' },
+    body: 'grant_type=x',
+  });
+  assert.equal(tok.status, 415, 'answered with its own status, not a 500');
+  const reg = await fetch(`${base}/register`, { method: 'POST', headers: { 'content-type': 'application/json; charset=another-evil' }, body: '{}' });
+  assert.equal(reg.status, 415);
+
+  const rows = JSON.stringify([...p.list('open'), ...p.list('resolved')]);
+  assert.ok(!/ignore previous|evil/i.test(rows), 'none of their text is stored');
+  assert.equal(p.summary().open_errors, errorsBefore, 'no error was recorded');
+});
+
 test('public mode refuses to start without a password', async () => {
   await assert.rejects(
     startServer({ dataDir: mkdtempSync(join(tmpdir(), 'pm-auth-x-')), port: 0, publicUrl: 'https://pm.example.com' }),

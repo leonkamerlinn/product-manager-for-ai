@@ -12,6 +12,7 @@ import { startServer } from '../server/app.ts';
 import { openDb } from '../server/db.ts';
 import { createDomain } from '../server/domain/tasks.ts';
 import { createMcpServer } from '../server/mcp.ts';
+import { errorHandler } from '../server/api.ts';
 import { createProblems, type Problem } from '../server/problems.ts';
 import { HelperUnavailableError } from '../server/helper.ts';
 
@@ -294,6 +295,7 @@ test('make it a task files a private draft tagged bug and links it', async () =>
   const ft = (await api('POST', `/api/problems/${fenced.id}/task`, { project: 'demo' })).data;
   const fbody = (await api('GET', `/api/tasks/${ft.task_id}`)).data.task.body as string;
   assert.match(fbody, /^``````$/m, 'the fence is longer than any run of backticks inside');
+  assert.match(fbody, /^``````\nFence test\n/m, 'the title is inside the block too');
 
   // A long title is cut to fit.
   server.problems.record({ level: 'error', source: 'server', message: 'L'.repeat(400) });
@@ -301,4 +303,42 @@ test('make it a task files a private draft tagged bug and links it', async () =>
   const t = (await api('POST', `/api/problems/${long.id}/task`, { project: 'demo' })).data;
   const title = (await api('GET', `/api/tasks/${t.task_id}`)).data.task.title as string;
   assert.ok(title.startsWith('Problem: LLL') && title.length <= 200);
+});
+
+test('a body the client sent wrong is a warning with a fixed message, answered with its own status', async () => {
+  const t = (await api('POST', '/api/tasks', { project: 'demo', kind: 'issue', title: 'Upload', released: false })).data;
+  const up = await fetch(`${base}/api/tasks/${t.id}/attachments`, {
+    method: 'POST',
+    headers: { 'content-type': 'image/png', 'content-encoding': 'made-up-encoding' },
+    body: PNG,
+  });
+  assert.equal(up.status, 415);
+  const mcpBad = await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json; charset=made-up-charset', accept: 'application/json, text/event-stream' },
+    body: '{}',
+  });
+  assert.equal(mcpBad.status, 415);
+  const rows = all().filter((p) => p.where === 'POST /api/tasks/:id/attachments' || p.where === 'POST /mcp');
+  assert.equal(rows.length, 2);
+  assert.ok(rows.every((r) => r.level === 'warning' && r.source === 'server'));
+  assert.ok(!JSON.stringify(rows).includes('made-up'), 'the client-chosen text is not stored');
+});
+
+test('an error after the response started closes it instead of leaving it hanging', () => {
+  const problems = createProblems(openDb(':memory:'));
+  let destroyed = false;
+  const res = {
+    headersSent: true,
+    destroy: () => {
+      destroyed = true;
+    },
+    status: () => {
+      throw new Error('must not answer twice');
+    },
+  };
+  const req = { method: 'GET', baseUrl: '/api', path: '/attachments/3/file', route: { path: '/attachments/:id/file' } };
+  errorHandler(problems)(new Error('read failed'), req as never, res as never, () => {});
+  assert.equal(destroyed, true);
+  assert.equal(problems.list('errors')[0].where, 'GET /api/attachments/:id/file');
 });
