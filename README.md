@@ -111,7 +111,7 @@ Run the server's own `work` prompt; it sends the same text. Its name comes from 
 4. **Reply.** **Request changes** or **Accept plan** first shows the exact text Claude will receive. If anything changes before you press send, the app refuses and shows you the new text. Accept needs every question answered.
 5. **Claude implements** only after `start_implementation` succeeds, which needs your acceptance. If the plan has to change midway, Claude submits a new revision and you accept again.
 
-   **Message Claude.** While Claude plans or builds a task, you can still write to it, for example to answer a question it asked in a progress note. Write in **Message Claude**, then **Send to Claude**. You see the exact text first, as with every reply. The task keeps its status. Claude can't miss the message:
+   **Message Claude.** While Claude plans or builds a task, you can still write to it, for example to answer a question it asked in a progress note. Write in **Message Claude**, press **Add to message**, then **Send to Claude**. You see the exact text first, as with every reply. The task keeps its status. Claude can't miss the message:
    - its next progress report returns the message to it;
    - a plan accepted but not started carries the message in its brief;
    - Claude can't submit a plan or hand in its work until it has read the message.

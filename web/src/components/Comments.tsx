@@ -12,6 +12,8 @@ interface Props {
   placeholder?: string;
   /** The button that adds a draft, e.g. "Add to message". */
   addLabel?: string;
+  /** The line under the form. */
+  footer?: string;
 }
 
 /** Draft comments, with screenshots. They go out with your next reply, and stay editable until then. */
@@ -22,6 +24,7 @@ export function Comments({
   label,
   placeholder = 'What should change, or what you disagree with',
   addLabel = 'Add comment',
+  footer = 'Comments and their screenshots are drafts until you send your reply.',
 }: Props) {
   const drafts = comments.filter((c) => !c.sent_message_id);
   const [text, setText] = useState('');
@@ -151,7 +154,7 @@ export function Comments({
           <input ref={inputRef} type="file" accept={ACCEPTED_IMAGES.join(',')} multiple hidden onChange={(e) => e.target.files && pick(e.target.files)} />
         </div>
       </form>
-      <p className="muted small">Comments and their screenshots are drafts until you send your reply.</p>
+      <p className="muted small">{footer}</p>
       {error && <p className="error">{error}</p>}
     </section>
   );
