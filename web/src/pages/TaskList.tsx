@@ -1,12 +1,15 @@
 import { useState } from 'react';
 import { api, useLoad, type TaskSummary } from '../api.ts';
 import { href } from '../App.tsx';
+import { areaOf } from '../areas.ts';
 import { ByClaudeTag, KindTag, StatusBadge } from '../components/Status.tsx';
+import { TagList } from '../components/Tags.tsx';
 import { BranchTag, PrLink } from '../components/Git.tsx';
+import { TAG_INFO, TAGS, type Tag } from '../../../server/domain/types.ts';
 
 type Filter = 'all' | 'issue' | 'feature';
 
-const GROUPS: { title: string; empty?: string; match: (t: TaskSummary) => boolean }[] = [
+const GROUPS: { title: string; match: (t: TaskSummary) => boolean }[] = [
   { title: 'Needs you', match: (t) => t.status === 'waiting_for_me' || t.status === 'needs_review' },
   {
     title: 'With Claude',
@@ -14,16 +17,48 @@ const GROUPS: { title: string; empty?: string; match: (t: TaskSummary) => boolea
   },
   { title: 'Drafts', match: (t) => t.status === 'draft' && !t.released },
   { title: 'Done', match: (t) => t.status === 'done' },
+  { title: 'Closed', match: (t) => t.status === 'closed' },
 ];
 
 export function TaskList({ project }: { project: string }) {
   const { data: tasks, error } = useLoad(() => api.tasks(project), [project]);
   const [filter, setFilter] = useState<Filter>('all');
+  const [tag, setTag] = useState<Tag | null>(null);
+  const [area, setArea] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
 
   if (error) return <p className="error">{error}</p>;
   if (!tasks) return <p className="muted">Loading…</p>;
 
-  const visible = tasks.filter((t) => filter === 'all' || t.kind === filter);
+  const areas = new Map<string, number>();
+  for (const t of tasks) {
+    const a = areaOf(t.title);
+    if (a) areas.set(a, (areas.get(a) ?? 0) + 1);
+  }
+  const areaList = [...areas].sort((a, b) => a[0].localeCompare(b[0]));
+  const activeArea = area && areas.has(area) ? area : null;
+
+  const visible = tasks.filter(
+    (t) =>
+      (filter === 'all' || t.kind === filter) &&
+      (!tag || t.tags.includes(tag)) &&
+      (!activeArea || areaOf(t.title) === activeArea),
+  );
+
+  async function sendAll(rows: TaskSummary[]) {
+    const n = rows.length;
+    if (!window.confirm(`Send ${n} draft${n === 1 ? '' : 's'} to Claude? Claude plans them in order.`)) return;
+    setSending(true);
+    setSendError(null);
+    try {
+      await api.releaseMany(rows.map((t) => t.id));
+    } catch (e) {
+      setSendError((e as Error).message);
+    } finally {
+      setSending(false);
+    }
+  }
 
   return (
     <section className="list-page">
@@ -45,6 +80,33 @@ export function TaskList({ project }: { project: string }) {
             {f === 'all' ? 'All' : f === 'issue' ? 'Issues' : 'Features'}
           </button>
         ))}
+        {areaList.length >= 2 && (
+          <select className="area-select" aria-label="Area" value={activeArea ?? ''} onChange={(e) => setArea(e.target.value || null)}>
+            <option value="">All areas</option>
+            {areaList.map(([a, n]) => (
+              <option key={a} value={a}>
+                {a} ({n})
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+      <div className="filters tag-filters" role="group" aria-label="Tag">
+        <button type="button" className={tag === null ? 'chip on' : 'chip'} aria-pressed={tag === null} onClick={() => setTag(null)}>
+          Any tag
+        </button>
+        {TAGS.map((t) => (
+          <button
+            key={t}
+            type="button"
+            className={tag === t ? 'chip on' : 'chip'}
+            aria-pressed={tag === t}
+            title={TAG_INFO[t].meaning}
+            onClick={() => setTag(tag === t ? null : t)}
+          >
+            {TAG_INFO[t].label}
+          </button>
+        ))}
       </div>
 
       {tasks.length === 0 && (
@@ -53,15 +115,24 @@ export function TaskList({ project }: { project: string }) {
           <p className="muted">Write an issue for a small fix or a feature for bigger work. Claude plans it and waits for your answers.</p>
         </div>
       )}
+      {tasks.length > 0 && visible.length === 0 && <p className="muted filters-empty">No tasks match these filters.</p>}
+      {sendError && <p className="error">{sendError}</p>}
 
       {GROUPS.map((g) => {
         const rows = visible.filter(g.match);
         if (!rows.length) return null;
         return (
           <div key={g.title} className={`group ${g.title === 'Needs you' ? 'group-you' : ''}`}>
-            <h2>
-              {g.title} <span className="muted">{rows.length}</span>
-            </h2>
+            <div className="group-head">
+              <h2>
+                {g.title} <span className="muted">{rows.length}</span>
+              </h2>
+              {g.title === 'Drafts' && (
+                <button type="button" className="button small" disabled={sending} onClick={() => sendAll(rows)}>
+                  {rows.length === 1 ? 'Send it to Claude' : `Send all ${rows.length} to Claude`}
+                </button>
+              )}
+            </div>
             <ul className="rows">
               {rows.map((t) => (
                 <li key={t.id}>
@@ -72,12 +143,13 @@ export function TaskList({ project }: { project: string }) {
                       {t.title}
                     </a>
                     <span className="row-meta">
+                      <TagList tags={t.tags} />
                       {t.by_claude ? <ByClaudeTag /> : null}
                       {t.branch && <BranchTag branch={t.branch} />}
                       {t.pr_url && <PrLink url={t.pr_url} />}
                       {t.attachment_count > 0 && <span title="Images">{t.attachment_count} img</span>}
                       {t.revision_count > 0 && <span title="Plan revisions">rev {t.revision_count}</span>}
-                      {t.unread_by_claude > 0 && <span className="unread">Claude hasn't read your reply</span>}
+                      {t.unread_by_claude > 0 && t.status !== 'closed' && <span className="unread">Claude hasn't read your reply</span>}
                     </span>
                     <StatusBadge status={t.status} released={!!t.released} />
                   </div>
