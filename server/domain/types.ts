@@ -23,8 +23,13 @@ export const TAG_INFO: Record<Tag, { label: string; meaning: string }> = {
   manual: { label: 'Manual', meaning: 'Only you can do it' },
 };
 export type RevisionState = 'open' | 'accepted' | 'changes_requested' | 'superseded';
-/** `note`: a message while Claude plans or builds; it doesn't change the status. */
-export type MessageKind = 'revise' | 'accept' | 'review_changes' | 'note';
+/**
+ * `note`: a message while Claude plans or builds; it doesn't change the status.
+ * `check` / `check_done`: the user asks Claude to check their test results without reopening the task;
+ * with `check_done` Claude may mark it done if everything looks right.
+ */
+export type MessageKind = 'revise' | 'accept' | 'review_changes' | 'note' | 'check' | 'check_done';
+export const CHECK_KINDS: readonly MessageKind[] = ['check', 'check_done'];
 export type ProgressKind = 'note' | 'review_summary';
 
 export interface Project {
@@ -142,6 +147,18 @@ export interface Message {
   delivered_at: string | null;
 }
 
+/** Claude's answer to a check request (finish_check). */
+export interface CheckAnswer {
+  message_id: number;
+  task_id: number;
+  /** 1: everything looks right; 0: Claude found a problem. */
+  ok: number;
+  note: string;
+  /** 1 when Claude marked the task done (the user allowed it). */
+  marked_done: number;
+  created_at: string;
+}
+
 export interface Progress {
   id: number;
   task_id: number;
@@ -191,6 +208,8 @@ export interface TaskDetail {
   tests: (TestStep & { result: TestResult | null })[];
   /** Screenshots on test steps and comments, sent or not. */
   reply_images: ReplyImage[];
+  /** Claude's answers to the user's check requests, oldest first. */
+  checks: CheckAnswer[];
 }
 
 export interface ActionItem {

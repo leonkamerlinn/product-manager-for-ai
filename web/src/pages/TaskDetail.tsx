@@ -65,6 +65,8 @@ const MSG_LABEL: Record<MessageKind, string> = {
   accept: 'You accepted the plan',
   review_changes: 'You requested changes after review',
   note: 'You sent a message',
+  check: 'You asked Claude to check',
+  check_done: 'You asked Claude to check and mark it done',
 };
 
 /** Local answer drafts, saved shortly after you stop typing. */

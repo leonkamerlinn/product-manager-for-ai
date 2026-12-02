@@ -20,6 +20,7 @@ import type {
   ActionItem,
   Answer,
   Attachment,
+  CheckAnswer,
   ClaudeView,
   Comment,
   GitContext,
@@ -44,7 +45,7 @@ import type {
   TestStep,
   TestStepInput,
 } from './types.ts';
-import { GIT_FIELDS, TAGS, TEST_OUTCOMES } from './types.ts';
+import { CHECK_KINDS, GIT_FIELDS, TAGS, TEST_OUTCOMES } from './types.ts';
 
 export type ErrorCode = 'not_found' | 'invalid_state' | 'invalid_input' | 'conflict';
 
@@ -88,6 +89,8 @@ export interface TaskSummary extends Task {
   by_claude: number;
   /** Steps in the round the user can still test (0 when there is none). */
   test_step_count: number;
+  /** The user asked Claude to check their results and Claude hasn't answered yet. */
+  checking: boolean;
 }
 
 export interface ProjectSummary extends Project {
@@ -249,6 +252,13 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     return one<{ n: number }>('SELECT COUNT(*) AS n FROM messages WHERE task_id = ? AND delivered_at IS NULL', taskId)!.n;
   }
 
+  /** The user's check request Claude hasn't answered: the task's latest message, when it is a check. */
+  function pendingCheck(taskId: number): Message | null {
+    const m = one<Message>('SELECT * FROM messages WHERE task_id = ? ORDER BY id DESC LIMIT 1', taskId);
+    if (!m || !CHECK_KINDS.includes(m.kind)) return null;
+    return one('SELECT 1 AS x FROM check_answers WHERE message_id = ?', m.id) ? null : m;
+  }
+
   function gitOf(taskId: number): GitContext | null {
     const row = one<GitContext>(
       'SELECT branch, worktree_path, pr_url, commit_sha, updated_at FROM task_git WHERE task_id = ?',
@@ -293,6 +303,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       closed: one<{ reason: string; closed_at: string }>('SELECT reason, closed_at FROM task_closed WHERE task_id = ?', id) ?? null,
       tests: stepsOf(id),
       reply_images: all<ReplyImage>('SELECT * FROM reply_images WHERE task_id = ? ORDER BY id', id),
+      checks: all<CheckAnswer>('SELECT * FROM check_answers WHERE task_id = ? ORDER BY message_id', id),
     };
   }
 
@@ -381,6 +392,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       latestRevisionNumber: latest.n,
       hasUnreadMessages: !inView && unreadCount(task.id) > 0,
       nextQuestionNumber: lastQuestionNumber(task.id) + 1,
+      check: task.status === 'needs_review' ? ((pendingCheck(task.id)?.kind as 'check' | 'check_done' | undefined) ?? null) : null,
     });
   }
 
@@ -757,6 +769,18 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     const comments = all<Comment>('SELECT * FROM comments WHERE task_id = ? AND sent_message_id IS NULL ORDER BY id', taskId);
     const images = all<ReplyImage>('SELECT * FROM reply_images WHERE task_id = ? AND sent_message_id IS NULL ORDER BY id', taskId);
     const imagesOf = (pick: (i: ReplyImage) => boolean) => images.filter(pick);
+    /** The round of steps with the user's results and screenshots, as the message shows it. */
+    const roundOf = (steps: TestStep[]): NonNullable<MessageParts['tests']> => {
+      const results = new Map(stepsOf(taskId).map((s) => [s.id, s.result]));
+      return {
+        round: steps[0].round,
+        steps: steps.map((s) => {
+          const r = results.get(s.id) ?? null;
+          const shots = imagesOf((i) => i.step_id === s.id);
+          return { idx: s.idx, action: s.action, expected: s.expected, outcome: r?.outcome ?? null, note: r?.note ?? '', images: shots.map(imageRef) };
+        }),
+      };
+    };
     const blockers: string[] = [];
     let qa: QA[] = [];
     let revision: RevisionDetail | undefined;
@@ -783,21 +807,32 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       } else if (!comments.length) {
         blockers.push('Write a message first.');
       }
+    } else if (CHECK_KINDS.includes(kind)) {
+      // The user asks Claude to check their results; the task stays with the user.
+      const steps = task.status === 'needs_review' ? currentSteps(taskId) : [];
+      if (task.status !== 'needs_review') {
+        blockers.push('Claude can check your results once it has handed in its work.');
+      } else {
+        if (pendingCheck(taskId)) blockers.push("Claude hasn't answered your last check yet.");
+        if (steps.length) {
+          tests = roundOf(steps);
+          stepIds = steps.map((s) => s.id);
+          if (tests.steps.some((s) => s.outcome === 'fail')) {
+            blockers.push("A step doesn't work. Use Send results to Claude so it can plan a fix.");
+          } else if (!comments.length && !tests.steps.some((s) => s.outcome)) {
+            blockers.push('Mark the steps you tested first.');
+          }
+        } else if (!comments.length) {
+          blockers.push('Add a comment or a screenshot for Claude to check.');
+        }
+      }
     } else {
       revision = latest;
       const steps = task.status === 'needs_review' ? currentSteps(taskId) : [];
       if (task.status !== 'needs_review') {
         blockers.push('Changes can be requested once Claude submits its work for review.');
       } else if (steps.length) {
-        const results = new Map(stepsOf(taskId).map((s) => [s.id, s.result]));
-        tests = {
-          round: steps[0].round,
-          steps: steps.map((s) => {
-            const r = results.get(s.id) ?? null;
-            const shots = imagesOf((i) => i.step_id === s.id);
-            return { idx: s.idx, action: s.action, expected: s.expected, outcome: r?.outcome ?? null, note: r?.note ?? '', images: shots.map(imageRef) };
-          }),
-        };
+        tests = roundOf(steps);
         stepIds = steps.map((s) => s.id);
         // A failure, a skip, a note or a screenshot is something Claude should hear about.
         const worthSending = tests.steps.some((s) => s.outcome === 'fail' || s.outcome === 'skip' || s.note.trim() || s.images.length);
@@ -878,7 +913,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
   // ---------- views ----------
   function listTasks(project: string): TaskSummary[] {
     const p = getProject(project);
-    const rows = all<Omit<TaskSummary, 'tags'> & { tags: string | null }>(
+    const rows = all<Omit<TaskSummary, 'tags' | 'checking'> & { tags: string | null; checking: number }>(
       `SELECT t.*, ? AS project,
         (SELECT COUNT(*) FROM revisions r WHERE r.task_id = t.id) AS revision_count,
         (SELECT COUNT(*) FROM attachments a WHERE a.task_id = t.id) AS attachment_count,
@@ -887,7 +922,11 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
         EXISTS(SELECT 1 FROM tasks_by_claude c WHERE c.task_id = t.id) AS by_claude,
         (SELECT GROUP_CONCAT(tg.tag) FROM task_tags tg WHERE tg.task_id = t.id) AS tags,
         (SELECT COUNT(*) FROM test_steps s WHERE s.task_id = t.id AND s.sent_message_id IS NULL
-           AND s.round = (SELECT MAX(round) FROM test_steps s2 WHERE s2.task_id = t.id)) AS test_step_count
+           AND s.round = (SELECT MAX(round) FROM test_steps s2 WHERE s2.task_id = t.id)) AS test_step_count,
+        (t.status = 'needs_review' AND EXISTS (
+           SELECT 1 FROM messages m WHERE m.id = (SELECT MAX(id) FROM messages m2 WHERE m2.task_id = t.id)
+             AND m.kind IN ('check', 'check_done')
+             AND NOT EXISTS (SELECT 1 FROM check_answers c WHERE c.message_id = m.id))) AS checking
        FROM tasks t LEFT JOIN task_git g ON g.task_id = t.id
        WHERE t.project_id = ? ORDER BY t.id DESC`,
       p.name,
@@ -895,7 +934,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     );
     return rows.map((r) => {
       const set = r.tags ? r.tags.split(',') : [];
-      return { ...r, tags: TAGS.filter((t) => set.includes(t)) };
+      return { ...r, tags: TAGS.filter((t) => set.includes(t)), checking: !!r.checking };
     });
   }
 
@@ -1144,6 +1183,38 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     return getTask(taskId);
   }
 
+  /**
+   * Claude's answer to the user's check request. With ok on a check_done (the user ticked "Claude may
+   * mark it done"), the task is done; otherwise it stays with the user.
+   */
+  function finishCheck(taskId: number, ok: boolean, note: string): { task: Task; markedDone: boolean } {
+    const task = getTask(taskId);
+    visibleToClaude(task);
+    notClosed(task);
+    requireStatus(task, ['needs_review'], 'A check can be answered only while the task waits for the user');
+    const check = pendingCheck(taskId);
+    if (!check) throw new DomainError('invalid_state', `There is no check request waiting on task ${taskId}.`);
+    if (!check.delivered_at) {
+      throw new DomainError('invalid_state', `Call get_task first: it shows the user's results and screenshots for task ${taskId}.`);
+    }
+    const text = requireText(note, 'Note');
+    const markedDone = ok && check.kind === 'check_done';
+    tx(() => {
+      run(
+        'INSERT INTO check_answers (message_id, task_id, ok, note, marked_done, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        check.id,
+        taskId,
+        ok ? 1 : 0,
+        text,
+        markedDone ? 1 : 0,
+        now(),
+      );
+      if (markedDone) setStatus(task, 'done');
+    });
+    emit(task);
+    return { task: getTask(taskId), markedDone };
+  }
+
   function actionable(project: string): ActionItem[] {
     const p = getProject(project);
     const tasks = all<Task>('SELECT * FROM tasks WHERE project_id = ? ORDER BY id', p.id);
@@ -1154,6 +1225,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       else if (t.status === 'plan_accepted') rank = 2;
       else if (t.status === 'in_progress') rank = unreadCount(t.id) > 0 ? 1 : 3;
       else if (t.status === 'draft' && t.released) rank = 5;
+      else if (t.status === 'needs_review' && pendingCheck(t.id)) rank = 1;
       if (rank) {
         ranked.push({
           rank,
@@ -1230,6 +1302,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     startImplementation,
     reportProgress,
     submitForReview,
+    finishCheck,
     actionable,
     waitForActivity,
   };
