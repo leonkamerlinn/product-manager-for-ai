@@ -1016,6 +1016,7 @@ test('ask claude to check: results freeze, the status stays, claude finds it fir
   const first = d.actionable('demo')[0];
   assert.equal(first.task_id, t.id, 'a check request comes first');
   assert.match(first.next_step, /finish_check/);
+  assert.match(first.next_step, /If you have no finish_check tool, stop and tell the user to reconnect/);
   assert.doesNotMatch(first.next_step, /mark it done/);
 
   assert.match(String(captureError(() => d.finishCheck(t.id, true, 'Looks right.'))), /get_task/, 'Claude looks before it answers');
@@ -1062,21 +1063,50 @@ test('check blockers: a failure, nothing marked, a pending check, or no work han
   const t = inProgress(d);
   assert.match(d.previewMessage(t.id, 'check').blockers.join(), /once it has handed in its work/);
   d.submitForReview(t.id, 'done', undefined, STEPS);
-  assert.deepEqual(d.previewMessage(t.id, 'check').blockers, ['Mark the steps you tested first.']);
+  assert.deepEqual(d.previewMessage(t.id, 'check').blockers, [EVERY_STEP]);
   const steps = d.getTaskDetail(t.id).tests;
   d.saveTestResult(steps[0].id, { outcome: 'fail', note: 'No e-mail' });
   assert.match(d.previewMessage(t.id, 'check').blockers.join(), /A step doesn't work\. Use Send results to Claude/);
   assert.equal(errorCode(() => sendCheck(d, t.id)), 'invalid_state');
-  d.saveTestResult(steps[0].id, { outcome: 'pass' });
+  for (const s of steps) d.saveTestResult(s.id, { outcome: 'pass' });
   sendCheck(d, t.id);
   d.addComment(t.id, 'And this one?');
   assert.match(d.previewMessage(t.id, 'check').blockers.join(), /hasn't answered your last check yet/);
 
   const plain = inProgress(d, 'No steps');
   d.submitForReview(plain.id, 'done');
-  assert.deepEqual(d.previewMessage(plain.id, 'check').blockers, ['Add a comment or a screenshot for Claude to check.']);
+  assert.deepEqual(d.previewMessage(plain.id, 'check').blockers, ['Add a comment for Claude to check. You can attach screenshots to it.']);
   d.addComment(plain.id, 'Does this screenshot look right?');
   assert.deepEqual(d.previewMessage(plain.id, 'check').blockers, []);
+});
+
+const EVERY_STEP = "Mark every step (Works, Doesn't work or Skip) before asking Claude to check.";
+
+test('a check waits until every step is marked, so nothing untested gets frozen', () => {
+  const d = setup();
+  const t = inProgress(d);
+  d.submitForReview(t.id, 'done', undefined, STEPS);
+  const steps = d.getTaskDetail(t.id).tests;
+  d.addComment(t.id, 'Is the header supposed to be blue?');
+  assert.deepEqual(d.previewMessage(t.id, 'check_done').blockers, [EVERY_STEP], 'a comment does not stand in for untested steps');
+  d.saveTestResult(steps[0].id, { outcome: 'pass' });
+  d.saveTestResult(steps[1].id, { outcome: null, note: 'Looked fine' });
+  assert.deepEqual(d.previewMessage(t.id, 'check').blockers, [EVERY_STEP], 'a note alone is not a result');
+  d.saveTestResult(steps[1].id, { outcome: 'skip' });
+  d.saveTestResult(steps[2].id, { outcome: 'pass' });
+  assert.deepEqual(d.previewMessage(t.id, 'check').blockers, []);
+});
+
+test('a task claude is checking does not count as needing the user', () => {
+  const d = setup();
+  const t = testedTask(d);
+  const needsYou = () => d.listProjects().find((p) => p.name === 'demo')!.needs_you;
+  assert.equal(needsYou(), 1);
+  sendCheck(d, t.id);
+  assert.equal(needsYou(), 0, 'Claude is checking it');
+  d.claudeGetTask(t.id);
+  d.finishCheck(t.id, false, 'Step 2 looks off.');
+  assert.equal(needsYou(), 1, 'back with the user after the answer');
 });
 
 test('a check request ends when the user decides first', () => {
