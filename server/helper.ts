@@ -38,9 +38,10 @@ export interface HelperResult {
 export type HelperRunner = (call: HelperCall) => Promise<HelperResult>;
 
 export const HELPER_SYSTEM_PROMPT = `You are the helper inside the user's product-management app.
-Claude Code (a coding agent) wrote a plan for a software task and asked the user questions.
+Claude Code (a coding agent) wrote a plan for a software task and may have asked the user questions.
 Your job: help the user understand the plan and the questions, and help them decide.
 You cannot send anything to Claude Code. The user writes and sends the final answer themselves.
+If the user's point would need the plan changed, tell them to write a comment and press Request changes; you cannot change the plan.
 Use plain, simple language and stay short. Do not invent facts about the codebase beyond the context; say when something is unclear.`;
 
 export function buildHelperPrompt(domain: Domain, taskId: number, req: HelperRequest): { prompt: string; images: HelperImage[] } {
@@ -49,6 +50,10 @@ export function buildHelperPrompt(domain: Domain, taskId: number, req: HelperReq
   const open = detail.revisions.find((r) => r.state === 'open') ?? detail.revisions.at(-1);
   const question = req.questionId ? open?.questions.find((q) => q.id === req.questionId) : undefined;
   if (req.questionId && !question) throw new DomainError('not_found', 'That question is not part of the current plan.');
+  if (!question) {
+    if (!open) throw new DomainError('invalid_input', 'There is no plan yet.');
+    if (req.mode === 'suggest') throw new DomainError('invalid_input', 'Suggest an answer needs a question.');
+  }
 
   const parts: string[] = [];
   parts.push('Below is the task exactly as Claude Code sees it.\n\n<task_context>\n' + view.text + '\n</task_context>');
@@ -66,7 +71,7 @@ export function buildHelperPrompt(domain: Domain, taskId: number, req: HelperReq
     );
   }
 
-  const qLabel = question ? `Q${question.idx} ("${question.text}")` : 'the plan';
+  const qLabel = question ? `Q${question.idx} ("${question.text}")` : `plan revision ${open!.number}`;
   if (req.history?.length) {
     parts.push(
       '<conversation_so_far>\n' +
@@ -75,7 +80,11 @@ export function buildHelperPrompt(domain: Domain, taskId: number, req: HelperReq
     );
   }
 
-  if (req.mode === 'explain') {
+  if (req.mode === 'explain' && !question) {
+    parts.push(
+      `Explain ${qLabel} in plain words: what Claude will change and in what order, what the user will notice when it is done, and any risks or open points worth asking Claude about before accepting. Under 250 words.`,
+    );
+  } else if (req.mode === 'explain') {
     parts.push(
       `Explain ${qLabel} in plain words: what is being decided, why it matters for this task, what each option means in practice, and what you would weigh. Under 200 words.`,
     );

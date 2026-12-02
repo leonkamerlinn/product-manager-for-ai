@@ -189,6 +189,52 @@ async function taskWithQuestion() {
   return { taskId: t.id as number, questionId: q.id as number };
 }
 
+async function taskWithPlan() {
+  await mcp.callTool({ name: 'register_project', arguments: { name: 'helper-demo' } });
+  const t = (await api('POST', '/api/tasks', { project: 'helper-demo', kind: 'feature', title: 'P', body: 'x', released: true })).data;
+  await mcp.callTool({ name: 'claim_task', arguments: { task_id: t.id } });
+  await mcp.callTool({ name: 'submit_plan', arguments: { task_id: t.id, plan: 'Add a cache to the list' } });
+  return t.id as number;
+}
+
+test('explaining a plan without questions asks for a plan walkthrough', async () => {
+  const taskId = await taskWithPlan();
+  const r = await api('POST', `/api/tasks/${taskId}/helper`, { mode: 'explain' });
+  assert.equal(r.status, 200);
+  assert.match(lastCall!.prompt, /plan revision 1/);
+  assert.match(lastCall!.prompt, /what Claude will change/i);
+  assert.match(lastCall!.prompt, /Add a cache to the list/);
+  assert.doesNotMatch(lastCall!.prompt, /what each option means/);
+});
+
+test('asking about the plan sends the user\'s question', async () => {
+  const taskId = await taskWithPlan();
+  const r = await api('POST', `/api/tasks/${taskId}/helper`, { mode: 'ask', message: 'Why a cache?' });
+  assert.equal(r.status, 200);
+  assert.match(lastCall!.prompt, /The user asks about plan revision 1:\nWhy a cache\?/);
+});
+
+test('suggest needs a question and never reaches the model', async () => {
+  const taskId = await taskWithPlan();
+  lastCall = null;
+  const r = await api('POST', `/api/tasks/${taskId}/helper`, { mode: 'suggest' });
+  assert.equal(r.status, 400);
+  assert.equal(r.data.message, 'Suggest an answer needs a question.');
+  assert.equal(lastCall, null);
+});
+
+test('a task with no plan yet is refused before the model is called', async () => {
+  await mcp.callTool({ name: 'register_project', arguments: { name: 'helper-demo' } });
+  const t = (await api('POST', '/api/tasks', { project: 'helper-demo', kind: 'issue', title: 'N', body: 'x', released: true })).data;
+  lastCall = null;
+  for (const body of [{ mode: 'explain' }, { mode: 'ask', message: 'What?' }]) {
+    const r = await api('POST', `/api/tasks/${t.id}/helper`, body);
+    assert.equal(r.status, 400);
+    assert.equal(r.data.message, 'There is no plan yet.');
+  }
+  assert.equal(lastCall, null);
+});
+
 test('the models route lists the offered models and the default', async () => {
   const r = await api('GET', '/api/helper/models');
   assert.equal(r.status, 200);
