@@ -107,7 +107,7 @@ Run the server's own `work` prompt; it sends the same text. Its name comes from 
 
    Claude can file tasks too (`create_task`), for open questions or follow-ups it finds. They arrive as drafts marked **by Claude**; send, edit or delete them like your own. Claude can read the drafts it filed but can't plan them until you send them, and it never sees yours.
 2. **Claude plans.** It claims the task, reads it and its screenshots, looks at the code without changing it, and submits a plan with the questions it can't decide itself.
-3. **You review.** Answer the questions and add comments. If a question is unclear, use **Explain this question** or **Suggest an answer**. The helper sees the whole task and plan, but nothing it writes is sent anywhere. **Use as my answer** copies a suggestion into your answer box, where you can still edit it.
+3. **You review.** Answer the questions and add comments. If a question is unclear, use **Explain this question** or **Suggest an answer**. To understand the plan itself, with or without questions, use **Explain this plan** or **Ask about the plan** under it; the plan stays waiting for you. The helper sees the whole task and plan, but nothing it writes is sent anywhere. **Use as my answer** copies a suggestion into your answer box, where you can still edit it.
 4. **Reply.** **Request changes** or **Accept plan** first shows the exact text Claude will receive. If anything changes before you press send, the app refuses and shows you the new text. Accept needs every question answered.
 
    **Questions about the plan.** Write the question as a comment and press **Request changes**. Claude answers under **What changed** in the next revision and changes the plan only where its answer requires it.

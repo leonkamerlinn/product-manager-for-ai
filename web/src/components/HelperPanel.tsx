@@ -12,9 +12,12 @@ interface Turn {
 
 interface Props {
   taskId: number;
-  questionId: number;
-  start: 'explain' | 'suggest';
-  onUse: (answer: string) => void;
+  /** The question to help with. Without one, the helper is about the whole plan. */
+  questionId?: number;
+  /** The first request, sent on open. `null` waits for the user's own question. */
+  start: 'explain' | 'suggest' | null;
+  /** Copies a suggested answer into the answer box (questions only). */
+  onUse?: (answer: string) => void;
   onClose: () => void;
 }
 
@@ -56,7 +59,7 @@ function usageLine(t: Turn): string | null {
   return parts.join(' · ');
 }
 
-/** Explains a question or drafts an answer. Lives only in the browser; nothing here is sent to Claude. */
+/** Explains a question or the plan, or drafts an answer. Lives only in the browser; nothing here is sent to Claude. */
 export function HelperPanel({ taskId, questionId, start, onUse, onClose }: Props) {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [busy, setBusy] = useState(false);
@@ -65,6 +68,7 @@ export function HelperPanel({ taskId, questionId, start, onUse, onClose }: Props
   const [models, setModels] = useState<HelperModels | null>(null);
   const [model, setModel] = useState<string | undefined>(storedModel);
   const startedRef = useRef(false);
+  const inputRef = useRef<HTMLInputElement>(null);
   const inflight = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -111,7 +115,8 @@ export function HelperPanel({ taskId, questionId, start, onUse, onClose }: Props
   useEffect(() => {
     if (startedRef.current) return;
     startedRef.current = true;
-    void ask(start);
+    if (start) void ask(start);
+    else inputRef.current?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -160,7 +165,7 @@ export function HelperPanel({ taskId, questionId, start, onUse, onClose }: Props
           </p>
         ) : (
           <div key={i} className="helper-reply">
-            {t.answer ? (
+            {t.answer && onUse ? (
               <>
                 <div className="suggestion">
                   <Markdown>{t.answer}</Markdown>
@@ -186,14 +191,26 @@ export function HelperPanel({ taskId, questionId, start, onUse, onClose }: Props
         </p>
       )}
       {error && <p className="error">{error}</p>}
+      {start === null && !turns.length && !busy && (
+        <p className="muted small">Ask anything about the plan: why Claude chose it, what it changes, what you will notice.</p>
+      )}
       <form className="helper-ask" onSubmit={followUp}>
-        <input value={input} onChange={(e) => setInput(e.target.value)} placeholder="Ask a follow-up" disabled={busy} />
+        <input
+          ref={inputRef}
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          placeholder={turns.length || questionId ? 'Ask a follow-up' : 'Ask about the plan'}
+          aria-label={questionId ? 'Ask the helper' : 'Ask about the plan'}
+          disabled={busy}
+        />
         <button type="submit" className="button small" disabled={busy || !input.trim()}>
           Ask
         </button>
-        <button type="button" className="button small" disabled={busy} onClick={() => ask('suggest')}>
-          Suggest an answer
-        </button>
+        {questionId !== undefined && (
+          <button type="button" className="button small" disabled={busy} onClick={() => ask('suggest')}>
+            Suggest an answer
+          </button>
+        )}
       </form>
     </div>
   );
