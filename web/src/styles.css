@@ -771,13 +771,21 @@ textarea:focus {
 .md pre code {
   padding: 0;
 }
+/* A table wraps between words only. When it still doesn't fit (a phone), it scrolls sideways
+   instead of splitting words letter by letter, which .md's overflow-wrap: anywhere would do.
+   contain: inline-size keeps a long unbreakable cell (a URL) from widening the page. */
 .md table {
   border-collapse: collapse;
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  contain: inline-size;
 }
 .md th,
 .md td {
   border: 1px solid var(--line);
   padding: 4px 8px;
+  overflow-wrap: normal;
 }
 .images {
   display: flex;
