@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createOpenRouter, type OpenRouterProvider } from '@openrouter/ai-sdk-provider';
 import { generateText, type FilePart, type TextPart } from 'ai';
 import type { Domain } from './domain/tasks.ts';
+import type { Status } from './domain/types.ts';
 import { DomainError } from './domain/tasks.ts';
 import { listPriceUsd, type HelperModel } from './helperModels.ts';
 
@@ -41,8 +42,24 @@ export const HELPER_SYSTEM_PROMPT = `You are the helper inside the user's produc
 Claude Code (a coding agent) wrote a plan for a software task and may have asked the user questions.
 Your job: help the user understand the plan and the questions, and help them decide.
 You cannot send anything to Claude Code. The user writes and sends the final answer themselves.
-If the user's point would need the plan changed, tell them to write a comment and press Request changes; you cannot change the plan.
+If the user's point would need the plan or the work changed, tell them how to tell Claude (the prompt says how, for the task's current status); you cannot change anything yourself.
 Use plain, simple language and stay short. Do not invent facts about the codebase beyond the context; say when something is unclear.`;
+
+/** What the task page offers right now to tell Claude something, in the page's own words. */
+function howToTellClaude(status: Status): string {
+  switch (status) {
+    case 'waiting_for_me':
+      return 'write a comment on the plan and press Request changes';
+    case 'planning':
+    case 'plan_accepted':
+    case 'in_progress':
+      return 'write it under Message Claude, press Add to message, then Send to Claude';
+    case 'needs_review':
+      return 'write what needs to change and press Request changes (or Send results to Claude when there are test steps)';
+    default:
+      return 'this task is finished, so add a new task for it';
+  }
+}
 
 export function buildHelperPrompt(domain: Domain, taskId: number, req: HelperRequest): { prompt: string; images: HelperImage[] } {
   const view = domain.claudeView(taskId);
@@ -71,6 +88,8 @@ export function buildHelperPrompt(domain: Domain, taskId: number, req: HelperReq
     );
   }
 
+  parts.push(`How the user can tell Claude something now: ${howToTellClaude(detail.task.status)}.`);
+
   const qLabel = question ? `Q${question.idx} ("${question.text}")` : `plan revision ${open!.number}`;
   if (req.history?.length) {
     parts.push(
@@ -82,7 +101,9 @@ export function buildHelperPrompt(domain: Domain, taskId: number, req: HelperReq
 
   if (req.mode === 'explain' && !question) {
     parts.push(
-      `Explain ${qLabel} in plain words: what Claude will change and in what order, what the user will notice when it is done, and any risks or open points worth asking Claude about before accepting. Under 250 words.`,
+      `Explain ${qLabel} in plain words: what Claude will change and in what order, what the user will notice when it is done, and any risks or open points worth ${
+        detail.task.status === 'waiting_for_me' ? 'asking Claude about before accepting' : 'raising with Claude'
+      }. Under 250 words.`,
     );
   } else if (req.mode === 'explain') {
     parts.push(
