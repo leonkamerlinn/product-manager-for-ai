@@ -195,7 +195,7 @@ pre {
   background: var(--danger);
 }
 .main {
-  max-width: 1240px;
+  max-width: 1600px;
   margin: 0 auto;
   padding: 28px 24px 80px;
 }
@@ -747,8 +747,11 @@ textarea:focus {
 .changes h3 {
   font-size: 0.85rem;
 }
+/* Text keeps a readable line length; tables and code use the whole width. */
 .md {
   overflow-wrap: anywhere;
+}
+.md > :not(table, pre) {
   max-width: 78ch;
 }
 .md > :first-child {
@@ -786,6 +789,40 @@ textarea:focus {
   border: 1px solid var(--line);
   padding: 4px 8px;
   overflow-wrap: normal;
+}
+/* On a phone a table is one column: a card per row, each value under its column name
+   (data-label, from tableLabels.ts). The inline text-align from Markdown column alignment
+   would scatter the values, hence !important. */
+@media (max-width: 600px) {
+  .md thead {
+    display: none;
+  }
+  .md tbody,
+  .md tr,
+  .md td {
+    display: block;
+  }
+  .md tr {
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 6px 12px;
+  }
+  .md tr + tr {
+    margin-top: 8px;
+  }
+  .md td {
+    border: 0;
+    padding: 5px 0;
+    overflow-wrap: anywhere;
+    text-align: left !important;
+  }
+  .md td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--muted);
+  }
 }
 .images {
   display: flex;
