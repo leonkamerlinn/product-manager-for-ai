@@ -112,6 +112,17 @@ export function renderMessage(kind: MessageKind, parts: MessageParts): string {
       'Message from the user about this task. Take it into account before you continue. If it changes a plan the user already accepted, call submit_plan with a new revision and stop until the user accepts it.',
     );
     out.push(`## Message\n\n${renderComments(parts.comments)}`);
+  } else if (kind === 'check' || kind === 'check_done') {
+    out.push(
+      'The user tested your work and asks you to check their results. They did not ask for changes. Look at each result, note and screenshot (the screenshots are attached in get_task). Do not change any code for this task. Then call finish_check: ok true if everything matches what the user should see, or ok false with what looks wrong.',
+    );
+    out.push(
+      kind === 'check_done'
+        ? 'The user allows you to mark the task done: finish_check with ok true marks it done.'
+        : 'The user marks the task done themselves.',
+    );
+    if (parts.tests) out.push(renderTests(parts.tests));
+    if (parts.comments.length) out.push(`## Comments\n\n${renderComments(parts.comments)}`);
   } else {
     out.push(parts.tests ? 'Test results from the user: changes requested.' : 'Review of your implementation: changes requested.');
     out.push(
@@ -134,6 +145,8 @@ export interface NextStepInput {
   latestRevisionNumber: number | null;
   hasUnreadMessages: boolean;
   nextQuestionNumber: number;
+  /** The kind of the user's unanswered check request, if any. */
+  check?: 'check' | 'check_done' | null;
 }
 
 export function nextStepFor(s: NextStepInput): string {
@@ -166,6 +179,12 @@ export function nextStepFor(s: NextStepInput): string {
       }
       return 'Implement the accepted plan. Use report_progress for milestones and submit_for_review when done. If the plan must change, call submit_plan with a new revision and stop implementing until it is accepted.';
     case 'needs_review':
+      if (s.check) {
+        return (
+          'The user asks you to check their test results. Call get_task to see them and the screenshots, then call finish_check with ok and a note. Do not change any code.' +
+          (s.check === 'check_done' ? ' The user allows you to mark it done: finish_check with ok true does that.' : '')
+        );
+      }
       return 'Waiting for the user to test your work. Do not change anything.';
     case 'done':
       return 'Done. Nothing to do.';
@@ -263,6 +282,14 @@ export function renderClaudeView(
   for (const p of detail.progress) {
     const label = p.kind === 'review_summary' ? 'Your review summary' : 'Your progress note';
     items.push({ at: p.created_at, order: 2, text: `### ${label}, ${p.created_at}\n\n${p.text}` });
+  }
+  for (const c of detail.checks) {
+    const verdict = c.ok ? 'looks right' : 'found a problem';
+    items.push({
+      at: c.created_at,
+      order: 2,
+      text: `### Your check of the user's results: ${verdict}${c.marked_done ? ' (you marked it done)' : ''}, ${c.created_at}\n\n${c.note}`,
+    });
   }
   for (const round of new Set(detail.tests.map((s) => s.round))) {
     const steps = detail.tests.filter((s) => s.round === round);

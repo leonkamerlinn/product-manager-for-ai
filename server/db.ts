@@ -156,6 +156,16 @@ CREATE TABLE IF NOT EXISTS reply_images (
   CHECK ((step_id IS NULL) <> (comment_id IS NULL))
 );
 
+-- Claude's answer to "Ask Claude to check" (message kinds check and check_done), one per check.
+CREATE TABLE IF NOT EXISTS check_answers (
+  message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  ok INTEGER NOT NULL,
+  note TEXT NOT NULL,
+  marked_done INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
 -- Public mode only (PM_PUBLIC_URL): OAuth for MCP clients, and the owner's browser sessions.
 -- Codes, tokens and session ids are stored as SHA-256 hashes; expires_at is in epoch seconds.
 CREATE TABLE IF NOT EXISTS oauth_clients (

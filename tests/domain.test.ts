@@ -23,6 +23,17 @@ function errorCode(fn: () => unknown): string | undefined {
   return undefined;
 }
 
+/** The message of the DomainError fn throws, or undefined. */
+function captureError(fn: () => unknown): string | undefined {
+  try {
+    fn();
+  } catch (e) {
+    if (e instanceof DomainError) return e.message;
+    throw e;
+  }
+  return undefined;
+}
+
 type D = ReturnType<typeof setup>;
 
 function queuedTask(d: D, title = 'Fix login button') {
@@ -967,4 +978,120 @@ test('a message previewed while claude builds is refused once claude hands the t
   assert.equal(after.messages.filter((m) => m.kind === 'note').length, 0);
   assert.equal(after.comments[0].sent_message_id, null, 'the draft goes out with the next reply instead');
   assert.match(d.previewMessage(t.id, 'review_changes').body, /One more thing/);
+});
+
+// ---------- ask Claude to check ----------
+
+/** A task handed in with test steps, every step passed, a screenshot on step 1. */
+function testedTask(d: D, title = 'Site-down alert') {
+  const t = inProgress(d, title);
+  d.submitForReview(t.id, 'Alerts are on', undefined, STEPS);
+  const steps = d.getTaskDetail(t.id).tests;
+  for (const s of steps) d.saveTestResult(s.id, { outcome: 'pass' });
+  d.addReplyImage({ stepId: steps[0].id }, png('alert-mail.png'));
+  return t;
+}
+
+function sendCheck(d: D, taskId: number, kind: 'check' | 'check_done' = 'check') {
+  return d.sendMessage(taskId, kind, d.previewMessage(taskId, kind).hash);
+}
+
+test('ask claude to check: results freeze, the status stays, claude finds it first and answers', () => {
+  const d = setup();
+  const t = testedTask(d);
+  const preview = d.previewMessage(t.id, 'check');
+  assert.deepEqual(preview.blockers, []);
+  assert.match(preview.body, /asks you to check their results/);
+  assert.match(preview.body, /The user marks the task done themselves\./);
+  assert.match(preview.body, /alert-mail\.png/);
+
+  const msg = sendCheck(d, t.id);
+  const detail = d.getTaskDetail(t.id);
+  assert.equal(detail.task.status, 'needs_review', 'a check never changes the status');
+  assert.equal(msg.revision_id, null);
+  assert.ok(detail.tests.every((s) => s.sent_message_id === msg.id), 'the results are frozen');
+  assert.equal(detail.reply_images[0].sent_message_id, msg.id, 'Claude can see the screenshot');
+  assert.equal(d.listTasks('demo')[0].checking, true);
+
+  const first = d.actionable('demo')[0];
+  assert.equal(first.task_id, t.id, 'a check request comes first');
+  assert.match(first.next_step, /finish_check/);
+  assert.doesNotMatch(first.next_step, /mark it done/);
+
+  assert.match(String(captureError(() => d.finishCheck(t.id, true, 'Looks right.'))), /get_task/, 'Claude looks before it answers');
+  d.claudeGetTask(t.id);
+  const answer = d.finishCheck(t.id, true, 'All three screenshots match.');
+  assert.equal(answer.markedDone, false);
+  assert.equal(answer.task.status, 'needs_review', 'without the tick, the user marks it done');
+  const after = d.getTaskDetail(t.id);
+  assert.deepEqual(
+    after.checks.map((c) => [c.message_id, c.ok, c.note, c.marked_done]),
+    [[msg.id, 1, 'All three screenshots match.', 0]],
+  );
+  assert.equal(d.listTasks('demo')[0].checking, false);
+  assert.deepEqual(d.actionable('demo'), []);
+  assert.match(String(captureError(() => d.finishCheck(t.id, true, 'again'))), /no check request/);
+  assert.match(d.claudeView(t.id).text, /Your check of the user's results: looks right/);
+});
+
+test('with the tick, claude marks it done; a problem leaves it with the user', () => {
+  const d = setup();
+  const t = testedTask(d);
+  const p = d.previewMessage(t.id, 'check_done');
+  assert.match(p.body, /The user allows you to mark the task done/);
+  sendCheck(d, t.id, 'check_done');
+  assert.match(d.actionable('demo')[0].next_step, /mark it done/);
+  d.claudeGetTask(t.id);
+  const done = d.finishCheck(t.id, true, 'Everything matches.');
+  assert.equal(done.markedDone, true);
+  assert.equal(d.getTaskDetail(t.id).task.status, 'done');
+  assert.equal(d.getTaskDetail(t.id).checks[0].marked_done, 1);
+
+  const u = testedTask(d, 'Second');
+  sendCheck(d, u.id, 'check_done');
+  d.claudeGetTask(u.id);
+  const problem = d.finishCheck(u.id, false, 'Step 2 shows two checks, not three.');
+  assert.equal(problem.markedDone, false);
+  assert.equal(d.getTaskDetail(u.id).task.status, 'needs_review', 'a problem goes back to the user');
+  assert.equal(d.getTaskDetail(u.id).checks[0].ok, 0);
+  assert.equal(errorCode(() => d.finishCheck(u.id, true, '  ')), 'invalid_state', 'answered already');
+});
+
+test('check blockers: a failure, nothing marked, a pending check, or no work handed in', () => {
+  const d = setup();
+  const t = inProgress(d);
+  assert.match(d.previewMessage(t.id, 'check').blockers.join(), /once it has handed in its work/);
+  d.submitForReview(t.id, 'done', undefined, STEPS);
+  assert.deepEqual(d.previewMessage(t.id, 'check').blockers, ['Mark the steps you tested first.']);
+  const steps = d.getTaskDetail(t.id).tests;
+  d.saveTestResult(steps[0].id, { outcome: 'fail', note: 'No e-mail' });
+  assert.match(d.previewMessage(t.id, 'check').blockers.join(), /A step doesn't work\. Use Send results to Claude/);
+  assert.equal(errorCode(() => sendCheck(d, t.id)), 'invalid_state');
+  d.saveTestResult(steps[0].id, { outcome: 'pass' });
+  sendCheck(d, t.id);
+  d.addComment(t.id, 'And this one?');
+  assert.match(d.previewMessage(t.id, 'check').blockers.join(), /hasn't answered your last check yet/);
+
+  const plain = inProgress(d, 'No steps');
+  d.submitForReview(plain.id, 'done');
+  assert.deepEqual(d.previewMessage(plain.id, 'check').blockers, ['Add a comment or a screenshot for Claude to check.']);
+  d.addComment(plain.id, 'Does this screenshot look right?');
+  assert.deepEqual(d.previewMessage(plain.id, 'check').blockers, []);
+});
+
+test('a check request ends when the user decides first', () => {
+  const d = setup();
+  const t = testedTask(d);
+  sendCheck(d, t.id);
+  d.claudeGetTask(t.id);
+  d.markDone(t.id);
+  assert.match(String(captureError(() => d.finishCheck(t.id, true, 'ok'))), /"done"/);
+
+  const u = testedTask(d, 'Second');
+  sendCheck(d, u.id);
+  d.addComment(u.id, 'Actually, step 2 is wrong.');
+  d.sendMessage(u.id, 'review_changes', d.previewMessage(u.id, 'review_changes').hash);
+  d.claudeGetTask(u.id);
+  assert.equal(d.getTaskDetail(u.id).task.status, 'planning');
+  assert.equal(errorCode(() => d.finishCheck(u.id, true, 'ok')), 'invalid_state');
 });
