@@ -17,6 +17,7 @@ plan_accepted ──(claude: start_implementation)──▶ in_progress
 in_progress ──(claude: submit_plan, a change)──▶ waiting_for_me
 in_progress ──(claude: submit_for_review)──▶ needs_review
 needs_review ──(you: mark done)──▶ done
+needs_review ──(claude: finish_check ok, after your check_done)──▶ done
 needs_review ──(you: request changes / send test results)──▶ planning
 any status but done ──(you: close)──▶ closed
 ```
@@ -33,6 +34,11 @@ any status but done ──(you: close)──▶ closed
   - `report_progress` returns unread messages verbatim and marks them read;
   - the `start_implementation` brief includes the notes sent after acceptance;
   - an `in_progress` task with an unread message ranks first in `wait_for_activity`.
+- **Ask Claude to check** (`check`, `check_done`): in `needs_review`, the user's results, screenshots and comments go to Claude without changing the status. Sending freezes them like `review_changes`, so Claude can see the screenshots.
+  - A check is refused while a step is marked failed (that is Send results), with nothing marked and no comment, or while the previous check is unanswered.
+  - A pending check is the task's latest message, when it is a check with no row in `check_answers`. It ranks first in `wait_for_activity`, and its next step names `finish_check`.
+  - `finish_check` is refused unless the task is `needs_review` with a pending check that Claude has read (`get_task`). It records the answer in `check_answers`.
+  - Only `ok: true` on a `check_done` (the user ticked "Claude may mark it done") sets `done`. Everything else leaves the task with the user.
 - **Tags** (`task_tags`) are labels from a fixed set, validated in the domain. They can change in any status and never affect the flow. Claude can tag only tasks it can see.
 - **Claim:** `claim_task` works only on released drafts, Claude's included. It is a single conditional UPDATE, so two sessions can't both claim a task.
 - **Submitting a plan:** `submit_plan` is refused in these cases:
@@ -54,7 +60,7 @@ Claude can attach where its work lives (`branch`, `worktree_path`, `pr_url`, `co
 
 ## What gets sent back
 
-A reply (`revise`, `accept`, `review_changes`, `note`) is built from your draft answers and comments:
+A reply (`revise`, `accept`, `review_changes`, `note`, `check`, `check_done`) is built from your draft answers and comments:
 1. The preview returns the text and a hash of it.
 2. Sending passes the hash back.
 3. The server rebuilds the text and refuses with 412 if the hash differs.

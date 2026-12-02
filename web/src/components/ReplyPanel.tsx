@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError, type Preview } from '../api.ts';
-import type { MessageKind, TaskDetail } from '../../../server/domain/types.ts';
+import type { Message, MessageKind, TaskDetail } from '../../../server/domain/types.ts';
 
 const KIND_LABEL: Record<MessageKind, string> = {
   revise: 'Request changes',
@@ -10,6 +10,13 @@ const KIND_LABEL: Record<MessageKind, string> = {
   check: 'Ask Claude to check',
   check_done: 'Ask Claude to check',
 };
+
+/** The user's check request Claude hasn't answered yet: the latest message, when it is a check. */
+export function pendingCheck(d: TaskDetail): Message | null {
+  const last = d.messages.at(-1);
+  if (d.task.status !== 'needs_review' || !last || (last.kind !== 'check' && last.kind !== 'check_done')) return null;
+  return d.checks.some((c) => c.message_id === last.id) ? null : last;
+}
 
 interface Props {
   detail: TaskDetail;
@@ -76,7 +83,11 @@ export function ReplyPanel({ detail, testing = false, flush }: Props) {
           ? 'Accepted. Claude can start implementing.'
           : kind === 'note'
             ? 'Sent. Claude reads it at its next step.'
-            : 'Sent to Claude.',
+            : kind === 'check'
+              ? 'Sent. Claude checks your results and tells you what it finds.'
+              : kind === 'check_done'
+                ? 'Sent. If everything looks right, Claude marks it done.'
+                : 'Sent to Claude.',
       );
       setKind(null);
       setPreview(null);
@@ -131,6 +142,8 @@ export function ReplyPanel({ detail, testing = false, flush }: Props) {
   const working = task.status === 'planning' || task.status === 'plan_accepted' || task.status === 'in_progress';
   const canReply = task.status === 'waiting_for_me' || task.status === 'needs_review' || working;
   const drafts = detail.comments.filter((c) => !c.sent_message_id).length;
+  const checking = !!pendingCheck(detail);
+  const isCheck = kind === 'check' || kind === 'check_done';
 
   return (
     <section className="reply" aria-label="Reply to Claude">
@@ -159,6 +172,9 @@ export function ReplyPanel({ detail, testing = false, flush }: Props) {
               <button type="button" className="button primary" disabled={busy} onClick={markDone}>
                 Mark done
               </button>
+              <button type="button" className="button" disabled={busy || checking} onClick={() => open('check')}>
+                Ask Claude to check
+              </button>
               <button type="button" className="button" disabled={busy} onClick={() => open('review_changes')}>
                 {testing ? 'Send results to Claude' : 'Request changes'}
               </button>
@@ -167,7 +183,9 @@ export function ReplyPanel({ detail, testing = false, flush }: Props) {
           <p className="muted small">
             {working && !drafts
               ? 'To answer Claude or tell it something while it works: write under Message Claude, press Add to message, then Send to Claude.'
-              : "You'll see the exact message before anything is sent."}
+              : checking
+                ? "Claude hasn't answered your last check yet. You can still mark it done or request changes."
+                : "You'll see the exact message before anything is sent."}
           </p>
         </div>
       )}
@@ -179,6 +197,17 @@ export function ReplyPanel({ detail, testing = false, flush }: Props) {
             <span className="muted small">This exact text goes to Claude</span>
           </div>
           {notice && <p className="notice">{notice}</p>}
+          {isCheck && (
+            <label className="check-allow">
+              <input
+                type="checkbox"
+                checked={kind === 'check_done'}
+                disabled={busy}
+                onChange={(e) => open(e.target.checked ? 'check_done' : 'check')}
+              />
+              Claude may mark it done if everything looks right
+            </label>
+          )}
           {preview.body ? <pre className="outbox-text">{preview.body}</pre> : null}
           {preview.blockers.length > 0 && (
             <ul className="blockers">

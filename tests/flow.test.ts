@@ -389,3 +389,47 @@ test('the user messages claude mid-build: report_progress carries it once', asyn
   assert.ok((await api('GET', `/api/tasks/${t.id}`)).data.messages.every((m: any) => m.delivered_at));
   assert.equal((await tool('submit_for_review', { task_id: t.id, summary: 'Freed 40 GB' })).isError, false);
 });
+
+test('the user asks claude to check and lets it mark done; claude answers over MCP', async () => {
+  assert.match(mcp.getInstructions() ?? '', /finish_check/);
+  await tool('register_project', { name: 'checks' });
+  const r = await tool('create_task', {
+    project: 'checks',
+    kind: 'issue',
+    title: 'Site-down alert: test it',
+    test_steps: [{ action: 'Open your mailbox', expected: 'A test alert e-mail' }],
+  });
+  const id = Number(/#(\d+)/.exec(r.text)![1]);
+  const [s1] = (await api('GET', `/api/tasks/${id}`)).data.tests;
+  await api('PUT', `/api/test-steps/${s1.id}/result`, { outcome: 'pass' });
+  const up = await fetch(`${base}/api/test-steps/${s1.id}/images`, {
+    method: 'POST',
+    headers: { 'content-type': 'image/png', 'x-filename': 'mail.png' },
+    body: PNG,
+  });
+  assert.equal(up.status, 201);
+
+  const p = (await api('GET', `/api/tasks/${id}/preview?kind=check_done`)).data;
+  assert.deepEqual(p.blockers, []);
+  assert.match(p.body, /allows you to mark the task done/);
+  assert.equal((await api('POST', `/api/tasks/${id}/send`, { kind: 'check_done', hash: p.hash })).status, 200);
+  const listed = (await api('GET', '/api/projects/checks/tasks')).data.find((t: { id: number }) => t.id === id);
+  assert.equal(listed.checking, true);
+
+  const waited = await tool('wait_for_activity', { project: 'checks', timeout_seconds: 1 });
+  assert.match(waited.text, new RegExp(`#${id} .*\\n  Next: The user asks you to check their test results`));
+  const early = await tool('finish_check', { task_id: id, ok: true, note: 'Looks right' });
+  assert.equal(early.isError, true);
+  assert.match(early.text, /get_task/);
+
+  const got = await tool('get_task', { task_id: id });
+  assert.ok(got.content.some((x) => x.type === 'image'), 'the screenshot is inline');
+  const done = await tool('finish_check', { task_id: id, ok: true, note: 'The alert e-mail is there.' });
+  assert.equal(done.isError, false, done.text);
+  assert.match(done.text, /is done/);
+
+  const after = (await api('GET', `/api/tasks/${id}`)).data;
+  assert.equal(after.task.status, 'done');
+  assert.equal(after.checks[0].marked_done, 1);
+  assert.equal(after.checks[0].note, 'The alert e-mail is there.');
+});

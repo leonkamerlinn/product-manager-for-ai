@@ -1115,6 +1115,30 @@ textarea:focus {
   display: grid;
   gap: 12px;
 }
+/* Claude's answer to "Ask Claude to check". */
+.check-verdict {
+  font-weight: 600;
+}
+.check-verdict.ok {
+  color: var(--go);
+}
+.check-verdict.problem {
+  color: var(--danger);
+}
+/* "Claude may mark it done" in the preview of a check. */
+.check-allow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+.check-allow input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+}
 .progress .summary {
   padding: 10px 14px;
   background: var(--go-soft);
