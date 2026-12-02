@@ -94,8 +94,10 @@ export function renderMessage(kind: MessageKind, parts: MessageParts): string {
   const out: string[] = [];
 
   if (kind === 'revise') {
-    out.push(`Feedback on plan revision ${parts.revisionNumber}: please revise the plan.`);
-    out.push('Submit the revised plan with submit_plan and describe what changed in `changes`.');
+    out.push(`Feedback on plan revision ${parts.revisionNumber}.`);
+    out.push(
+      'If a comment asks a question, answer it in `changes`. Change the plan only where the feedback or your answer requires it, and keep the rest as it is. Then call submit_plan with the plan and `changes` (what changed, plus your answers).',
+    );
     if (answered.length) out.push(`## Answers to your questions\n\n${renderQA(answered)}`);
     if (parts.comments.length) out.push(`## Comments\n\n${renderComments(parts.comments)}`);
     if (unanswered.length) {
@@ -149,7 +151,10 @@ export function nextStepFor(s: NextStepInput): string {
           : 'The user sent feedback. Call get_task to read it, then submit a revised plan.';
       }
       if (s.revisionCount === 0) return 'Claimed. Investigate, then call submit_plan with your plan and questions.';
-      return 'The user requested changes (see their latest message). Call submit_plan with a revised plan and describe what changed in `changes`.' + numbering;
+      return (
+        "The user sent feedback (see their latest message). Call submit_plan: in `changes`, answer the user's questions and say what changed. Change the plan only where the feedback requires it." +
+        numbering
+      );
     }
     case 'waiting_for_me':
       return `Plan revision ${rev} is waiting for the user. Do not change it and do not implement it. Work on another task meanwhile.`;

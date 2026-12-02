@@ -228,7 +228,7 @@ export function TaskDetailPage({ id }: { id: number }) {
         footer: 'Press Add to message, then Send to Claude. Until then, only you can see it.',
       }
     : task.status === 'waiting_for_me'
-      ? { label: 'Comments on the plan' }
+      ? { label: 'Comments on the plan', placeholder: 'A question for Claude, or what should change' }
       : task.status === 'needs_review'
         ? { label: testing ? 'Anything else for Claude' : 'What needs to change' }
         : null;

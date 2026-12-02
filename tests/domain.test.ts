@@ -120,6 +120,21 @@ test('revise message contains the answers and comments verbatim', () => {
   assert.match(preview.body, /Step 2 is too vague — name the handler\./);
 });
 
+test('a change request asks claude to answer questions in changes and keep the rest of the plan', () => {
+  const d = setup();
+  const t = waitingTask(d);
+  d.addComment(t.id, 'Why SQLite and not Postgres?');
+  const body = d.previewMessage(t.id, 'revise').body;
+  assert.match(body, /If a comment asks a question, answer it in `changes`/);
+  assert.match(body, /Change the plan only where/);
+  assert.doesNotMatch(body, /please revise the plan/);
+  d.sendMessage(t.id, 'revise', d.previewMessage(t.id, 'revise').hash);
+  d.claudeGetTask(t.id);
+  const step = d.claudeListTasks('demo').find((i) => i.task_id === t.id)!.next_step;
+  assert.match(step, /answer the user's questions/);
+  assert.match(step, /only where/);
+});
+
 test('sending a revise request moves the task to planning and freezes the drafts', () => {
   const d = setup();
   const t = waitingTask(d);

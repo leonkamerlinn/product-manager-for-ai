@@ -273,7 +273,7 @@ export function createMcpServer(domain: Domain, problems?: Problems): McpServer 
           )
           .default([])
           .describe('Questions for the user. Empty if nothing needs deciding.'),
-        changes: z.string().optional().describe('Required from revision 2: what changed since the previous revision'),
+        changes: z.string().optional().describe('Required from revision 2: what changed since the previous revision, and your answers to questions the user asked in comments'),
       },
     },
     async ({ task_id, plan, questions, changes }) => {
