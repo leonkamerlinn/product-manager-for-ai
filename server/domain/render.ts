@@ -182,7 +182,8 @@ export function nextStepFor(s: NextStepInput): string {
       if (s.check) {
         return (
           'The user asks you to check their test results. Call get_task to see them and the screenshots, then call finish_check with ok and a note. Do not change any code.' +
-          (s.check === 'check_done' ? ' The user allows you to mark it done: finish_check with ok true does that.' : '')
+          (s.check === 'check_done' ? ' The user allows you to mark it done: finish_check with ok true does that.' : '') +
+          ' If you have no finish_check tool, stop and tell the user to reconnect this MCP server (in Claude Code: /mcp) so it appears.'
         );
       }
       return 'Waiting for the user to test your work. Do not change anything.';

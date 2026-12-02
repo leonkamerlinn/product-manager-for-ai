@@ -35,7 +35,8 @@ any status but done ──(you: close)──▶ closed
   - the `start_implementation` brief includes the notes sent after acceptance;
   - an `in_progress` task with an unread message ranks first in `wait_for_activity`.
 - **Ask Claude to check** (`check`, `check_done`): in `needs_review`, the user's results, screenshots and comments go to Claude without changing the status. Sending freezes them like `review_changes`, so Claude can see the screenshots.
-  - A check is refused while a step is marked failed (that is Send results), with nothing marked and no comment, or while the previous check is unanswered.
+  - A check is refused while a step is marked failed (that is Send results), while any step of the round is unmarked (sending freezes the whole round), with no steps and no comment, or while the previous check is unanswered.
+  - A task Claude is checking doesn't count in "needs you"; it shows as "Claude is checking" under With Claude.
   - A pending check is the task's latest message, when it is a check with no row in `check_answers`. It ranks first in `wait_for_activity`, and its next step names `finish_check`.
   - `finish_check` is refused unless the task is `needs_review` with a pending check that Claude has read (`get_task`). It records the answer in `check_answers`.
   - Only `ok: true` on a `check_done` (the user ticked "Claude may mark it done") sets `done`. Everything else leaves the task with the user.

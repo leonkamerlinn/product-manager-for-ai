@@ -77,6 +77,12 @@ const MAX_IMAGES_PER_ITEM = 10;
 /** While Claude plans or builds a task, the user can send it a message (`note`). */
 const WORKING: Status[] = ['planning', 'plan_accepted', 'in_progress'];
 
+/** SQL, for a task aliased t: the user's check request Claude hasn't answered (the latest message is a check with no answer). */
+const PENDING_CHECK_SQL = `EXISTS (
+  SELECT 1 FROM messages m WHERE m.id = (SELECT MAX(id) FROM messages m2 WHERE m2.task_id = t.id)
+    AND m.kind IN ('check', 'check_done')
+    AND NOT EXISTS (SELECT 1 FROM check_answers c WHERE c.message_id = m.id))`;
+
 export interface TaskSummary extends Task {
   project: string;
   tags: Tag[];
@@ -432,7 +438,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     return all<ProjectSummary>(`
       SELECT p.*,
         (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id) AS task_count,
-        (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.status IN ('waiting_for_me', 'needs_review')) AS needs_you
+        (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.status IN ('waiting_for_me', 'needs_review')
+           AND NOT ${PENDING_CHECK_SQL}) AS needs_you
       FROM projects p ORDER BY p.name`);
   }
 
@@ -819,11 +826,12 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
           stepIds = steps.map((s) => s.id);
           if (tests.steps.some((s) => s.outcome === 'fail')) {
             blockers.push("A step doesn't work. Use Send results to Claude so it can plan a fix.");
-          } else if (!comments.length && !tests.steps.some((s) => s.outcome)) {
-            blockers.push('Mark the steps you tested first.');
+          } else if (tests.steps.some((s) => !s.outcome)) {
+            // Sending freezes the whole round, so an unmarked step could never be tested in the app.
+            blockers.push("Mark every step (Works, Doesn't work or Skip) before asking Claude to check.");
           }
         } else if (!comments.length) {
-          blockers.push('Add a comment or a screenshot for Claude to check.');
+          blockers.push('Add a comment for Claude to check. You can attach screenshots to it.');
         }
       }
     } else {
@@ -923,10 +931,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
         (SELECT GROUP_CONCAT(tg.tag) FROM task_tags tg WHERE tg.task_id = t.id) AS tags,
         (SELECT COUNT(*) FROM test_steps s WHERE s.task_id = t.id AND s.sent_message_id IS NULL
            AND s.round = (SELECT MAX(round) FROM test_steps s2 WHERE s2.task_id = t.id)) AS test_step_count,
-        (t.status = 'needs_review' AND EXISTS (
-           SELECT 1 FROM messages m WHERE m.id = (SELECT MAX(id) FROM messages m2 WHERE m2.task_id = t.id)
-             AND m.kind IN ('check', 'check_done')
-             AND NOT EXISTS (SELECT 1 FROM check_answers c WHERE c.message_id = m.id))) AS checking
+        (t.status = 'needs_review' AND ${PENDING_CHECK_SQL}) AS checking
        FROM tasks t LEFT JOIN task_git g ON g.task_id = t.id
        WHERE t.project_id = ? ORDER BY t.id DESC`,
       p.name,
