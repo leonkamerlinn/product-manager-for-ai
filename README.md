@@ -121,6 +121,8 @@ Run the server's own `work` prompt; it sends the same text. Its name comes from 
 
 Each task page has **What Claude sees**, showing the full text Claude gets for that task. **Sent to Claude** lists every message you sent, and when Claude read it.
 
+A task number such as #8 in a plan, a progress note or a question links to that task. "PR #13" and code are left as they are.
+
 ### Testing with a checklist
 
 Claude gives you step-by-step checks in two cases:
