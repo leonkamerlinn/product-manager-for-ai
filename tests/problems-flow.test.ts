@@ -203,7 +203,11 @@ test("claude's refused and failing tool calls are recorded, and its last call is
 });
 
 test('helper failures: a failed call is an error, a missing key is a warning', async () => {
-  const t = (await api('POST', '/api/tasks', { project: 'demo', kind: 'issue', title: 'Ask the helper', released: false })).data;
+  // The helper answers about a plan, so the task needs one.
+  await tool('register_project', { name: 'demo' });
+  const t = (await api('POST', '/api/tasks', { project: 'demo', kind: 'issue', title: 'Ask the helper', released: true })).data;
+  await tool('claim_task', { task_id: t.id });
+  await tool('submit_plan', { task_id: t.id, plan: 'p' });
   helperMode = 'fail';
   const failed = await api('POST', `/api/tasks/${t.id}/helper`, { mode: 'ask', message: 'What is this?' });
   assert.equal(failed.status, 502);
