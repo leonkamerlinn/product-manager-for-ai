@@ -402,8 +402,9 @@ export function TaskDetailPage({ id }: { id: number }) {
               </div>
             )}
             <Markdown>{rev.plan}</Markdown>
-            {/* The helper reads the newest revision, so it is offered only there. */}
-            {rev.id === latest?.id && <PlanHelper taskId={task.id} />}
+            {/* The helper reads the newest revision, so it is offered only there. Keyed by it,
+                so a new revision closes a conversation about the old one. */}
+            {rev.id === latest?.id && <PlanHelper key={latest.id} taskId={task.id} />}
 
             {rev.questions.length > 0 && (
               <div className="questions">

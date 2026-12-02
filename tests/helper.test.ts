@@ -214,6 +214,20 @@ test('asking about the plan sends the user\'s question', async () => {
   assert.match(lastCall!.prompt, /The user asks about plan revision 1:\nWhy a cache\?/);
 });
 
+test('the helper points to the buttons the page shows in the task\'s status', async () => {
+  const taskId = await taskWithPlan();
+  await api('POST', `/api/tasks/${taskId}/helper`, { mode: 'explain' });
+  assert.match(lastCall!.prompt, /before accepting/);
+  assert.match(lastCall!.prompt, /press Request changes/);
+
+  const p = (await api('GET', `/api/tasks/${taskId}/preview?kind=accept`)).data;
+  assert.equal((await api('POST', `/api/tasks/${taskId}/send`, { kind: 'accept', hash: p.hash })).status, 200);
+  await api('POST', `/api/tasks/${taskId}/helper`, { mode: 'explain' });
+  assert.doesNotMatch(lastCall!.prompt, /before accepting/);
+  assert.doesNotMatch(lastCall!.prompt, /Request changes/);
+  assert.match(lastCall!.prompt, /Message Claude, press Add to message, then Send to Claude/);
+});
+
 test('suggest needs a question and never reaches the model', async () => {
   const taskId = await taskWithPlan();
   lastCall = null;
