@@ -20,8 +20,9 @@ function id(req: Request, name = 'id'): number {
 }
 
 function messageKind(value: unknown): MessageKind {
-  if (value === 'revise' || value === 'accept' || value === 'review_changes' || value === 'note') return value;
-  throw new DomainError('invalid_input', 'kind must be revise, accept, review_changes or note.');
+  const kinds: MessageKind[] = ['revise', 'accept', 'review_changes', 'note', 'check', 'check_done'];
+  if (kinds.includes(value as MessageKind)) return value as MessageKind;
+  throw new DomainError('invalid_input', 'kind must be revise, accept, review_changes, note, check or check_done.');
 }
 
 /** An uploaded image: the raw body, its type, and the file name from X-Filename. */

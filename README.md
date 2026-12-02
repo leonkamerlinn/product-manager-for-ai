@@ -137,6 +137,8 @@ Either way, the task reads **Ready to test**, and its page shows **Test it**:
    - **Send results to Claude** shows the exact message first: failed and skipped steps in full, with your notes and screenshots, and passed ones by number. Claude then plans what to do about them, and you accept the plan as usual.
    - **Mark done** closes the task. If steps failed and you never sent them, it asks first, because Claude won't see them.
 
+   - **Ask Claude to check** sends your results and screenshots to Claude without reopening the task. Claude looks at them and answers on the task page: **Looks right** or **Found a problem**, with a note. Tick **Claude may mark it done if everything looks right** in the preview to let Claude finish the task. Otherwise you mark it done yourself after reading its answer. While Claude checks, the task reads **Claude is checking** and sits under **With Claude**. If Claude finds a problem, **Request changes** sends it back for a plan as usual.
+
    If everything passed and you have nothing to add, mark it done. To have Claude carry on anyway ("all good, now do the next step"), add a comment and send.
 
 Sending freezes the round. The next time Claude hands the work back, it adds a new round, and earlier rounds stay on the page, read-only.
@@ -208,6 +210,7 @@ Problems live in the app's database, so a deploy doesn't wipe them. The server l
 | `start_implementation` | The only way to start building. Returns the accepted plan and all your answers. Takes Git context (below). |
 | `report_progress` | Adds a progress note while Claude implements. The reply carries any message you sent on the task. Takes Git context. |
 | `submit_for_review` | Hands finished work to you for testing, with optional `test_steps` for your checklist. Takes Git context. |
+| `finish_check` | Answers your **Ask Claude to check**: `ok` and a `note`. With your tick and `ok: true`, it marks the task done. Refused until Claude has read your results with `get_task`. |
 | `wait_for_activity` | Returns the next work, or waits for some (`timeout_seconds`, default 100, at most 110). Use a lower value if a client cuts long calls short. |
 
 **Git context.** `start_implementation`, `report_progress` and `submit_for_review` take optional `branch`, `worktree_path`, `pr_url` and `commit_sha`. Each call updates the fields it passes; the others keep their value. The task page shows the branch, a link to the pull request, the commit (linked to GitHub when the PR is there) and the worktree; the task list shows the branch and the PR link. `pr_url` must be an http(s) URL, `commit_sha` 7 to 64 hex characters.

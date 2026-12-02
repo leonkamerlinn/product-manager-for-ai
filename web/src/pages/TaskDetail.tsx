@@ -5,7 +5,7 @@ import { ByClaudeTag, KindTag, StatusBadge } from '../components/Status.tsx';
 import { TagList, TagPicker, toggleTag } from '../components/Tags.tsx';
 import { Markdown, when } from '../components/Markdown.tsx';
 import { QuestionCard } from '../components/QuestionCard.tsx';
-import { ReplyPanel } from '../components/ReplyPanel.tsx';
+import { pendingCheck, ReplyPanel } from '../components/ReplyPanel.tsx';
 import { Comments } from '../components/Comments.tsx';
 import { ImageStrip } from '../components/ImageStrip.tsx';
 import { currentSteps, TestChecklist, useResultDrafts } from '../components/TestChecklist.tsx';
@@ -39,15 +39,27 @@ function explain(d: TaskDetail): string {
       return 'You accepted the plan. Claude starts implementing when it picks this up.';
     case 'in_progress':
       return `Claude is implementing the accepted plan.${notRead}`;
-    case 'needs_review':
+    case 'needs_review': {
+      const check = pendingCheck(d);
+      if (check) {
+        return check.delivered_at ? 'Claude is checking your results.' : "You asked Claude to check your results. It hasn't read them yet.";
+      }
+      // Claude's answer to the latest message, if that was a check.
+      const answer = d.checks.find((c) => c.message_id === d.messages.at(-1)?.id);
+      if (answer) {
+        return answer.ok
+          ? 'Claude checked your results: everything looks right. Mark it done.'
+          : 'Claude found a problem in your results. Read its answer, then request changes or mark it done.';
+      }
       if (currentSteps(d).length) {
         return d.revisions.length
           ? "Claude says it's done. Go through the test steps, then mark it done or send the results."
           : 'Claude asks you to test this. Go through the steps, then mark it done or send the results.';
       }
       return "Claude says it's done. Test it, then mark it done or request changes.";
+    }
     case 'done':
-      return 'Done.';
+      return d.checks.some((c) => c.marked_done) ? 'Done. Claude checked your results and marked it done.' : 'Done.';
     case 'closed':
       return d.closed?.reason ? `You closed this task: ${d.closed.reason}` : "You closed this task. Claude won't work on it.";
   }
@@ -252,7 +264,7 @@ export function TaskDetailPage({ id }: { id: number }) {
             <KindTag kind={task.kind} />
             {d.by_claude && <ByClaudeTag />}
             <span className="muted">#{task.id}</span>
-            <StatusBadge status={task.status} released={!!task.released} testing={testing} />
+            <StatusBadge status={task.status} released={!!task.released} testing={testing} checking={!!pendingCheck(d)} />
           </div>
           <h1>{task.title}</h1>
           <TagEditor taskId={task.id} tags={d.tags} />
@@ -313,6 +325,24 @@ export function TaskDetailPage({ id }: { id: number }) {
             </ul>
           )}
         </section>
+
+        {d.checks.length > 0 && (
+          <section className="block">
+            <h2>Claude checked your results</h2>
+            <ul className="progress">
+              {d.checks.map((c) => (
+                <li key={c.message_id}>
+                  <span className={c.ok ? 'check-verdict ok' : 'check-verdict problem'}>{c.ok ? '✓ Looks right' : '✗ Found a problem'}</span>{' '}
+                  <span className="muted small">
+                    {when(c.created_at)}
+                    {c.marked_done ? '. It marked the task done.' : ''}
+                  </span>
+                  <Markdown>{c.note}</Markdown>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
         {testing && checklist}
 
@@ -422,7 +452,11 @@ export function TaskDetailPage({ id }: { id: number }) {
                 <li key={m.id}>
                   <details>
                     <summary>
-                      <span>{d.tests.some((t) => t.sent_message_id === m.id) ? 'You sent test results' : MSG_LABEL[m.kind]}</span>
+                      <span>
+                        {m.kind !== 'check' && m.kind !== 'check_done' && d.tests.some((t) => t.sent_message_id === m.id)
+                          ? 'You sent test results'
+                          : MSG_LABEL[m.kind]}
+                      </span>
                       <span className="muted small">
                         {when(m.created_at)}. {m.delivered_at ? `Claude read it ${when(m.delivered_at)}.` : 'Not read yet.'}
                       </span>

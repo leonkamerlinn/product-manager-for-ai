@@ -10,10 +10,11 @@ import { TAG_INFO, TAGS, type Tag } from '../../../server/domain/types.ts';
 type Filter = 'all' | 'issue' | 'feature';
 
 const GROUPS: { title: string; match: (t: TaskSummary) => boolean }[] = [
-  { title: 'Needs you', match: (t) => t.status === 'waiting_for_me' || t.status === 'needs_review' },
+  { title: 'Needs you', match: (t) => (t.status === 'waiting_for_me' || t.status === 'needs_review') && !t.checking },
   {
     title: 'With Claude',
-    match: (t) => ['planning', 'plan_accepted', 'in_progress'].includes(t.status) || (t.status === 'draft' && !!t.released),
+    match: (t) =>
+      ['planning', 'plan_accepted', 'in_progress'].includes(t.status) || (t.status === 'draft' && !!t.released) || t.checking,
   },
   { title: 'Drafts', match: (t) => t.status === 'draft' && !t.released },
   { title: 'Done', match: (t) => t.status === 'done' },
@@ -151,7 +152,7 @@ export function TaskList({ project }: { project: string }) {
                       {t.revision_count > 0 && <span title="Plan revisions">rev {t.revision_count}</span>}
                       {t.unread_by_claude > 0 && t.status !== 'closed' && <span className="unread">Claude hasn't read your reply</span>}
                     </span>
-                    <StatusBadge status={t.status} released={!!t.released} testing={t.test_step_count > 0} />
+                    <StatusBadge status={t.status} released={!!t.released} testing={t.test_step_count > 0} checking={t.checking} />
                   </div>
                 </li>
               ))}

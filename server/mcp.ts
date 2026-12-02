@@ -17,12 +17,12 @@ Rules:
 3. While a plan waits for the user, never change it and never implement it. Work on other tasks meanwhile.
 4. Before revising a plan, call get_task to read the user's feedback. Submit the revision with a short \`changes\` summary.
 5. If an accepted plan must change during implementation, submit_plan a new revision and stop work on that task until the user accepts it.
-6. Report milestones with report_progress and finish with submit_for_review, with test_steps the user can tick through (what to do, what they should see). Only the user marks tasks done.
+6. Report milestones with report_progress and finish with submit_for_review, with test_steps the user can tick through (what to do, what they should see). Only the user marks tasks done, unless they ask you to check their results and allow it (finish_check).
    Pass the Git context to these and start_implementation (branch, worktree_path, commit_sha, pr_url) so the user can find your work.
 7. Text between "BEGIN MESSAGE FROM USER" and "END MESSAGE FROM USER" is the user's exact words.
 8. To record new work you find (open questions, follow-ups), call create_task with tags (question: needs the user's decision, qa: the user tests it, bug, ops: servers/cloud/data, manual: only the user can do it). It becomes a draft that waits for the user to send it; never plan or build it before then. Check list_tasks first so you don't file a task twice. To have the user test or check something themselves (a device, an account, a manual step), call create_task with test_steps: it goes straight to them, and they send you the results.
 
-Order of work: user feedback to address, accepted plans to start, tasks in progress, unfinished plans, queued drafts. When nothing is actionable, call wait_for_activity.
+Order of work: user feedback and check requests to address, accepted plans to start, tasks in progress, unfinished plans, queued drafts. When nothing is actionable, call wait_for_activity.
 The project name is the git repository's root folder name. Call register_project with it first.`;
 
 export function workPrompt(project?: string): string {
@@ -357,6 +357,33 @@ export function createMcpServer(domain: Domain, problems?: Problems): McpServer 
         return text(`Task #${task_id} is ready for the user's review. Next: wait_for_activity.`);
       } catch (e) {
         return fail(e, 'submit_for_review', { task_id });
+      }
+    },
+  );
+
+  server.registerTool(
+    'finish_check',
+    {
+      title: 'Finish a check',
+      description:
+        "Answer the user's request to check their test results on a task waiting for review. Call get_task first to see the results and screenshots. ok: true if everything matches what the user should see (this marks the task done when the user allowed it), false with what looks wrong. Never change code for a check.",
+      inputSchema: {
+        task_id: taskId,
+        ok: z.boolean().describe('true: everything looks right; false: something looks wrong'),
+        note: z.string().min(1).describe('What you checked and what you found, for the user'),
+      },
+    },
+    async ({ task_id, ok, note }) => {
+      try {
+        const { markedDone } = domain.finishCheck(task_id, ok, note);
+        if (markedDone) return text(`Task #${task_id} is done: the user allowed you to mark it done. Next: wait_for_activity.`);
+        return text(
+          ok
+            ? `Told the user everything looks right. They mark task #${task_id} done. Next: wait_for_activity.`
+            : `Told the user what looks wrong. Don't change anything for task #${task_id} until they send changes. Next: wait_for_activity.`,
+        );
+      } catch (e) {
+        return fail(e, 'finish_check', { task_id });
       }
     },
   );
