@@ -198,7 +198,7 @@ export function TestChecklist({ detail, drafts }: { detail: TaskDetail; drafts: 
           ))}
         </details>
       )}
-      <SectionHelper taskId={detail.task.id} section="tests" />
+      <SectionHelper taskId={detail.task.id} section="tests" beforeAsk={drafts.flush} />
     </section>
   );
 }

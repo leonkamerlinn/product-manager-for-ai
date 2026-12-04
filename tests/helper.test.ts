@@ -323,6 +323,35 @@ test('a section with nothing in it yet is refused before the model', async () =>
   assert.equal(lastCall, null);
 });
 
+test("a draft is explained as a draft, not as a finished task", async () => {
+  await mcp.callTool({ name: 'register_project', arguments: { name: 'helper-demo' } });
+  const own = (await api('POST', '/api/tasks', { project: 'helper-demo', kind: 'issue', title: 'Mine', body: 'Disk nearly full' })).data;
+  assert.equal((await api('POST', `/api/tasks/${own.id}/helper`, { mode: 'explain', section: 'description' })).status, 200);
+  assert.doesNotMatch(lastCall!.prompt, /finished/);
+  assert.doesNotMatch(lastCall!.prompt, /exactly as Claude Code sees it/, 'Claude cannot see an unsent draft');
+  assert.match(lastCall!.prompt, /press Send to Claude/);
+
+  const queued = (await api('POST', '/api/tasks', { project: 'helper-demo', kind: 'issue', title: 'Queued', body: 'x', released: true })).data;
+  await api('POST', `/api/tasks/${queued.id}/helper`, { mode: 'explain', section: 'description' });
+  assert.doesNotMatch(lastCall!.prompt, /finished/);
+  assert.match(lastCall!.prompt, /Claude reads it when it picks the task up/);
+});
+
+test("the helper sees the test results the user marked but hasn't sent", async () => {
+  const taskId = await taskWithPlan();
+  const p = (await api('GET', `/api/tasks/${taskId}/preview?kind=accept`)).data;
+  await api('POST', `/api/tasks/${taskId}/send`, { kind: 'accept', hash: p.hash });
+  await mcp.callTool({ name: 'start_implementation', arguments: { task_id: taskId } });
+  await mcp.callTool({
+    name: 'submit_for_review',
+    arguments: { task_id: taskId, summary: 'Done', test_steps: [{ action: 'Open the list twice', expected: 'The second load is instant' }] },
+  });
+  const [step] = (await api('GET', `/api/tasks/${taskId}`)).data.tests;
+  await api('PUT', `/api/test-steps/${step.id}/result`, { outcome: 'fail', note: 'The second load took 3 seconds' });
+  await api('POST', `/api/tasks/${taskId}/helper`, { mode: 'ask', section: 'tests', message: 'Is my note enough?' });
+  assert.match(lastCall!.prompt, /Draft test results[\s\S]*Step 1 \(Open the list twice\): doesn't work\. Note: The second load took 3 seconds/);
+});
+
 test('the models route lists the offered models and the default', async () => {
   const r = await api('GET', '/api/helper/models');
   assert.equal(r.status, 200);
