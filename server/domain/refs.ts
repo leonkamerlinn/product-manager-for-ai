@@ -10,19 +10,41 @@ export const TASK_REF = /(?<![\w&/#])#([1-9]\d{0,5})(?!\w)/g;
 const SEP = String.raw`(?:,\s*(?:and|or)\b|,|\band\b|\bor\b|&|[-–/]|\bto\b)`;
 /**
  * A word that makes "#N" something else, maybe followed by a list. Step and section only right before
- * the number ("Step #2"), so "Next step: #19" and "the steps #19 describes" are still mentions.
+ * the number ("Step #2"), and not after "the", "this"…: "Next step: #19", "the steps #19 describes"
+ * and "the section #19 added" are still mentions.
  */
 const NOT_A_TASK_BEFORE = new RegExp(
-  String.raw`(?:\b(?:PRs?|pull requests?|GitHub issues?)\s*:?\s*|\bcolou?r\s*:?\s*|\b(?:step|section)\s+)(?:#\d+\s*${SEP}\s*)*$`,
+  String.raw`(?:\b(?:PRs?|pull requests?|GitHub issues?)\s*:?\s*|\bcolou?r\s*:?\s*|(?<!\b(?:the|a|an|this|that|each|every)\s+)\b(?:step|section)\s+)(?:#\d+\s*${SEP}\s*)*$`,
   'i',
 );
+/** Only a list separator between two numbers: the second continues the first one's list. */
+const LIST_GAP = new RegExp(String.raw`^\s*${SEP}\s*$`, 'i');
 /** Only the text just before a match, on the same line, is checked: linear, and like the web's text nodes. */
 const LOOKBACK = 80;
 
 /** True when the "#N" at `index` is a pull request, a step, a colour… rather than a task. */
-export function notATask(text: string, index: number): boolean {
+function notATask(text: string, index: number): boolean {
   const before = text.slice(Math.max(0, index - LOOKBACK), index);
   return NOT_A_TASK_BEFORE.test(before.slice(before.lastIndexOf('\n') + 1));
+}
+
+/**
+ * The task mentions in plain text, in order. A number that only continues a list of non-tasks
+ * ("PRs #101, #102, … #116") is not one, however long the list.
+ */
+export function taskMentions(text: string): { index: number; length: number; n: number }[] {
+  const out: { index: number; length: number; n: number }[] = [];
+  let skippedEnd = -1;
+  for (const m of text.matchAll(TASK_REF)) {
+    const continuesList = skippedEnd >= 0 && LIST_GAP.test(text.slice(skippedEnd, m.index));
+    if (continuesList || notATask(text, m.index)) {
+      skippedEnd = m.index + m[0].length;
+      continue;
+    }
+    skippedEnd = -1;
+    out.push({ index: m.index, length: m[0].length, n: Number(m[1]) });
+  }
+  return out;
 }
 
 /** Stands in for removed code and links, so the words around them don't join up. */
@@ -68,9 +90,5 @@ function stripCodeSpans(text: string): string {
 /** The task numbers mentioned in Markdown text, outside code and links. */
 export function taskRefs(text: string): Set<number> {
   const prose = stripCodeSpans(text.replace(FENCED_CODE, GAP)).replace(INLINE_LINK, GAP);
-  const out = new Set<number>();
-  for (const m of prose.matchAll(TASK_REF)) {
-    if (!notATask(prose, m.index)) out.add(Number(m[1]));
-  }
-  return out;
+  return new Set(taskMentions(prose).map((m) => m.n));
 }

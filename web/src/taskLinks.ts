@@ -1,17 +1,16 @@
 // "#8" in text shown as Markdown links to task 8. Code, existing links, GitHub pull requests
 // ("PR #13") and other look-alikes stay as they are. The mention rule itself is shared with the server.
-import { notATask, TASK_REF } from '../../server/domain/refs.ts';
+import { taskMentions } from '../../server/domain/refs.ts';
 
 type MdNode = { type: string; value?: string; url?: string; title?: string | null; children?: MdNode[] };
 
 function split(text: string): MdNode[] {
   const out: MdNode[] = [];
   let from = 0;
-  for (const m of text.matchAll(TASK_REF)) {
-    if (notATask(text, m.index)) continue;
+  for (const m of taskMentions(text)) {
     if (m.index > from) out.push({ type: 'text', value: text.slice(from, m.index) });
-    out.push({ type: 'link', url: `#/t/${m[1]}`, title: `Open task #${m[1]}`, children: [{ type: 'text', value: m[0] }] });
-    from = m.index + m[0].length;
+    out.push({ type: 'link', url: `#/t/${m.n}`, title: `Open task #${m.n}`, children: [{ type: 'text', value: `#${m.n}` }] });
+    from = m.index + m.length;
   }
   if (from === 0) return [{ type: 'text', value: text }];
   if (from < text.length) out.push({ type: 'text', value: text.slice(from) });

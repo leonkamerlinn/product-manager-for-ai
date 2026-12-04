@@ -320,7 +320,7 @@ function CloseTask({ taskId }: { taskId: number }) {
 }
 
 export function TaskDetailPage({ id }: { id: number }) {
-  const { data: d, error } = useLoad(() => api.task(id), [id]);
+  const { data: d, error } = useLoad(() => api.taskPage(id), [id]);
   const answers = useAnswerDrafts();
   const results = useResultDrafts();
   const [selectedRev, setSelectedRev] = useState<number | null>(null);
