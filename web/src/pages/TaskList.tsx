@@ -7,6 +7,7 @@ import { TagList } from '../components/Tags.tsx';
 import { BranchTag, PrLink } from '../components/Git.tsx';
 import { TAG_INFO, TAGS, type Tag } from '../../../server/domain/types.ts';
 import { TaskBoard } from './TaskBoard.tsx';
+import { columnCounts } from '../board.ts';
 
 type Filter = 'all' | 'issue' | 'feature';
 type View = 'list' | 'board';
@@ -69,6 +70,7 @@ export function TaskList({ project }: { project: string }) {
       (!tag || t.tags.includes(tag)) &&
       (!activeArea || areaOf(t.title) === activeArea),
   );
+  const closedCount = columnCounts(visible).closed;
 
   async function sendAll(rows: TaskSummary[]) {
     const n = rows.length;
@@ -113,7 +115,7 @@ export function TaskList({ project }: { project: string }) {
         ))}
         {view === 'board' && (
           <button type="button" className={showClosed ? 'chip on' : 'chip'} aria-pressed={showClosed} onClick={() => setShowClosed(!showClosed)}>
-            Show closed
+            {closedCount ? `Show closed (${closedCount})` : 'Show closed'}
           </button>
         )}
         {areaList.length >= 2 && (
@@ -154,6 +156,9 @@ export function TaskList({ project }: { project: string }) {
       {tasks.length > 0 && visible.length === 0 && <p className="muted filters-empty">No tasks match these filters.</p>}
       {sendError && <p className="error">{sendError}</p>}
 
+      {view === 'board' && !showClosed && closedCount > 0 && closedCount === visible.length && (
+        <p className="muted filters-empty">Only closed tasks match. Press Show closed to see them.</p>
+      )}
       {view === 'board' && visible.length > 0 && (
         <TaskBoard tasks={visible} showClosed={showClosed} sending={sending} onSendAll={sendAll} />
       )}

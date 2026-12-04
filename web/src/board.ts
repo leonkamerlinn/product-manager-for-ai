@@ -34,3 +34,10 @@ export function boardColumn(t: { status: Status; released: number }): ColumnKey 
       return 'closed';
   }
 }
+
+/** How many of these tasks fall in each column. */
+export function columnCounts(tasks: { status: Status; released: number }[]): Record<ColumnKey, number> {
+  const counts = Object.fromEntries(BOARD_COLUMNS.map((c) => [c.key, 0])) as Record<ColumnKey, number>;
+  for (const t of tasks) counts[boardColumn(t)]++;
+  return counts;
+}
