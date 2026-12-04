@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, fileUrl, useLoad } from '../api.ts';
 import { go, href } from '../App.tsx';
-import { ByClaudeTag, KindTag, StatusBadge } from '../components/Status.tsx';
+import { ByClaudeTag, KindTag, PriorityPicker, PriorityTag, StatusBadge } from '../components/Status.tsx';
 import { TagList, TagPicker, toggleTag } from '../components/Tags.tsx';
 import { Markdown, when } from '../components/Markdown.tsx';
 import { QuestionCard } from '../components/QuestionCard.tsx';
@@ -11,7 +11,7 @@ import { Comments } from '../components/Comments.tsx';
 import { ImageStrip } from '../components/ImageStrip.tsx';
 import { currentSteps, TestChecklist, useResultDrafts } from '../components/TestChecklist.tsx';
 import { GitLine } from '../components/Git.tsx';
-import type { ClaudeView, MessageKind, RevisionDetail, Tag, TaskDetail } from '../../../server/domain/types.ts';
+import type { ClaudeView, MessageKind, Priority, RelatedTask, RevisionDetail, Tag, TaskDetail } from '../../../server/domain/types.ts';
 
 function explain(d: TaskDetail): string {
   const { task } = d;
@@ -172,6 +172,63 @@ function TagEditor({ taskId, tags }: { taskId: number; tags: Tag[] }) {
   );
 }
 
+/** High / Normal / Low, in any status. Claude takes higher priority first within each stage. */
+function PriorityEditor({ taskId, priority }: { taskId: number; priority: Priority }) {
+  const [value, setValue] = useState(priority);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => setValue(priority), [priority]);
+
+  async function change(next: Priority) {
+    const before = value;
+    setValue(next);
+    setError(null);
+    try {
+      await api.setPriority(taskId, next);
+    } catch (e) {
+      setValue(before);
+      setError((e as Error).message);
+    }
+  }
+
+  return (
+    <div className="prio-editor">
+      <span className="muted small">Priority</span>
+      <PriorityPicker value={value} onChange={change} />
+      {error && <p className="error">{error}</p>}
+    </div>
+  );
+}
+
+const RELATED_DIRECTION: Record<RelatedTask['direction'], string> = {
+  mentions: 'mentioned here',
+  mentioned_by: 'mentions this task',
+  both: 'mentioned both ways',
+};
+
+/** Tasks this one mentions (#N) or that mention it. */
+function RelatedTasks({ related }: { related: RelatedTask[] }) {
+  if (!related.length) return null;
+  return (
+    <section className="block">
+      <h2>Related tasks</h2>
+      <ul className="related">
+        {related.map((r) => (
+          <li key={r.id}>
+            <a href={href.task(r.id)}>
+              #{r.id} {r.title}
+            </a>
+            <span className="related-meta">
+              <PriorityTag priority={r.priority} />
+              <StatusBadge status={r.status} released={!!r.released} />
+              <span className="muted small">{RELATED_DIRECTION[r.direction]}</span>
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 /** "Claude may mark it done when it finishes", while the plan is accepted or being built. */
 function AutoDoneToggle({ taskId, on }: { taskId: number; on: boolean }) {
   const [value, setValue] = useState(on);
@@ -302,6 +359,7 @@ export function TaskDetailPage({ id }: { id: number }) {
           </div>
           <h1>{task.title}</h1>
           <TagEditor taskId={task.id} tags={d.tags} />
+          <PriorityEditor taskId={task.id} priority={d.priority} />
           <p className="status-line">{explain(d)}</p>
           {(task.status === 'plan_accepted' || task.status === 'in_progress') && (
             <AutoDoneToggle taskId={task.id} on={!!d.auto_done} />
@@ -363,6 +421,8 @@ export function TaskDetailPage({ id }: { id: number }) {
           )}
           <SectionHelper taskId={task.id} section="description" />
         </section>
+
+        <RelatedTasks related={d.related} />
 
         {d.checks.length > 0 && (
           <section className="block">

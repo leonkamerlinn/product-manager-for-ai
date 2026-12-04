@@ -1,4 +1,4 @@
-import type { Status } from '../../../server/domain/types.ts';
+import { PRIORITIES, type Priority, type Status } from '../../../server/domain/types.ts';
 
 interface StatusInfo {
   label: string;
@@ -43,4 +43,37 @@ export function ByClaudeTag() {
 
 export function KindTag({ kind }: { kind: 'issue' | 'feature' }) {
   return <span className={`kind kind-${kind}`}>{kind === 'issue' ? 'Issue' : 'Feature'}</span>;
+}
+
+const PRIORITY_LABEL: Record<Priority, string> = { high: 'High', normal: 'Normal', low: 'Low' };
+
+/** High or Low; Normal shows nothing, so lists stay quiet. */
+export function PriorityTag({ priority }: { priority: Priority }) {
+  if (priority === 'normal') return null;
+  return (
+    <span className={`prio prio-${priority}`} title={`${PRIORITY_LABEL[priority]} priority`}>
+      {PRIORITY_LABEL[priority]}
+    </span>
+  );
+}
+
+/** High / Normal / Low. Claude takes higher priority first within each stage of its work. */
+export function PriorityPicker({ value, onChange, disabled }: { value: Priority; onChange: (p: Priority) => void; disabled?: boolean }) {
+  return (
+    <div className="segmented prio-picker" role="radiogroup" aria-label="Priority">
+      {PRIORITIES.map((p) => (
+        <button
+          key={p}
+          type="button"
+          role="radio"
+          aria-checked={value === p}
+          className={value === p ? 'on' : ''}
+          disabled={disabled}
+          onClick={() => onChange(p)}
+        >
+          {PRIORITY_LABEL[p]}
+        </button>
+      ))}
+    </div>
+  );
 }

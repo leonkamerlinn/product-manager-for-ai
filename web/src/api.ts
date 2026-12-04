@@ -13,6 +13,7 @@ import type {
   TaskDetail,
   TestOutcome,
   TestResult,
+  Priority,
 } from '../../server/domain/types.ts';
 import type { Preview, ProjectSummary, TaskSummary } from '../../server/domain/tasks.ts';
 import type { Problem, ProblemFilter, ProblemSummary } from '../../server/problems.ts';
@@ -83,9 +84,10 @@ export const api = {
   projects: () => call<ProjectSummary[]>('GET', '/projects'),
   tasks: (project: string) => call<TaskSummary[]>('GET', `/projects/${encodeURIComponent(project)}/tasks`),
   task: (id: number) => call<TaskDetail>('GET', `/tasks/${id}`),
-  createTask: (t: { project: string; kind: Kind; title: string; body: string; released: boolean; tags: Tag[] }) =>
+  createTask: (t: { project: string; kind: Kind; title: string; body: string; released: boolean; tags: Tag[]; priority: Priority }) =>
     call<Task>('POST', '/tasks', t),
   setTags: (id: number, tags: Tag[]) => call<{ tags: Tag[] }>('PUT', `/tasks/${id}/tags`, { tags }),
+  setPriority: (id: number, priority: Priority) => call<{ priority: Priority }>('PUT', `/tasks/${id}/priority`, { priority }),
   releaseMany: (ids: number[]) => call<{ released: number }>('POST', '/tasks/release', { ids }),
   close: (id: number, reason: string) => call<Task>('POST', `/tasks/${id}/close`, { reason }),
   updateTask: (id: number, patch: { title?: string; body?: string; kind?: Kind }) => call<Task>('PATCH', `/tasks/${id}`, patch),

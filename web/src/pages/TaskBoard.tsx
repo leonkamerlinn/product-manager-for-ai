@@ -2,12 +2,12 @@ import { useEffect, useRef } from 'react';
 import type { TaskSummary } from '../api.ts';
 import { href } from '../App.tsx';
 import { BOARD_COLUMNS, boardColumn } from '../board.ts';
-import { ByClaudeTag, KindTag, StatusBadge } from '../components/Status.tsx';
+import { ByClaudeTag, KindTag, PriorityTag, StatusBadge } from '../components/Status.tsx';
 import { TagList } from '../components/Tags.tsx';
 import { PrLink } from '../components/Git.tsx';
 
 interface Props {
-  /** The tasks after the page's filters, newest first. */
+  /** The tasks after the page's filters, high priority first, then newest. */
   tasks: TaskSummary[];
   showClosed: boolean;
   sending: boolean;
@@ -69,6 +69,7 @@ function Card({ t }: { t: TaskSummary }) {
       <div className="card-top">
         <KindTag kind={t.kind} />
         <span className="muted small">#{t.id}</span>
+        <PriorityTag priority={t.priority} />
         <StatusBadge status={t.status} released={!!t.released} testing={t.test_step_count > 0} checking={t.checking} />
       </div>
       <a className="card-title row-link" href={href.task(t.id)}>
