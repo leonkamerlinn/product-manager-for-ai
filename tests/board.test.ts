@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BOARD_COLUMNS, boardColumn } from '../web/src/board.ts';
+import { BOARD_COLUMNS, boardColumn, columnCounts } from '../web/src/board.ts';
 
 test('each status lands in its stage column', () => {
   assert.equal(boardColumn({ status: 'draft', released: 0 }), 'draft');
@@ -24,4 +24,15 @@ test('the columns run in the order a task moves', () => {
     ['Draft', 'Planning', 'Plan for you', 'In progress', 'Review', 'Done', 'Closed'],
   );
   assert.deepEqual(BOARD_COLUMNS.filter((c) => c.you).map((c) => c.key), ['plan', 'review'], 'the columns that need you');
+});
+
+test('column counts tell the page when only closed tasks match', () => {
+  const counts = columnCounts([
+    { status: 'closed', released: 1 },
+    { status: 'closed', released: 0 },
+    { status: 'draft', released: 1 },
+  ]);
+  assert.equal(counts.closed, 2);
+  assert.equal(counts.planning, 1);
+  assert.equal(counts.review, 0);
 });

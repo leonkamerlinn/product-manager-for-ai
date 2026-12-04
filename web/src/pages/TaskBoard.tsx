@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import type { TaskSummary } from '../api.ts';
 import { href } from '../App.tsx';
 import { BOARD_COLUMNS, boardColumn } from '../board.ts';
@@ -16,8 +17,18 @@ interface Props {
 /** The project's tasks as stage columns, left to right in the order a task moves. */
 export function TaskBoard({ tasks, showClosed, sending, onSendAll }: Props) {
   const columns = BOARD_COLUMNS.filter((c) => c.key !== 'closed' || showClosed);
+  const boardRef = useRef<HTMLDivElement>(null);
+  const shownClosed = useRef(showClosed);
+  // Closed is the last column, often past the right edge: bring it into view when it is switched on.
+  useEffect(() => {
+    if (showClosed && !shownClosed.current) {
+      const b = boardRef.current;
+      b?.scrollTo({ left: b.scrollWidth, behavior: 'smooth' });
+    }
+    shownClosed.current = showClosed;
+  }, [showClosed]);
   return (
-    <div className="board" role="region" aria-label="Task board" tabIndex={0}>
+    <div ref={boardRef} className="board" role="region" aria-label="Task board" tabIndex={0}>
       {columns.map((c) => {
         const rows = tasks.filter((t) => boardColumn(t) === c.key);
         return (
