@@ -435,7 +435,10 @@ test('the user asks claude to check and lets it mark done; claude answers over M
 });
 
 test('the user accepts with "Claude may mark it done"; claude finishes it over MCP', async () => {
-  assert.match(mcp.getInstructions() ?? '', /submit_for_review without test_steps/);
+  // Rule 6 must not tell Claude to always give test_steps: with them, the setting never applies.
+  const rules = mcp.getInstructions() ?? '';
+  assert.match(rules, /If the user allowed you to finish the task yourself \(the brief says so\), leave test_steps out unless only the user can check something/);
+  assert.match(rules, /finish_check marks it done only when their check request allows it/);
   await tool('register_project', { name: 'auto' });
   const t = (await api('POST', '/api/tasks', { project: 'auto', kind: 'issue', title: 'Clear old logs', body: '', released: true })).data;
   await tool('claim_task', { task_id: t.id });
