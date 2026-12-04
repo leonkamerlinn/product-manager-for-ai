@@ -481,3 +481,12 @@ test('priority: Claude suggests one when filing, the user changes it, Claude see
   assert.match(listed.text, new RegExp(`#${mine.id} \\[feature\\] Later \\(status: draft, priority: high\\)`));
   assert.match((await tool('get_task', { task_id: mine.id })).text, /Priority: high/);
 });
+
+test('only the task page asks for related tasks', async () => {
+  await tool('register_project', { name: 'rel' });
+  const a = (await api('POST', '/api/tasks', { project: 'rel', kind: 'issue', title: 'A', body: '' })).data;
+  const b = (await api('POST', '/api/tasks', { project: 'rel', kind: 'issue', title: 'B', body: `After #${a.id}` })).data;
+  assert.equal('related' in (await api('GET', `/api/tasks/${a.id}`)).data, false, 'the edit form and Mark done skip the scan');
+  const page = (await api('GET', `/api/tasks/${a.id}?with=related`)).data;
+  assert.deepEqual(page.related.map((r: { id: number }) => r.id), [b.id]);
+});

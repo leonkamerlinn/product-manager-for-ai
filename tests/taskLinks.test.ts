@@ -46,3 +46,9 @@ test('real mentions near words like step and colour still link', () => {
     assert.match(html(md), /href="#\/t\/19"/, md);
   }
 });
+
+test('a long list of pull requests links none of its numbers', () => {
+  const list = Array.from({ length: 16 }, (_, i) => `#${101 + i}`).join(', ');
+  assert.doesNotMatch(html(`Merged PRs ${list}.`), /href="#\/t\//);
+  assert.match(html('the section #19 added'), /href="#\/t\/19"/);
+});

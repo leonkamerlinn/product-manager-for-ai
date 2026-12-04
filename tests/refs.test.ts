@@ -92,3 +92,16 @@ test('a long text with many pull requests stays fast', () => {
   assert.equal(taskRefs(text).size, 20000);
   assert.ok(performance.now() - t0 < 500, `took ${Math.round(performance.now() - t0)} ms`);
 });
+
+test('a long list of pull requests stays pull requests to its end', () => {
+  const list = Array.from({ length: 16 }, (_, i) => `#${101 + i}`).join(', ');
+  assert.deepEqual([...taskRefs(`Merged PRs ${list}. Next: #19`)], [19]);
+  assert.deepEqual([...taskRefs(`PRs ${list} and ${'#117'}`)], []);
+});
+
+test('"the section #19 added" is a mention; "Section #19" is a section', () => {
+  assert.deepEqual([...taskRefs('the section #19 added')], [19]);
+  assert.deepEqual([...taskRefs('this step #19 adds')], [19]);
+  assert.deepEqual([...taskRefs('Section #19')], []);
+  assert.deepEqual([...taskRefs('see step #2')], []);
+});
