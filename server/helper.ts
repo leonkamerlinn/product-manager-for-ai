@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { createOpenRouter, type OpenRouterProvider } from '@openrouter/ai-sdk-provider';
 import { generateText, type FilePart, type TextPart } from 'ai';
 import type { Domain } from './domain/tasks.ts';
-import type { Status } from './domain/types.ts';
+import type { Task, TestOutcome } from './domain/types.ts';
 import { DomainError } from './domain/tasks.ts';
 import { listPriceUsd, type HelperModel } from './helperModels.ts';
 
@@ -52,8 +52,12 @@ If the user's point would need the plan or the work changed, tell them how to te
 Use plain, simple language and stay short. Do not invent facts about the codebase beyond the context; say when something is unclear.`;
 
 /** What the task page offers right now to tell Claude something, in the page's own words. */
-function howToTellClaude(status: Status): string {
-  switch (status) {
+function howToTellClaude(task: Task): string {
+  switch (task.status) {
+    case 'draft':
+      return task.released
+        ? 'Claude reads it when it picks the task up; to change it first, press Hold back, then Edit'
+        : "Claude can't see this draft yet; edit it with Edit, then press Send to Claude";
     case 'waiting_for_me':
       return 'write a comment on the plan and press Request changes';
     case 'planning':
@@ -84,22 +88,49 @@ export function buildHelperPrompt(domain: Domain, taskId: number, req: HelperReq
   }
 
   const parts: string[] = [];
-  parts.push('Below is the task exactly as Claude Code sees it.\n\n<task_context>\n' + view.text + '\n</task_context>');
+  const unsent = detail.task.status === 'draft' && !detail.task.released && !detail.by_claude;
+  parts.push(
+    (unsent
+      ? "Below is the user's draft task. They have not sent it to Claude yet, so Claude cannot see it."
+      : 'Below is the task exactly as Claude Code sees it.') +
+      '\n\n<task_context>\n' +
+      view.text +
+      '\n</task_context>',
+  );
 
   const drafts = (open?.questions ?? [])
     .filter((q) => q.answer && !q.answer.sent_message_id)
     .map((q) => `Q${q.idx}: ${q.answer!.text}`);
   const draftComments = detail.comments.filter((c) => !c.sent_message_id).map((c) => `- ${c.body}`);
-  if (drafts.length || draftComments.length) {
+  // What the user marked on the round they are testing, before sending it.
+  const OUTCOME: Record<TestOutcome, string> = { pass: 'works', fail: "doesn't work", skip: 'skipped' };
+  const draftResults =
+    detail.task.status === 'needs_review'
+      ? detail.tests
+          .filter((s) => s.round === latestRound && !s.sent_message_id)
+          .map((s) => {
+            const shots = detail.reply_images.filter((i) => i.step_id === s.id).length;
+            const note = s.result?.note.trim();
+            if (!s.result?.outcome && !note && !shots) return null;
+            return (
+              `- Step ${s.idx} (${s.action}): ${s.result?.outcome ? OUTCOME[s.result.outcome] : 'not marked'}.` +
+              (note ? ` Note: ${note}` : '') +
+              (shots ? ` ${shots} screenshot${shots === 1 ? '' : 's'} attached in the app.` : '')
+            );
+          })
+          .filter((l): l is string => l !== null)
+      : [];
+  if (drafts.length || draftComments.length || draftResults.length) {
     parts.push(
       '<user_drafts_not_sent>\n' +
         (drafts.length ? `Draft answers:\n${drafts.join('\n')}\n` : '') +
         (draftComments.length ? `Draft comments:\n${draftComments.join('\n')}\n` : '') +
+        (draftResults.length ? `Draft test results (round ${latestRound}):\n${draftResults.join('\n')}\n` : '') +
         '</user_drafts_not_sent>',
     );
   }
 
-  parts.push(`How the user can tell Claude something now: ${howToTellClaude(detail.task.status)}.`);
+  parts.push(`How the user can tell Claude something now: ${howToTellClaude(detail.task)}.`);
 
   const qLabel = question
     ? `Q${question.idx} ("${question.text}")`

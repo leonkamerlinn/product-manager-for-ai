@@ -50,6 +50,8 @@ interface Props {
   start: 'explain' | 'suggest' | null;
   /** Copies a suggested answer into the answer box (questions only). */
   onUse?: (answer: string) => void;
+  /** Saves what the user is still typing (e.g. a test note), so the helper sees it. */
+  beforeAsk?: () => Promise<void>;
   onClose: () => void;
 }
 
@@ -92,7 +94,7 @@ function usageLine(t: Turn): string | null {
 }
 
 /** Explains a question or the plan, or drafts an answer. Lives only in the browser; nothing here is sent to Claude. */
-export function HelperPanel({ taskId, questionId, section = 'plan', start, onUse, onClose }: Props) {
+export function HelperPanel({ taskId, questionId, section = 'plan', start, onUse, beforeAsk, onClose }: Props) {
   const copy = SECTION_COPY[section];
   const [turns, setTurns] = useState<Turn[]>([]);
   const [busy, setBusy] = useState(false);
@@ -129,6 +131,7 @@ export function HelperPanel({ taskId, questionId, section = 'plan', start, onUse
         : turns;
     setTurns(shown);
     try {
+      await beforeAsk?.();
       const r = await api.helper(taskId, { mode, questionId, section: questionId ? undefined : section, message, history, model }, ac.signal);
       setTurns([...shown, { role: 'helper', text: r.text, answer: r.answer, model: r.model, usage: r.usage }]);
     } catch (e) {
@@ -250,7 +253,15 @@ export function HelperPanel({ taskId, questionId, section = 'plan', start, onUse
 }
 
 /** Explain / Ask links for one section of the task page, and the helper they open. Nothing is sent to Claude. */
-export function SectionHelper({ taskId, section }: { taskId: number; section: HelperSection }) {
+export function SectionHelper({
+  taskId,
+  section,
+  beforeAsk,
+}: {
+  taskId: number;
+  section: HelperSection;
+  beforeAsk?: () => Promise<void>;
+}) {
   // undefined: closed. Each click restarts the panel.
   const [start, setStart] = useState<'explain' | null | undefined>(undefined);
   const [key, setKey] = useState(0);
@@ -270,7 +281,7 @@ export function SectionHelper({ taskId, section }: { taskId: number; section: He
         </button>
       </div>
       {start !== undefined && (
-        <HelperPanel key={key} taskId={taskId} section={section} start={start} onClose={() => setStart(undefined)} />
+        <HelperPanel key={key} taskId={taskId} section={section} start={start} beforeAsk={beforeAsk} onClose={() => setStart(undefined)} />
       )}
     </>
   );
