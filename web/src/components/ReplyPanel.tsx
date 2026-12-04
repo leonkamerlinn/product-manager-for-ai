@@ -38,6 +38,8 @@ export function ReplyPanel({ detail, testing = false, flush }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState<string | null>(null);
+  // "Claude may mark it done when it finishes", sent with the accept. Starts as the task's setting.
+  const [autoDone, setAutoDone] = useState(false);
 
   async function open(k: MessageKind) {
     setError(null);
@@ -47,6 +49,7 @@ export function ReplyPanel({ detail, testing = false, flush }: Props) {
     try {
       await flush();
       setPreview(await api.preview(task.id, k));
+      if (k === 'accept' && kind !== 'accept') setAutoDone(!!detail.auto_done);
       setKind(k);
     } catch (e) {
       setError((e as Error).message);
@@ -77,10 +80,12 @@ export function ReplyPanel({ detail, testing = false, flush }: Props) {
     try {
       // Save anything typed since the preview: if it changed the text, the server refuses (412) and shows the new text.
       await flush();
-      await api.send(task.id, kind, preview.hash);
+      await api.send(task.id, kind, preview.hash, kind === 'accept' ? autoDone : undefined);
       setSent(
         kind === 'accept'
-          ? 'Accepted. Claude can start implementing.'
+          ? autoDone
+            ? 'Accepted. Claude can start implementing, and marks it done when it finishes.'
+            : 'Accepted. Claude can start implementing.'
           : kind === 'note'
             ? 'Sent. Claude reads it at its next step.'
             : kind === 'check'
@@ -207,6 +212,17 @@ export function ReplyPanel({ detail, testing = false, flush }: Props) {
               />
               Claude may mark it done if everything looks right
             </label>
+          )}
+          {kind === 'accept' && (
+            <>
+              <label className="check-allow">
+                <input type="checkbox" checked={autoDone} disabled={busy} onChange={(e) => setAutoDone(e.target.checked)} />
+                Claude may mark it done when it finishes
+              </label>
+              {autoDone && (
+                <p className="muted small">You won't need to review it, unless Claude gives you test steps. You can untick this until Claude finishes.</p>
+              )}
+            </>
           )}
           {preview.body ? <pre className="outbox-text">{preview.body}</pre> : null}
           {preview.blockers.length > 0 && (

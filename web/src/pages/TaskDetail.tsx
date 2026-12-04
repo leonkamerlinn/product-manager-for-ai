@@ -84,6 +84,7 @@ function explain(d: TaskDetail): string {
       return "Claude says it's done. Test it, then mark it done or request changes.";
     }
     case 'done':
+      if (d.auto_done?.used_at) return 'Done. Claude finished it and marked it done, as you allowed.';
       return d.checks.some((c) => c.marked_done) ? 'Done. Claude checked your results and marked it done.' : 'Done.';
     case 'closed':
       return d.closed?.reason ? `You closed this task: ${d.closed.reason}` : "You closed this task. Claude won't work on it.";
@@ -195,6 +196,38 @@ function TagEditor({ taskId, tags }: { taskId: number; tags: Tag[] }) {
   );
 }
 
+/** "Claude may mark it done when it finishes", while the plan is accepted or being built. */
+function AutoDoneToggle({ taskId, on }: { taskId: number; on: boolean }) {
+  const [value, setValue] = useState(on);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => setValue(on), [on]);
+
+  async function change(next: boolean) {
+    setValue(next);
+    setBusy(true);
+    setError(null);
+    try {
+      await api.setAutoDone(taskId, next);
+    } catch (e) {
+      setValue(!next);
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <label className="check-allow">
+        <input type="checkbox" checked={value} disabled={busy} onChange={(e) => change(e.target.checked)} />
+        Claude may mark it done when it finishes
+      </label>
+      {error && <p className="error">{error}</p>}
+    </>
+  );
+}
+
 /** "Won't do": closes any open task, with an optional reason Claude sees. */
 function CloseTask({ taskId }: { taskId: number }) {
   const [open, setOpen] = useState(false);
@@ -294,6 +327,9 @@ export function TaskDetailPage({ id }: { id: number }) {
           <h1>{task.title}</h1>
           <TagEditor taskId={task.id} tags={d.tags} />
           <p className="status-line">{explain(d)}</p>
+          {(task.status === 'plan_accepted' || task.status === 'in_progress') && (
+            <AutoDoneToggle taskId={task.id} on={!!d.auto_done} />
+          )}
           {d.git && <GitLine git={d.git} />}
         </header>
 
@@ -434,7 +470,11 @@ export function TaskDetailPage({ id }: { id: number }) {
                 <li key={p.id} className={p.kind === 'review_summary' ? 'summary' : ''}>
                   <span className="muted small">
                     {when(p.created_at)}
-                    {p.kind === 'review_summary' ? ', ready for review' : ''}
+                    {p.kind === 'review_summary'
+                      ? p.created_at === d.auto_done?.used_at
+                        ? ', finished and marked done'
+                        : ', ready for review'
+                      : ''}
                   </span>
                   <Markdown>{p.text}</Markdown>
                 </li>

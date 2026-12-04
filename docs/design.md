@@ -16,6 +16,7 @@ waiting_for_me ──(you: accept, all questions answered)──▶ plan_accepte
 plan_accepted ──(claude: start_implementation)──▶ in_progress
 in_progress ──(claude: submit_plan, a change)──▶ waiting_for_me
 in_progress ──(claude: submit_for_review)──▶ needs_review
+in_progress ──(claude: submit_for_review, you allowed it, no test steps, no unsent comment)──▶ done
 needs_review ──(you: mark done)──▶ done
 needs_review ──(claude: finish_check ok, after your check_done)──▶ done
 needs_review ──(you: request changes / send test results)──▶ planning
@@ -40,6 +41,7 @@ any status but done ──(you: close)──▶ closed
   - A pending check is the task's latest message, when it is a check with no row in `check_answers`. It ranks first in `wait_for_activity`, and its next step names `finish_check`.
   - `finish_check` is refused unless the task is `needs_review` with a pending check that Claude has read (`get_task`). It records the answer in `check_answers`.
   - Only `ok: true` on a `check_done` (the user ticked "Claude may mark it done") sets `done`. Everything else leaves the task with the user.
+- **Claude may mark it done when it finishes** (`task_auto_done`): the Accept preview's checkbox sets or clears it with the accept (the message text doesn't change). The task page changes it only in `plan_accepted` and `in_progress`. With it on, `submit_for_review` without `test_steps` and with no unsent comment from the user sets `done` and stamps `used_at`. Claude reads the setting in the brief, the `in_progress` next step and `get_task`.
 - **Tags** (`task_tags`) are labels from a fixed set, validated in the domain. They can change in any status and never affect the flow. Claude can tag only tasks it can see.
 - **Claim:** `claim_task` works only on released drafts, Claude's included. It is a single conditional UPDATE, so two sessions can't both claim a task.
 - **Submitting a plan:** `submit_plan` is refused in these cases:
