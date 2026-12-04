@@ -17,6 +17,9 @@ test('taskRefs ignores pull requests, code, links to the app and look-alikes', (
     '&#8217;',
     '##8',
     '#0',
+    'Opened PR [#13](https://github.com/o/r/pull/13)',
+    '[#13](https://github.com/o/r/pull/13)',
+    '[see #8](https://example.com/x)',
   ]) {
     assert.deepEqual([...taskRefs(text)], [], text);
   }
