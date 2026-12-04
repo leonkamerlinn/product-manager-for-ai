@@ -22,6 +22,9 @@ export const TAG_INFO: Record<Tag, { label: string; meaning: string }> = {
   ops: { label: 'Ops', meaning: 'Servers, cloud, data, cleanup' },
   manual: { label: 'Manual', meaning: 'Only you can do it' },
 };
+/** How soon the task matters. Claude takes higher priority first within each stage of its work. */
+export const PRIORITIES = ['high', 'normal', 'low'] as const;
+export type Priority = (typeof PRIORITIES)[number];
 export type RevisionState = 'open' | 'accepted' | 'changes_requested' | 'superseded';
 /**
  * `note`: a message while Claude plans or builds; it doesn't change the status.
@@ -210,6 +213,7 @@ export interface TaskDetail {
   reply_images: ReplyImage[];
   /** Claude's answers to the user's check requests, oldest first. */
   checks: CheckAnswer[];
+  priority: Priority;
   /** Set when the user lets Claude mark the task done when it finishes; used_at once Claude did. */
   auto_done: { set_at: string; used_at: string | null } | null;
 }
@@ -219,6 +223,7 @@ export interface ActionItem {
   title: string;
   kind: Kind;
   tags: Tag[];
+  priority: Priority;
   status: Status;
   next_step: string;
 }

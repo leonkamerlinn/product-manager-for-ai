@@ -112,6 +112,13 @@ CREATE TABLE IF NOT EXISTS task_tags (
   PRIMARY KEY (task_id, tag)
 );
 
+-- A task's priority when it isn't normal. It orders Claude's work within a stage, and the user's lists.
+CREATE TABLE IF NOT EXISTS task_priority (
+  task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+  priority TEXT NOT NULL CHECK (priority IN ('high', 'low')),
+  set_at TEXT NOT NULL
+);
+
 -- Tasks the user closed ("won't do"), with their reason. The task's status is 'closed'.
 CREATE TABLE IF NOT EXISTS task_closed (
   task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,

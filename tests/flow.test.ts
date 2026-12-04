@@ -463,3 +463,21 @@ test('the user accepts with "Claude may mark it done"; claude finishes it over M
   const late = await api('PUT', `/api/tasks/${t.id}/auto-done`, { on: false });
   assert.equal(late.status, 409);
 });
+
+test('priority: Claude suggests one when filing, the user changes it, Claude sees it', async () => {
+  assert.match(mcp.getInstructions() ?? '', /higher priority first/);
+  await tool('register_project', { name: 'prio' });
+  const filed = await tool('create_task', { project: 'prio', kind: 'issue', title: 'Chart: crash on load', priority: 'high' });
+  assert.equal(filed.isError, false, filed.text);
+  const id = Number(/#(\d+)/.exec(filed.text)![1]);
+  assert.equal((await api('GET', `/api/tasks/${id}`)).data.priority, 'high');
+
+  const mine = (await api('POST', '/api/tasks', { project: 'prio', kind: 'feature', title: 'Later', priority: 'low', released: true })).data;
+  assert.equal((await api('GET', `/api/tasks/${mine.id}`)).data.priority, 'low');
+  assert.equal((await api('PUT', `/api/tasks/${mine.id}/priority`, { priority: 'urgent' })).status, 400);
+  assert.equal((await api('PUT', `/api/tasks/${mine.id}/priority`, { priority: 'high' })).data.priority, 'high');
+
+  const listed = await tool('list_tasks', { project: 'prio' });
+  assert.match(listed.text, new RegExp(`#${mine.id} \\[feature\\] Later \\(status: draft, priority: high\\)`));
+  assert.match((await tool('get_task', { task_id: mine.id })).text, /Priority: high/);
+});
