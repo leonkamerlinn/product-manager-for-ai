@@ -55,8 +55,8 @@ The user asked to "add a task priority" and to "see if one task [has] related ta
 
 **How a task becomes related:**
 - **This task mentions another task:** "mentioned here".
-- **Another task mentions this one:** "mentions this".
-- **Both:** "both ways".
+- **Another task mentions this one:** "mentions this task".
+- **Both:** "mentioned both ways".
 
 **Which tasks show:**
 - Only tasks in the same project, that exist, and that aren't the task itself.

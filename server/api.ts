@@ -1,7 +1,7 @@
 // REST API for the web UI.
 import express, { Router, type Request, type Response, type NextFunction } from 'express';
 import { DomainError, IMAGE_TYPES, MAX_IMAGE_BYTES, type ChangeEvent, type Domain } from './domain/tasks.ts';
-import type { MessageKind } from './domain/types.ts';
+import type { MessageKind, TaskPage } from './domain/types.ts';
 import {
   buildHelperPrompt,
   HELPER_SECTIONS,
@@ -158,7 +158,8 @@ export function apiRouter(domain: Domain, helper: HelperRunner, problems: Proble
   });
 
   r.get('/tasks/:id', (req, res) => {
-    res.json(domain.getTaskDetail(id(req)));
+    const page: TaskPage = { ...domain.getTaskDetail(id(req)), related: domain.relatedTasks(id(req)) };
+    res.json(page);
   });
 
   r.patch('/tasks/:id', (req, res) => {

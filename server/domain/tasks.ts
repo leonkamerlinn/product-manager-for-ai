@@ -176,6 +176,7 @@ export function normalizeTags(raw: unknown): Tag[] {
 }
 
 export function normalizePriority(raw: unknown): Priority {
+  if (raw === null) return 'normal';
   if (typeof raw !== 'string' || !(PRIORITIES as readonly string[]).includes(raw)) {
     throw new DomainError('invalid_input', 'Priority must be high, normal or low.');
   }
@@ -326,34 +327,40 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       checks: all<CheckAnswer>('SELECT * FROM check_answers WHERE task_id = ? ORDER BY message_id', id),
       auto_done: autoDoneOf(id),
       priority: priorityOf(id),
-      related: relatedTasks(task),
     };
   }
 
   /**
    * Tasks in the same project that this one mentions (#N) or that mention it, from every text a task
    * holds: title, description, plans, questions (with options) and answers, comments, progress, checks,
-   * test steps and the close reason.
+   * test steps and the close reason. It scans the whole project, so only the task page asks for it.
    */
-  function relatedTasks(task: Task): RelatedTask[] {
-    const texts = all<{ task_id: number; text: string | null }>(
-      `SELECT t.id AS task_id, t.title || char(10) || t.body AS text FROM tasks t WHERE t.project_id = ?
-       UNION ALL SELECT r.task_id, r.plan || char(10) || COALESCE(r.changes, '') FROM revisions r JOIN tasks t ON t.id = r.task_id WHERE t.project_id = ?
-       UNION ALL SELECT r.task_id, q.text || char(10) || COALESCE(q.options, '') || char(10) || COALESCE(q.recommendation, '')
-         FROM questions q JOIN revisions r ON r.id = q.revision_id JOIN tasks t ON t.id = r.task_id WHERE t.project_id = ?
-       UNION ALL SELECT r.task_id, a.text FROM answers a JOIN questions q ON q.id = a.question_id JOIN revisions r ON r.id = q.revision_id JOIN tasks t ON t.id = r.task_id WHERE t.project_id = ?
-       UNION ALL SELECT c.task_id, c.body FROM comments c JOIN tasks t ON t.id = c.task_id WHERE t.project_id = ?
-       UNION ALL SELECT g.task_id, g.text FROM progress g JOIN tasks t ON t.id = g.task_id WHERE t.project_id = ?
-       UNION ALL SELECT k.task_id, k.note FROM check_answers k JOIN tasks t ON t.id = k.task_id WHERE t.project_id = ?
-       UNION ALL SELECT x.task_id, x.reason FROM task_closed x JOIN tasks t ON t.id = x.task_id WHERE t.project_id = ?
-       UNION ALL SELECT s.task_id, s.action || char(10) || s.expected || char(10) || COALESCE(tr.note, '')
-         FROM test_steps s LEFT JOIN test_results tr ON tr.step_id = s.id JOIN tasks t ON t.id = s.task_id WHERE t.project_id = ?`,
-      ...Array<number>(9).fill(task.project_id),
-    );
+  function relatedTasks(taskId: number): RelatedTask[] {
+    const task = getTask(taskId);
+    // One row per text, so a stray backtick or an open fence in one never hides a mention in another.
+    const arms = [
+      'SELECT t.id AS task_id, t.title AS text FROM tasks t WHERE t.project_id = ?',
+      'SELECT t.id, t.body FROM tasks t WHERE t.project_id = ?',
+      'SELECT r.task_id, r.plan FROM revisions r JOIN tasks t ON t.id = r.task_id WHERE t.project_id = ?',
+      'SELECT r.task_id, r.changes FROM revisions r JOIN tasks t ON t.id = r.task_id WHERE t.project_id = ?',
+      'SELECT r.task_id, q.text FROM questions q JOIN revisions r ON r.id = q.revision_id JOIN tasks t ON t.id = r.task_id WHERE t.project_id = ?',
+      'SELECT r.task_id, q.options FROM questions q JOIN revisions r ON r.id = q.revision_id JOIN tasks t ON t.id = r.task_id WHERE t.project_id = ?',
+      'SELECT r.task_id, q.recommendation FROM questions q JOIN revisions r ON r.id = q.revision_id JOIN tasks t ON t.id = r.task_id WHERE t.project_id = ?',
+      'SELECT r.task_id, a.text FROM answers a JOIN questions q ON q.id = a.question_id JOIN revisions r ON r.id = q.revision_id JOIN tasks t ON t.id = r.task_id WHERE t.project_id = ?',
+      'SELECT c.task_id, c.body FROM comments c JOIN tasks t ON t.id = c.task_id WHERE t.project_id = ?',
+      'SELECT g.task_id, g.text FROM progress g JOIN tasks t ON t.id = g.task_id WHERE t.project_id = ?',
+      'SELECT k.task_id, k.note FROM check_answers k JOIN tasks t ON t.id = k.task_id WHERE t.project_id = ?',
+      'SELECT x.task_id, x.reason FROM task_closed x JOIN tasks t ON t.id = x.task_id WHERE t.project_id = ?',
+      'SELECT s.task_id, s.action FROM test_steps s JOIN tasks t ON t.id = s.task_id WHERE t.project_id = ?',
+      'SELECT s.task_id, s.expected FROM test_steps s JOIN tasks t ON t.id = s.task_id WHERE t.project_id = ?',
+      'SELECT s.task_id, tr.note FROM test_results tr JOIN test_steps s ON s.id = tr.step_id JOIN tasks t ON t.id = s.task_id WHERE t.project_id = ?',
+    ];
+    const texts = all<{ task_id: number; text: string | null }>(arms.join(' UNION ALL '), ...arms.map(() => task.project_id));
     const refs = new Map<number, Set<number>>();
     for (const row of texts) {
+      if (!row.text) continue;
       const set = refs.get(row.task_id) ?? new Set<number>();
-      for (const n of taskRefs(row.text ?? '')) set.add(n);
+      for (const n of taskRefs(row.text)) set.add(n);
       refs.set(row.task_id, set);
     }
     const mentions = refs.get(task.id) ?? new Set<number>();
@@ -369,6 +376,9 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
         status: other.status,
         released: other.released,
         priority: priorityOf(other.id),
+        // The same badge the list shows: Ready to test, Claude is checking.
+        test_step_count: other.status === 'needs_review' ? currentSteps(other.id).length : 0,
+        checking: other.status === 'needs_review' && !!pendingCheck(other.id),
         direction: here && there ? 'both' : here ? 'mentions' : 'mentioned_by',
       });
     }
@@ -527,7 +537,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     const title = requireText(input.title, 'Title');
     // Validated before anything is written, so a bad tag files nothing.
     const tags = input.tags === undefined ? [] : normalizeTags(input.tags);
-    const priority = input.priority === undefined ? 'normal' : normalizePriority(input.priority);
+    const priority = input.priority == null ? 'normal' : normalizePriority(input.priority);
     const t = now();
     const id = insert(
       'INSERT INTO tasks (project_id, kind, title, body, status, released, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
@@ -1462,6 +1472,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     markDone,
     setAutoDone,
     setPriority,
+    relatedTasks,
     listTasks,
     getTaskDetail,
     claudeView,

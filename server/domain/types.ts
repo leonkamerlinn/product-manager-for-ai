@@ -214,8 +214,6 @@ export interface TaskDetail {
   /** Claude's answers to the user's check requests, oldest first. */
   checks: CheckAnswer[];
   priority: Priority;
-  /** Tasks in the same project this one mentions (#N) or that mention it, by number. */
-  related: RelatedTask[];
   /** Set when the user lets Claude mark the task done when it finishes; used_at once Claude did. */
   auto_done: { set_at: string; used_at: string | null } | null;
 }
@@ -228,8 +226,14 @@ export interface RelatedTask {
   status: Status;
   released: number;
   priority: Priority;
+  /** As in the task list: steps waiting for the user's test, and Claude checking their results. */
+  test_step_count: number;
+  checking: boolean;
   direction: 'mentions' | 'mentioned_by' | 'both';
 }
+
+/** The task page's data: the detail plus its related tasks, which cost a scan of the project. */
+export type TaskPage = TaskDetail & { related: RelatedTask[] };
 
 export interface ActionItem {
   task_id: number;
