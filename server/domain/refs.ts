@@ -29,20 +29,18 @@ function notATask(text: string, index: number): boolean {
 }
 
 /**
- * The task mentions in plain text, in order. A number that only continues a list of non-tasks
- * ("PRs #101, #102, … #116") is not one, however long the list.
+ * The task mentions in plain text, in order. A list is judged by its first item, however long:
+ * "PRs #101, #102, … #116" has no task, "this section #10, #11, …" is all tasks. A list never goes on
+ * to the next line, so bullets after "PR #12" are judged on their own.
  */
 export function taskMentions(text: string): { index: number; length: number; n: number }[] {
   const out: { index: number; length: number; n: number }[] = [];
-  let skippedEnd = -1;
+  let prev: { end: number; task: boolean } | null = null;
   for (const m of text.matchAll(TASK_REF)) {
-    const continuesList = skippedEnd >= 0 && LIST_GAP.test(text.slice(skippedEnd, m.index));
-    if (continuesList || notATask(text, m.index)) {
-      skippedEnd = m.index + m[0].length;
-      continue;
-    }
-    skippedEnd = -1;
-    out.push({ index: m.index, length: m[0].length, n: Number(m[1]) });
+    const gap: string = prev ? text.slice(prev.end, m.index) : '\n';
+    const task: boolean = !gap.includes('\n') && LIST_GAP.test(gap) ? prev!.task : !notATask(text, m.index);
+    prev = { end: m.index + m[0].length, task };
+    if (task) out.push({ index: m.index, length: m[0].length, n: Number(m[1]) });
   }
   return out;
 }

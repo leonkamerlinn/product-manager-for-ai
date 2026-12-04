@@ -157,10 +157,11 @@ export function apiRouter(domain: Domain, helper: HelperRunner, problems: Proble
     res.json({ released: domain.releaseMany(req.body?.ids) });
   });
 
-  // Related tasks cost a scan of the project, so only the task page asks for them (?with=related).
+  // Related tasks cost a scan of the project; callers that don't show them pass ?related=0. The default
+  // includes them, so a task page loaded before this change keeps working.
   r.get('/tasks/:id', (req, res) => {
     const detail = domain.getTaskDetail(id(req));
-    if (req.query.with !== 'related') return void res.json(detail);
+    if (req.query.related === '0') return void res.json(detail);
     const page: TaskPage = { ...detail, related: domain.relatedTasks(id(req)) };
     res.json(page);
   });

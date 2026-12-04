@@ -84,9 +84,10 @@ export const api = {
   config: () => call<AppConfig>('GET', '/config'),
   projects: () => call<ProjectSummary[]>('GET', '/projects'),
   tasks: (project: string) => call<TaskSummary[]>('GET', `/projects/${encodeURIComponent(project)}/tasks`),
-  task: (id: number) => call<TaskDetail>('GET', `/tasks/${id}`),
-  /** The task page: the detail plus related tasks, which cost a scan of the project. */
-  taskPage: (id: number) => call<TaskPage>('GET', `/tasks/${id}?with=related`),
+  /** The detail without related tasks, which cost a scan of the project (the edit form, Mark done). */
+  task: (id: number) => call<TaskDetail>('GET', `/tasks/${id}?related=0`),
+  /** The task page: the detail plus related tasks. */
+  taskPage: (id: number) => call<TaskPage>('GET', `/tasks/${id}`),
   createTask: (t: { project: string; kind: Kind; title: string; body: string; released: boolean; tags: Tag[]; priority: Priority }) =>
     call<Task>('POST', '/tasks', t),
   setTags: (id: number, tags: Tag[]) => call<{ tags: Tag[] }>('PUT', `/tasks/${id}/tags`, { tags }),
