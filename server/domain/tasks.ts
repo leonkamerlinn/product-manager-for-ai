@@ -310,7 +310,12 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       tests: stepsOf(id),
       reply_images: all<ReplyImage>('SELECT * FROM reply_images WHERE task_id = ? ORDER BY id', id),
       checks: all<CheckAnswer>('SELECT * FROM check_answers WHERE task_id = ? ORDER BY message_id', id),
+      auto_done: autoDoneOf(id),
     };
+  }
+
+  function autoDoneOf(taskId: number): TaskDetail['auto_done'] {
+    return one<{ set_at: string; used_at: string | null }>('SELECT set_at, used_at FROM task_auto_done WHERE task_id = ?', taskId) ?? null;
   }
 
   function stepsOf(taskId: number): (TestStep & { result: TestResult | null })[] {
@@ -399,6 +404,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       hasUnreadMessages: !inView && unreadCount(task.id) > 0,
       nextQuestionNumber: lastQuestionNumber(task.id) + 1,
       check: task.status === 'needs_review' ? ((pendingCheck(task.id)?.kind as 'check' | 'check_done' | undefined) ?? null) : null,
+      autoDone: !!autoDoneOf(task.id),
     });
   }
 
@@ -871,7 +877,12 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     return { kind, body, hash, blockers };
   }
 
-  function sendMessage(taskId: number, kind: MessageKind, hash: string): Message {
+  /**
+   * opts.autoDone (accept only): the user's "Claude may mark it done when it finishes" tick. Undefined
+   * leaves the setting as it is. It isn't part of the message text: it can change later, so Claude
+   * reads it from the brief and get_task.
+   */
+  function sendMessage(taskId: number, kind: MessageKind, hash: string, opts: { autoDone?: boolean } = {}): Message {
     const b = build(taskId, kind);
     if (b.blockers.length) throw new DomainError('invalid_state', b.blockers.join(' '));
     if (b.hash !== hash) {
@@ -901,6 +912,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
         run("UPDATE revisions SET state = 'superseded' WHERE task_id = ? AND state = 'accepted'", taskId);
         run("UPDATE revisions SET state = 'accepted' WHERE id = ?", b.revision!.id);
         setStatus(b.task, 'plan_accepted');
+        if (opts.autoDone !== undefined) writeAutoDone(taskId, opts.autoDone);
       } else if (kind === 'review_changes') {
         setStatus(b.task, 'planning');
       }
@@ -908,6 +920,25 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     });
     emit(b.task);
     return message;
+  }
+
+  function writeAutoDone(taskId: number, on: boolean): void {
+    if (on) {
+      run('INSERT INTO task_auto_done (task_id, set_at, used_at) VALUES (?, ?, NULL) ON CONFLICT(task_id) DO NOTHING', taskId, now());
+    } else {
+      run('DELETE FROM task_auto_done WHERE task_id = ?', taskId);
+    }
+  }
+
+  /** The user's "Claude may mark it done when it finishes", from the task page. */
+  function setAutoDone(taskId: number, on: boolean): TaskDetail['auto_done'] {
+    const task = getTask(taskId);
+    if (task.status !== 'plan_accepted' && task.status !== 'in_progress') {
+      throw new DomainError('invalid_state', 'Claude may mark it done can be changed after you accept the plan and before Claude finishes.');
+    }
+    writeAutoDone(taskId, on);
+    emit(task);
+    return autoDoneOf(taskId);
   }
 
   function markDone(taskId: number): Task {
@@ -1178,11 +1209,21 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     const text = requireText(summary, 'Summary');
     const g = normalizeGit(git);
     const steps = hasSteps(testSteps) ? normalizeSteps(testSteps) : null;
+    // The user let Claude mark it done, unless there is something for them to test, or a comment
+    // they were writing to Claude (they should see the work first).
+    const unsentComments = one<{ n: number }>('SELECT COUNT(*) AS n FROM comments WHERE task_id = ? AND sent_message_id IS NULL', taskId)!.n;
+    const markDoneNow = !!autoDoneOf(taskId) && !steps && unsentComments === 0;
     tx(() => {
+      const t = now();
       saveGit(taskId, g);
       if (steps) addRound(taskId, steps);
-      insert("INSERT INTO progress (task_id, kind, text, created_at) VALUES (?, 'review_summary', ?, ?)", taskId, text, now());
-      setStatus(task, 'needs_review');
+      insert("INSERT INTO progress (task_id, kind, text, created_at) VALUES (?, 'review_summary', ?, ?)", taskId, text, t);
+      if (markDoneNow) {
+        run('UPDATE task_auto_done SET used_at = ? WHERE task_id = ?', t, taskId);
+        setStatus(task, 'done');
+      } else {
+        setStatus(task, 'needs_review');
+      }
     });
     emit(task);
     return getTask(taskId);
@@ -1293,6 +1334,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     previewMessage,
     sendMessage,
     markDone,
+    setAutoDone,
     listTasks,
     getTaskDetail,
     claudeView,

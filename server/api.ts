@@ -235,7 +235,16 @@ export function apiRouter(domain: Domain, helper: HelperRunner, problems: Proble
   });
 
   r.post('/tasks/:id/send', (req, res) => {
-    res.json(domain.sendMessage(id(req), messageKind(req.body?.kind), String(req.body?.hash ?? '')));
+    const autoDone = req.body?.auto_done;
+    res.json(
+      domain.sendMessage(id(req), messageKind(req.body?.kind), String(req.body?.hash ?? ''), {
+        autoDone: typeof autoDone === 'boolean' ? autoDone : undefined,
+      }),
+    );
+  });
+
+  r.put('/tasks/:id/auto-done', (req, res) => {
+    res.json({ auto_done: domain.setAutoDone(id(req), req.body?.on === true) });
   });
 
   r.post('/tasks/:id/done', (req, res) => {

@@ -1125,3 +1125,91 @@ test('a check request ends when the user decides first', () => {
   assert.equal(d.getTaskDetail(u.id).task.status, 'planning');
   assert.equal(errorCode(() => d.finishCheck(u.id, true, 'ok')), 'invalid_state');
 });
+
+/** Accepts the open plan, with the "Claude may mark it done" tick as given. */
+function acceptWith(d: D, id: number, autoDone?: boolean) {
+  d.sendMessage(id, 'accept', d.previewMessage(id, 'accept').hash, autoDone === undefined ? undefined : { autoDone });
+}
+
+function acceptedTask(d: D, autoDone?: boolean, title = 'Clean up') {
+  const t = d.createTask({ project: 'demo', kind: 'feature', title, body: '', released: true });
+  d.claimTask(t.id);
+  d.submitPlan(t.id, { plan: 'p' });
+  acceptWith(d, t.id, autoDone);
+  return t;
+}
+
+test('accepting with the tick lets claude mark it done when it finishes', () => {
+  const d = setup();
+  const t = acceptedTask(d, true);
+  const plain = acceptedTask(d, undefined, 'Other');
+  assert.equal(
+    d.getTaskDetail(t.id).messages.at(-1)!.body,
+    d.getTaskDetail(plain.id).messages.at(-1)!.body.replace(/revision \d+/, 'revision 1'),
+    'the acceptance text does not change with the tick',
+  );
+  assert.ok(d.getTaskDetail(t.id).auto_done);
+  assert.equal(d.getTaskDetail(plain.id).auto_done, null);
+
+  assert.match(d.startImplementation(t.id), /marks it done/);
+  assert.doesNotMatch(d.startImplementation(plain.id), /marks it done/);
+
+  const task = d.submitForReview(t.id, 'Deleted the caches.');
+  assert.equal(task.status, 'done');
+  const detail = d.getTaskDetail(t.id);
+  assert.ok(detail.auto_done!.used_at);
+  assert.equal(detail.progress.at(-1)!.kind, 'review_summary');
+  assert.equal(detail.progress.at(-1)!.created_at, detail.auto_done!.used_at, 'the summary is the one claude finished with');
+  assert.equal(d.submitForReview(plain.id, 'Done').status, 'needs_review');
+});
+
+test('with test steps or an unsent comment it still goes to the user', () => {
+  const d = setup();
+  const steps = acceptedTask(d, true);
+  d.startImplementation(steps.id);
+  const s = d.submitForReview(steps.id, 'Built it.', undefined, [{ action: 'Open the page', expected: 'It loads' }]);
+  assert.equal(s.status, 'needs_review', 'test steps are for the user to check');
+  assert.equal(d.getTaskDetail(steps.id).auto_done!.used_at, null);
+
+  const drafted = acceptedTask(d, true, 'Drafted');
+  d.startImplementation(drafted.id);
+  d.addComment(drafted.id, 'Also keep the logs.');
+  assert.equal(d.submitForReview(drafted.id, 'Built it.').status, 'needs_review', 'the user was writing to claude');
+});
+
+test('the user can untick it before claude finishes; only while accepted or in progress', () => {
+  const d = setup();
+  const t = acceptedTask(d, true);
+  assert.equal(d.setAutoDone(t.id, false), null);
+  assert.ok(d.setAutoDone(t.id, true), 'and tick it again');
+  d.startImplementation(t.id);
+  assert.equal(d.setAutoDone(t.id, false), null);
+  assert.equal(d.submitForReview(t.id, 'Done').status, 'needs_review');
+
+  const waiting = waitingTask(d);
+  assert.equal(
+    captureError(() => d.setAutoDone(waiting.id, true)),
+    'Claude may mark it done can be changed after you accept the plan and before Claude finishes.',
+  );
+  assert.equal(errorCode(() => d.setAutoDone(t.id, true)), 'invalid_state', 'not once it waits for review');
+});
+
+test("re-accepting without the tick turns it off; claude's view and next step say when it is on", () => {
+  const d = setup();
+  const t = acceptedTask(d, true);
+  d.startImplementation(t.id);
+  assert.match(d.claudeGetTask(t.id).text, /marks it done/);
+  assert.match(d.actionable('demo')[0].next_step, /marks it done/);
+
+  d.submitPlan(t.id, { plan: 'p2', changes: 'smaller' });
+  assert.ok(d.getTaskDetail(t.id).auto_done, 'a new revision keeps the setting');
+  acceptWith(d, t.id, false);
+  assert.equal(d.getTaskDetail(t.id).auto_done, null);
+  d.startImplementation(t.id);
+  assert.doesNotMatch(d.claudeGetTask(t.id).text, /marks it done/);
+  assert.doesNotMatch(d.actionable('demo')[0].next_step, /marks it done/);
+
+  d.submitPlan(t.id, { plan: 'p3', changes: 'again' });
+  acceptWith(d, t.id);
+  assert.equal(d.getTaskDetail(t.id).auto_done, null, 'an accept without the option leaves it as it is');
+});

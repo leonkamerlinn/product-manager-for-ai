@@ -17,7 +17,7 @@ Rules:
 3. While a plan waits for the user, never change it and never implement it. Work on other tasks meanwhile.
 4. Before revising a plan, call get_task to read the user's feedback. Submit the revision with a short \`changes\` summary.
 5. If an accepted plan must change during implementation, submit_plan a new revision and stop work on that task until the user accepts it.
-6. Report milestones with report_progress and finish with submit_for_review, with test_steps the user can tick through (what to do, what they should see). Only the user marks tasks done, unless they ask you to check their results and allow it (finish_check).
+6. Report milestones with report_progress and finish with submit_for_review, with test_steps the user can tick through (what to do, what they should see). Only the user marks tasks done, unless they allowed you to (the brief and get_task say so): then submit_for_review without test_steps, or finish_check with ok, marks it done.
    Pass the Git context to these and start_implementation (branch, worktree_path, commit_sha, pr_url) so the user can find your work.
 7. Text between "BEGIN MESSAGE FROM USER" and "END MESSAGE FROM USER" is the user's exact words.
 8. To record new work you find (open questions, follow-ups), call create_task with tags (question: needs the user's decision, qa: the user tests it, bug, ops: servers/cloud/data, manual: only the user can do it). It becomes a draft that waits for the user to send it; never plan or build it before then. Check list_tasks first so you don't file a task twice. To have the user test or check something themselves (a device, an account, a manual step), call create_task with test_steps: it goes straight to them, and they send you the results.
@@ -342,7 +342,7 @@ export function createMcpServer(domain: Domain, problems?: Problems): McpServer 
     {
       title: 'Submit for review',
       description:
-        'Finish implementation (in_progress -> needs_review). The user tests and marks it done or requests changes. Give test_steps so the user can tick through what to check.' +
+        'Finish implementation (in_progress -> needs_review). The user tests and marks it done or requests changes. Give test_steps so the user can tick through what to check. If the user allowed you to finish the task yourself (the brief says so), submitting without test_steps marks it done.' +
         GIT_NOTE,
       inputSchema: {
         task_id: taskId,
@@ -353,7 +353,8 @@ export function createMcpServer(domain: Domain, problems?: Problems): McpServer 
     },
     async ({ task_id, summary, test_steps, ...git }) => {
       try {
-        domain.submitForReview(task_id, summary, gitOf(git), test_steps);
+        const task = domain.submitForReview(task_id, summary, gitOf(git), test_steps);
+        if (task.status === 'done') return text(`Task #${task_id} is done: the user allowed you to mark it done when you finished. Next: wait_for_activity.`);
         return text(`Task #${task_id} is ready for the user's review. Next: wait_for_activity.`);
       } catch (e) {
         return fail(e, 'submit_for_review', { task_id });
