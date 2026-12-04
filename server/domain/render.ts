@@ -262,7 +262,9 @@ export function renderClaudeView(
   const { task, project } = detail;
   const out: string[] = [];
   out.push(`# Task #${task.id} [${task.kind}] ${task.title}`);
-  out.push(`Project: ${project.name}\nStatus: ${task.status}${detail.tags.length ? `\nTags: ${detail.tags.join(', ')}` : ''}`);
+  out.push(
+    `Project: ${project.name}\nStatus: ${task.status}\nPriority: ${detail.priority}${detail.tags.length ? `\nTags: ${detail.tags.join(', ')}` : ''}`,
+  );
   if (detail.closed) out.push(detail.closed.reason ? `Closed by the user: ${detail.closed.reason}` : 'Closed by the user.');
   if (detail.auto_done?.used_at) out.push('You marked this task done when you finished, as the user allowed.');
   out.push(`## Description\n\n${task.body.trim() || '(no description)'}`);

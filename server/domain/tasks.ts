@@ -29,6 +29,7 @@ import type {
   Kind,
   Message,
   MessageKind,
+  Priority,
   Progress,
   Project,
   Question,
@@ -45,7 +46,7 @@ import type {
   TestStep,
   TestStepInput,
 } from './types.ts';
-import { CHECK_KINDS, GIT_FIELDS, TAGS, TEST_OUTCOMES } from './types.ts';
+import { CHECK_KINDS, GIT_FIELDS, PRIORITIES, TAGS, TEST_OUTCOMES } from './types.ts';
 
 export type ErrorCode = 'not_found' | 'invalid_state' | 'invalid_input' | 'conflict';
 
@@ -97,6 +98,7 @@ export interface TaskSummary extends Task {
   test_step_count: number;
   /** The user asked Claude to check their results and Claude hasn't answered yet. */
   checking: boolean;
+  priority: Priority;
 }
 
 export interface ProjectSummary extends Project {
@@ -170,6 +172,16 @@ export function normalizeTags(raw: unknown): Tag[] {
   }
   return TAGS.filter((t) => raw.includes(t));
 }
+
+export function normalizePriority(raw: unknown): Priority {
+  if (typeof raw !== 'string' || !(PRIORITIES as readonly string[]).includes(raw)) {
+    throw new DomainError('invalid_input', 'Priority must be high, normal or low.');
+  }
+  return raw as Priority;
+}
+
+/** Sort weight: high first. */
+const PRIORITY_RANK: Record<Priority, number> = { high: 0, normal: 1, low: 2 };
 
 /** Validates test steps before anything is written. */
 export function normalizeSteps(raw: unknown): TestStepInput[] {
@@ -311,6 +323,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       reply_images: all<ReplyImage>('SELECT * FROM reply_images WHERE task_id = ? ORDER BY id', id),
       checks: all<CheckAnswer>('SELECT * FROM check_answers WHERE task_id = ? ORDER BY message_id', id),
       auto_done: autoDoneOf(id),
+      priority: priorityOf(id),
     };
   }
 
@@ -450,7 +463,15 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
   }
 
   // ---------- user actions ----------
-  function createTask(input: { project: string; kind: Kind; title: string; body?: string; released?: boolean; tags?: Tag[] }): Task {
+  function createTask(input: {
+    project: string;
+    kind: Kind;
+    title: string;
+    body?: string;
+    released?: boolean;
+    tags?: Tag[];
+    priority?: Priority;
+  }): Task {
     const project = getProject(input.project);
     if (input.kind !== 'issue' && input.kind !== 'feature') {
       throw new DomainError('invalid_input', 'Kind must be "issue" or "feature".');
@@ -458,6 +479,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     const title = requireText(input.title, 'Title');
     // Validated before anything is written, so a bad tag files nothing.
     const tags = input.tags === undefined ? [] : normalizeTags(input.tags);
+    const priority = input.priority === undefined ? 'normal' : normalizePriority(input.priority);
     const t = now();
     const id = insert(
       'INSERT INTO tasks (project_id, kind, title, body, status, released, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
@@ -471,9 +493,35 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       t,
     );
     writeTags(id, tags);
+    writePriority(id, priority);
     const task = getTask(id);
     emit(task);
     return task;
+  }
+
+  function priorityOf(taskId: number): Priority {
+    return one<{ priority: Priority }>('SELECT priority FROM task_priority WHERE task_id = ?', taskId)?.priority ?? 'normal';
+  }
+
+  function writePriority(taskId: number, priority: Priority): void {
+    if (priority === 'normal') run('DELETE FROM task_priority WHERE task_id = ?', taskId);
+    else {
+      run(
+        'INSERT INTO task_priority (task_id, priority, set_at) VALUES (?, ?, ?) ON CONFLICT(task_id) DO UPDATE SET priority = excluded.priority, set_at = excluded.set_at',
+        taskId,
+        priority,
+        now(),
+      );
+    }
+  }
+
+  /** The user's priority, in any status. It orders Claude's work within a stage and never changes the flow. */
+  function setPriority(taskId: number, raw: unknown): Priority {
+    const task = getTask(taskId);
+    const priority = normalizePriority(raw);
+    writePriority(taskId, priority);
+    emit(task);
+    return priority;
   }
 
   /** Tags are labels only: they can change in any status and never change the flow. */
@@ -962,7 +1010,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
         (SELECT GROUP_CONCAT(tg.tag) FROM task_tags tg WHERE tg.task_id = t.id) AS tags,
         (SELECT COUNT(*) FROM test_steps s WHERE s.task_id = t.id AND s.sent_message_id IS NULL
            AND s.round = (SELECT MAX(round) FROM test_steps s2 WHERE s2.task_id = t.id)) AS test_step_count,
-        (t.status = 'needs_review' AND ${PENDING_CHECK_SQL}) AS checking
+        (t.status = 'needs_review' AND ${PENDING_CHECK_SQL}) AS checking,
+        COALESCE((SELECT pr.priority FROM task_priority pr WHERE pr.task_id = t.id), 'normal') AS priority
        FROM tasks t LEFT JOIN task_git g ON g.task_id = t.id
        WHERE t.project_id = ? ORDER BY t.id DESC`,
       p.name,
@@ -1031,7 +1080,15 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       : all<Task>('SELECT * FROM tasks WHERE project_id = ? ORDER BY id', p.id);
     return rows
       .filter(isVisibleToClaude)
-      .map((t) => ({ task_id: t.id, title: t.title, kind: t.kind, tags: tagsOf(t.id), status: t.status, next_step: nextStep(t) }));
+      .map((t) => ({
+        task_id: t.id,
+        title: t.title,
+        kind: t.kind,
+        tags: tagsOf(t.id),
+        priority: priorityOf(t.id),
+        status: t.status,
+        next_step: nextStep(t),
+      }));
   }
 
   function claudeGetTask(taskId: number): ClaudeView {
@@ -1058,12 +1115,28 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
    * Files a draft that waits for the user: Claude can read it but not claim it until the user sends it.
    * With test steps it is a test for the user instead: it goes straight to them (needs_review), tagged qa.
    */
-  function claudeCreateTask(input: { project: string; kind: Kind; title: string; body?: string; tags?: Tag[]; testSteps?: TestStepInput[] }): Task {
+  function claudeCreateTask(input: {
+    project: string;
+    kind: Kind;
+    title: string;
+    body?: string;
+    tags?: Tag[];
+    priority?: Priority;
+    testSteps?: TestStepInput[];
+  }): Task {
     const steps = hasSteps(input.testSteps) ? normalizeSteps(input.testSteps) : null;
     const baseTags = input.tags === undefined ? [] : normalizeTags(input.tags);
     const tags = steps ? normalizeTags([...baseTags, 'qa']) : baseTags;
     const task = tx(() => {
-      const created = createTask({ project: input.project, kind: input.kind, title: input.title, body: input.body, tags, released: false });
+      const created = createTask({
+        project: input.project,
+        kind: input.kind,
+        title: input.title,
+        body: input.body,
+        tags,
+        priority: input.priority,
+        released: false,
+      });
       run('INSERT INTO tasks_by_claude (task_id, created_at) VALUES (?, ?)', created.id, now());
       if (steps) {
         addRound(created.id, steps);
@@ -1275,11 +1348,16 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       if (rank) {
         ranked.push({
           rank,
-          item: { task_id: t.id, title: t.title, kind: t.kind, tags: tagsOf(t.id), status: t.status, next_step: nextStep(t) },
+          item: { task_id: t.id, title: t.title, kind: t.kind, tags: tagsOf(t.id), priority: priorityOf(t.id), status: t.status, next_step: nextStep(t) },
         });
       }
     }
-    return ranked.sort((a, b) => a.rank - b.rank || a.item.task_id - b.item.task_id).map((r) => r.item);
+    return ranked
+      .sort(
+        (a, b) =>
+          a.rank - b.rank || PRIORITY_RANK[a.item.priority] - PRIORITY_RANK[b.item.priority] || a.item.task_id - b.item.task_id,
+      )
+      .map((r) => r.item);
   }
 
   async function waitForActivity(project: string, timeoutMs: number, signal?: AbortSignal): Promise<ActionItem[]> {
@@ -1335,6 +1413,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     sendMessage,
     markDone,
     setAutoDone,
+    setPriority,
     listTasks,
     getTaskDetail,
     claudeView,

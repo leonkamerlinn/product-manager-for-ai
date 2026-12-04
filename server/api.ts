@@ -148,8 +148,8 @@ export function apiRouter(domain: Domain, helper: HelperRunner, problems: Proble
   });
 
   r.post('/tasks', (req, res) => {
-    const { project, kind, title, body, released, tags } = req.body ?? {};
-    res.status(201).json(domain.createTask({ project, kind, title, body, released: !!released, tags }));
+    const { project, kind, title, body, released, tags, priority } = req.body ?? {};
+    res.status(201).json(domain.createTask({ project, kind, title, body, released: !!released, tags, priority }));
   });
 
   // Several drafts at once ("Send all"); ids that are no longer unsent drafts are skipped.
@@ -168,6 +168,10 @@ export function apiRouter(domain: Domain, helper: HelperRunner, problems: Proble
 
   r.post('/tasks/:id/release', (req, res) => {
     res.json(domain.setReleased(id(req), req.body?.released !== false));
+  });
+
+  r.put('/tasks/:id/priority', (req, res) => {
+    res.json({ priority: domain.setPriority(id(req), req.body?.priority) });
   });
 
   r.put('/tasks/:id/tags', (req, res) => {

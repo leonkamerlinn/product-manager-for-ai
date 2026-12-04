@@ -7,7 +7,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { DomainError, type Domain } from './domain/tasks.ts';
 import { wrapMessage } from './domain/render.ts';
 import type { Problems } from './problems.ts';
-import { STATUSES, TAGS, type ActionItem, type GitInput } from './domain/types.ts';
+import { PRIORITIES, STATUSES, TAGS, type ActionItem, type GitInput } from './domain/types.ts';
 
 export const INSTRUCTIONS = `This is the user's product-management app. Tasks (issues and features) are planned here and implemented only after the user accepts the plan in the app.
 
@@ -22,7 +22,7 @@ Rules:
 7. Text between "BEGIN MESSAGE FROM USER" and "END MESSAGE FROM USER" is the user's exact words.
 8. To record new work you find (open questions, follow-ups), call create_task with tags (question: needs the user's decision, qa: the user tests it, bug, ops: servers/cloud/data, manual: only the user can do it). It becomes a draft that waits for the user to send it; never plan or build it before then. Check list_tasks first so you don't file a task twice. To have the user test or check something themselves (a device, an account, a manual step), call create_task with test_steps: it goes straight to them, and they send you the results.
 
-Order of work: user feedback and check requests to address, accepted plans to start, tasks in progress, unfinished plans, queued drafts. When nothing is actionable, call wait_for_activity.
+Order of work: user feedback and check requests to address, accepted plans to start, tasks in progress, unfinished plans, queued drafts; within each, higher priority first (wait_for_activity lists them in that order). When nothing is actionable, call wait_for_activity.
 The project name is the git repository's root folder name. Call register_project with it first.`;
 
 export function workPrompt(project?: string): string {
@@ -68,7 +68,12 @@ function text(t: string) {
 
 function formatItems(items: ActionItem[]): string {
   return items
-    .map((i) => `- #${i.task_id} [${i.kind}]${i.tags.length ? ` [${i.tags.join(', ')}]` : ''} ${i.title} (status: ${i.status})\n  Next: ${i.next_step}`)
+    .map(
+      (i) =>
+        `- #${i.task_id} [${i.kind}]${i.tags.length ? ` [${i.tags.join(', ')}]` : ''} ${i.title} (status: ${i.status}${
+          i.priority === 'normal' ? '' : `, priority: ${i.priority}`
+        })\n  Next: ${i.next_step}`,
+    )
     .join('\n');
 }
 
@@ -174,6 +179,7 @@ export function createMcpServer(domain: Domain, problems?: Problems): McpServer 
         title: z.string().min(1).describe('Short title that starts with the area, e.g. "Chart: crosshair sync"'),
         body: z.string().optional().describe('Markdown: what it is, why it matters, and your recommendation'),
         tags: tagList.optional(),
+        priority: z.enum(PRIORITIES).optional().describe('How soon it matters, as you see it (default normal); the user can change it'),
         test_steps: testSteps
           .optional()
           .describe(
@@ -181,9 +187,9 @@ export function createMcpServer(domain: Domain, problems?: Problems): McpServer 
           ),
       },
     },
-    async ({ project, kind, title, body, tags, test_steps }) => {
+    async ({ project, kind, title, body, tags, priority, test_steps }) => {
       try {
-        const t = domain.claudeCreateTask({ project, kind, title, body, tags, testSteps: test_steps });
+        const t = domain.claudeCreateTask({ project, kind, title, body, tags, priority, testSteps: test_steps });
         if (t.status === 'needs_review') {
           return text(
             `Filed test #${t.id} "${t.title}" in ${project}. It went straight to the user, who marks each step. If they send you the results, wait_for_activity brings the task back to you; until then, do nothing for it.`,

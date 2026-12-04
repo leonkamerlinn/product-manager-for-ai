@@ -1213,3 +1213,40 @@ test("re-accepting without the tick turns it off; claude's view and next step sa
   acceptWith(d, t.id);
   assert.equal(d.getTaskDetail(t.id).auto_done, null, 'an accept without the option leaves it as it is');
 });
+
+test('priority: normal by default, set and cleared, unknown refused', () => {
+  const d = setup();
+  const t = queuedTask(d);
+  assert.equal(d.getTaskDetail(t.id).priority, 'normal');
+  assert.equal(d.setPriority(t.id, 'high'), 'high');
+  assert.equal(d.getTaskDetail(t.id).priority, 'high');
+  assert.equal(d.listTasks('demo')[0].priority, 'high');
+  assert.equal(d.setPriority(t.id, 'normal'), 'normal');
+  assert.equal(d.getTaskDetail(t.id).priority, 'normal');
+  assert.equal(captureError(() => d.setPriority(t.id, 'urgent')), 'Priority must be high, normal or low.');
+
+  const low = d.createTask({ project: 'demo', kind: 'issue', title: 'Later', priority: 'low' });
+  assert.equal(d.getTaskDetail(low.id).priority, 'low');
+  assert.equal(errorCode(() => d.createTask({ project: 'demo', kind: 'issue', title: 'X', priority: 'top' as never })), 'invalid_input');
+
+  d.closeTask(low.id);
+  assert.equal(d.setPriority(low.id, 'high'), 'high', 'a closed task can still be re-prioritized');
+});
+
+test('claude takes higher priority first within a stage, but the stage still comes first', () => {
+  const d = setup();
+  const a = queuedTask(d, 'Queued normal');
+  const b = queuedTask(d, 'Queued high');
+  const c = queuedTask(d, 'Queued low');
+  d.setPriority(b.id, 'high');
+  d.setPriority(c.id, 'low');
+  const accepted = queuedTask(d, 'Accepted low');
+  d.claimTask(accepted.id);
+  d.submitPlan(accepted.id, { plan: 'p' });
+  d.sendMessage(accepted.id, 'accept', d.previewMessage(accepted.id, 'accept').hash);
+  d.setPriority(accepted.id, 'low');
+
+  const order = d.actionable('demo').map((i) => i.task_id);
+  assert.deepEqual(order, [accepted.id, b.id, a.id, c.id]);
+  assert.equal(d.actionable('demo')[1].priority, 'high');
+});
