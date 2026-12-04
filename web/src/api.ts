@@ -104,7 +104,10 @@ export const api = {
   updateComment: (id: number, body: string) => call<Comment>('PATCH', `/comments/${id}`, { body }),
   deleteComment: (id: number) => call<void>('DELETE', `/comments/${id}`),
   preview: (taskId: number, kind: MessageKind) => call<Preview>('GET', `/tasks/${taskId}/preview?kind=${kind}`),
-  send: (taskId: number, kind: MessageKind, hash: string) => call<Message>('POST', `/tasks/${taskId}/send`, { kind, hash }),
+  send: (taskId: number, kind: MessageKind, hash: string, autoDone?: boolean) =>
+    call<Message>('POST', `/tasks/${taskId}/send`, { kind, hash, auto_done: autoDone }),
+  setAutoDone: (taskId: number, on: boolean) =>
+    call<{ auto_done: TaskDetail['auto_done'] }>('PUT', `/tasks/${taskId}/auto-done`, { on }),
   done: (taskId: number) => call<Task>('POST', `/tasks/${taskId}/done`),
   claudeView: (taskId: number) => call<ClaudeView>('GET', `/tasks/${taskId}/claude-view`),
   helperModels: () => call<HelperModels>('GET', '/helper/models'),

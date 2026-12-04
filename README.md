@@ -108,7 +108,7 @@ Run the server's own `work` prompt; it sends the same text. Its name comes from 
    Claude can file tasks too (`create_task`), for open questions or follow-ups it finds. They arrive as drafts marked **by Claude**; send, edit or delete them like your own. Claude can read the drafts it filed but can't plan them until you send them, and it never sees yours.
 2. **Claude plans.** It claims the task, reads it and its screenshots, looks at the code without changing it, and submits a plan with the questions it can't decide itself.
 3. **You review.** Answer the questions and add comments. If a question is unclear, use **Explain this question** or **Suggest an answer**. To understand the plan itself, with or without questions, use **Explain this plan** or **Ask about the plan** under it; the plan stays waiting for you. The helper sees the whole task and plan, but nothing it writes is sent anywhere. **Use as my answer** copies a suggestion into your answer box, where you can still edit it.
-4. **Reply.** **Request changes** or **Accept plan** first shows the exact text Claude will receive. If anything changes before you press send, the app refuses and shows you the new text. Accept needs every question answered.
+4. **Reply.** **Request changes** or **Accept plan** first shows the exact text Claude will receive. If anything changes before you press send, the app refuses and shows you the new text. Accept needs every question answered. In the Accept preview, tick **Claude may mark it done when it finishes** if you don't need to review the result: Claude's `submit_for_review` then marks the task done. It still comes to you if Claude gives you test steps, or if you left an unsent message for Claude. Until Claude finishes, you can untick it (or tick it) under the status line of the task page.
 
    **Questions about the plan.** Write the question as a comment and press **Request changes**. Claude answers under **What changed** in the next revision and changes the plan only where its answer requires it.
 5. **Claude implements** only after `start_implementation` succeeds, which needs your acceptance. If the plan has to change midway, Claude submits a new revision and you accept again.
@@ -209,7 +209,7 @@ Problems live in the app's database, so a deploy doesn't wipe them. The server l
 | `submit_plan` | Submits a plan revision with questions. Refused while a plan is waiting for you. |
 | `start_implementation` | The only way to start building. Returns the accepted plan and all your answers. Takes Git context (below). |
 | `report_progress` | Adds a progress note while Claude implements. The reply carries any message you sent on the task. Takes Git context. |
-| `submit_for_review` | Hands finished work to you for testing, with optional `test_steps` for your checklist. Takes Git context. |
+| `submit_for_review` | Hands finished work to you for testing, with optional `test_steps` for your checklist. If you ticked **Claude may mark it done when it finishes** and there are no test steps, it marks the task done instead. Takes Git context. |
 | `finish_check` | Answers your **Ask Claude to check**: `ok` and a `note`. With your tick and `ok: true`, it marks the task done. Refused until Claude has read your results with `get_task`. |
 | `wait_for_activity` | Returns the next work, or waits for some (`timeout_seconds`, default 100, at most 110). Use a lower value if a client cuts long calls short. |
 
