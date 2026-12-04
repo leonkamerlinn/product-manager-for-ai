@@ -433,3 +433,30 @@ test('the user asks claude to check and lets it mark done; claude answers over M
   assert.equal(after.checks[0].marked_done, 1);
   assert.equal(after.checks[0].note, 'The alert e-mail is there.');
 });
+
+test('the user accepts with "Claude may mark it done"; claude finishes it over MCP', async () => {
+  assert.match(mcp.getInstructions() ?? '', /submit_for_review without test_steps/);
+  await tool('register_project', { name: 'auto' });
+  const t = (await api('POST', '/api/tasks', { project: 'auto', kind: 'issue', title: 'Clear old logs', body: '', released: true })).data;
+  await tool('claim_task', { task_id: t.id });
+  await tool('submit_plan', { task_id: t.id, plan: 'Delete logs older than 30 days' });
+  const accept = (await api('GET', `/api/tasks/${t.id}/preview?kind=accept`)).data;
+  assert.equal((await api('POST', `/api/tasks/${t.id}/send`, { kind: 'accept', hash: accept.hash, auto_done: true })).status, 200);
+  assert.ok((await api('GET', `/api/tasks/${t.id}`)).data.auto_done);
+
+  // The task page can untick and tick it again while Claude works.
+  assert.equal((await api('PUT', `/api/tasks/${t.id}/auto-done`, { on: false })).data.auto_done, null);
+  assert.ok((await api('PUT', `/api/tasks/${t.id}/auto-done`, { on: true })).data.auto_done);
+
+  const brief = await tool('start_implementation', { task_id: t.id });
+  assert.match(brief.text, /submit_for_review without test_steps marks it done/);
+  const done = await tool('submit_for_review', { task_id: t.id, summary: 'Removed 3 GB of logs' });
+  assert.equal(done.isError, false, done.text);
+  assert.match(done.text, /is done/);
+  const after = (await api('GET', `/api/tasks/${t.id}`)).data;
+  assert.equal(after.task.status, 'done');
+  assert.ok(after.auto_done.used_at);
+
+  const late = await api('PUT', `/api/tasks/${t.id}/auto-done`, { on: false });
+  assert.equal(late.status, 409);
+});

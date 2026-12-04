@@ -119,6 +119,14 @@ CREATE TABLE IF NOT EXISTS task_closed (
   closed_at TEXT NOT NULL
 );
 
+-- The user's "Claude may mark it done when it finishes" (ticked when accepting a plan, changeable
+-- until Claude finishes). used_at: when submit_for_review marked the task done because of it.
+CREATE TABLE IF NOT EXISTS task_auto_done (
+  task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+  set_at TEXT NOT NULL,
+  used_at TEXT
+);
+
 -- Checklists Claude gives the user (create_task or submit_for_review). Sending the results sets
 -- sent_message_id on every step of the round, which freezes it.
 CREATE TABLE IF NOT EXISTS test_steps (

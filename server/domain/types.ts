@@ -210,6 +210,8 @@ export interface TaskDetail {
   reply_images: ReplyImage[];
   /** Claude's answers to the user's check requests, oldest first. */
   checks: CheckAnswer[];
+  /** Set when the user lets Claude mark the task done when it finishes; used_at once Claude did. */
+  auto_done: { set_at: string; used_at: string | null } | null;
 }
 
 export interface ActionItem {

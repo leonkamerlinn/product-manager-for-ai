@@ -147,7 +147,13 @@ export interface NextStepInput {
   nextQuestionNumber: number;
   /** The kind of the user's unanswered check request, if any. */
   check?: 'check' | 'check_done' | null;
+  /** The user lets Claude mark the task done when it finishes. */
+  autoDone?: boolean;
 }
+
+/** For Claude, while the user lets it mark the task done when it finishes. */
+export const AUTO_DONE_NOTE =
+  'The user allows you to finish this task yourself: submit_for_review without test_steps marks it done, so call it only once the work is finished and verified. Give test_steps only if the user must check something themselves; then it goes to them.';
 
 export function nextStepFor(s: NextStepInput): string {
   const rev = s.latestRevisionNumber;
@@ -177,7 +183,10 @@ export function nextStepFor(s: NextStepInput): string {
       if (s.hasUnreadMessages) {
         return 'The user sent you a message on this task. Call get_task to read it before you continue. If it changes the accepted plan, call submit_plan with a new revision and stop until it is accepted.';
       }
-      return 'Implement the accepted plan. Use report_progress for milestones and submit_for_review when done. If the plan must change, call submit_plan with a new revision and stop implementing until it is accepted.';
+      return (
+        'Implement the accepted plan. Use report_progress for milestones and submit_for_review when done. If the plan must change, call submit_plan with a new revision and stop implementing until it is accepted.' +
+        (s.autoDone ? ` ${AUTO_DONE_NOTE}` : '')
+      );
     case 'needs_review':
       if (s.check) {
         return (
@@ -255,6 +264,7 @@ export function renderClaudeView(
   out.push(`# Task #${task.id} [${task.kind}] ${task.title}`);
   out.push(`Project: ${project.name}\nStatus: ${task.status}${detail.tags.length ? `\nTags: ${detail.tags.join(', ')}` : ''}`);
   if (detail.closed) out.push(detail.closed.reason ? `Closed by the user: ${detail.closed.reason}` : 'Closed by the user.');
+  if (detail.auto_done?.used_at) out.push('You marked this task done when you finished, as the user allowed.');
   out.push(`## Description\n\n${task.body.trim() || '(no description)'}`);
   const git = renderGit(detail.git);
   if (git) out.push(git);
@@ -336,5 +346,6 @@ export function renderBrief(detail: TaskDetail, accepted: RevisionDetail, accept
   out.push(
     'Tell the user where your work is: pass `branch` (and `worktree_path` if you use a worktree) to start_implementation or report_progress, and `commit_sha` and `pr_url` once they exist. When finished, call submit_for_review with a short summary of what changed and how to test it.',
   );
+  if (detail.auto_done && !detail.auto_done.used_at) out.push(AUTO_DONE_NOTE);
   return out.join('\n\n');
 }
