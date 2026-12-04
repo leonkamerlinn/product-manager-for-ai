@@ -2,7 +2,15 @@
 import express, { Router, type Request, type Response, type NextFunction } from 'express';
 import { DomainError, IMAGE_TYPES, MAX_IMAGE_BYTES, type ChangeEvent, type Domain } from './domain/tasks.ts';
 import type { MessageKind } from './domain/types.ts';
-import { buildHelperPrompt, HelperUnavailableError, parseSuggestion, type HelperMode, type HelperRunner } from './helper.ts';
+import {
+  buildHelperPrompt,
+  HELPER_SECTIONS,
+  HelperUnavailableError,
+  parseSuggestion,
+  type HelperMode,
+  type HelperRunner,
+  type HelperSection,
+} from './helper.ts';
 import { defaultHelperModel, enabledHelperModels, resolveHelperModel } from './helperModels.ts';
 import { MAX_TITLE, type Problem, type ProblemFilter, type Problems, type ProblemSource } from './problems.ts';
 
@@ -267,8 +275,12 @@ export function apiRouter(domain: Domain, helper: HelperRunner, problems: Proble
     if (!['explain', 'suggest', 'ask'].includes(mode)) throw new DomainError('invalid_input', 'mode must be explain, suggest or ask.');
     const history = Array.isArray(req.body?.history) ? req.body.history.slice(-12) : undefined;
     const questionId = req.body?.questionId ? Number(req.body.questionId) : undefined;
+    const section = req.body?.section as HelperSection | undefined;
+    if (section !== undefined && !HELPER_SECTIONS.includes(section)) {
+      throw new DomainError('invalid_input', `section must be ${HELPER_SECTIONS.slice(0, -1).join(', ')} or ${HELPER_SECTIONS.at(-1)}.`);
+    }
     const model = resolveHelperModel(req.body?.model);
-    const { prompt, images } = buildHelperPrompt(domain, id(req), { mode, questionId, message: req.body?.message, history });
+    const { prompt, images } = buildHelperPrompt(domain, id(req), { mode, questionId, section, message: req.body?.message, history });
 
     // The browser went away (tab closed, Cancel): stop the upstream call too.
     const ac = new AbortController();
