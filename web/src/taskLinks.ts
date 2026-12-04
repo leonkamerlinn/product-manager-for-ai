@@ -1,10 +1,8 @@
 // "#8" in text shown as Markdown links to task 8. Code, existing links and
-// GitHub pull requests ("PR #13") stay as they are.
+// GitHub pull requests ("PR #13") stay as they are. The mention rule itself is shared with the server.
+import { PULL_REQUEST_BEFORE, TASK_REF } from '../../server/domain/refs.ts';
 
 type MdNode = { type: string; value?: string; url?: string; title?: string | null; children?: MdNode[] };
-
-const TASK_REF = /(?<![\w&/#])#([1-9]\d{0,5})(?!\w)/g;
-const PULL_REQUEST_BEFORE = /\b(?:PRs?|pull requests?)\s*$/i;
 
 function split(text: string): MdNode[] {
   const out: MdNode[] = [];

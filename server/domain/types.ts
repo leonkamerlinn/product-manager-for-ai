@@ -214,8 +214,21 @@ export interface TaskDetail {
   /** Claude's answers to the user's check requests, oldest first. */
   checks: CheckAnswer[];
   priority: Priority;
+  /** Tasks in the same project this one mentions (#N) or that mention it, by number. */
+  related: RelatedTask[];
   /** Set when the user lets Claude mark the task done when it finishes; used_at once Claude did. */
   auto_done: { set_at: string; used_at: string | null } | null;
+}
+
+/** `mentions`: this task mentions it; `mentioned_by`: it mentions this task. */
+export interface RelatedTask {
+  id: number;
+  title: string;
+  kind: Kind;
+  status: Status;
+  released: number;
+  priority: Priority;
+  direction: 'mentions' | 'mentioned_by' | 'both';
 }
 
 export interface ActionItem {

@@ -1250,3 +1250,42 @@ test('claude takes higher priority first within a stage, but the stage still com
   assert.deepEqual(order, [accepted.id, b.id, a.id, c.id]);
   assert.equal(d.actionable('demo')[1].priority, 'high');
 });
+
+test('related tasks come from #N mentions both ways, in the same project only', () => {
+  const d = setup();
+  d.registerProject('other');
+  const a = d.createTask({ project: 'demo', kind: 'issue', title: 'A', body: 'Not PR #3, not `#4`.', released: true });
+  const b = d.createTask({ project: 'demo', kind: 'issue', title: 'B', body: '' });
+  const c = d.createTask({ project: 'demo', kind: 'issue', title: 'C', body: 'Same root cause as #5' });
+  const x = d.createTask({ project: 'other', kind: 'issue', title: 'X', body: `See #${a.id}` });
+  assert.deepEqual([a.id, b.id, c.id, x.id], [1, 2, 3, 4]);
+  const e = d.createTask({ project: 'demo', kind: 'feature', title: 'E', body: '', priority: 'high' });
+
+  assert.equal(e.id, 5);
+  // A's plan mentions C, itself and a missing task; a comment on it mentions B; C's description mentions E.
+  d.claimTask(a.id);
+  d.submitPlan(a.id, { plan: `Do #${c.id} together with this one (#${a.id}). Also #999.` });
+  d.addComment(a.id, `Check #${b.id} first`);
+
+  const related = d.getTaskDetail(a.id).related;
+  assert.deepEqual(
+    related.map((r) => [r.id, r.direction]),
+    [
+      [b.id, 'mentions'],
+      [c.id, 'mentions'],
+    ],
+    'only tasks in the same project that exist, never itself; PR #3 and code are not mentions',
+  );
+  assert.equal(related[0].title, 'B');
+  assert.equal(related[0].status, 'draft');
+
+  const fromC = d.getTaskDetail(c.id).related;
+  assert.deepEqual(
+    fromC.map((r) => [r.id, r.direction, r.priority]),
+    [
+      [a.id, 'mentioned_by', 'normal'],
+      [e.id, 'mentions', 'high'],
+    ],
+  );
+  assert.deepEqual(d.getTaskDetail(x.id).related, [], 'another project never links in');
+});
