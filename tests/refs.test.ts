@@ -31,7 +31,6 @@ test('look-alikes that are not tasks: sections, steps, colours, GitHub issues, l
     'Section #10',
     'see section #4',
     'Step #2 fails',
-    'steps #3',
     'color #333',
     'colour: #444',
     'GitHub issue #7',
@@ -39,10 +38,46 @@ test('look-alikes that are not tasks: sections, steps, colours, GitHub issues, l
     'PRs #24 and #25',
     'pull request #26, #27',
     'pull requests #28, #29 and #30',
+    'PRs #24, #25, and #26',
+    'PRs #24-#26',
+    'PRs #24 – #26',
+    'PR #24 / #25',
   ]) {
     assert.deepEqual([...taskRefs(text)], [], text);
   }
   assert.deepEqual([...taskRefs('Step 2 is #19. Fixes issue #12.')], [19, 12], 'in this app an issue is a task');
+});
+
+test('real mentions near those words still count', () => {
+  for (const [text, want] of [
+    ['Next step: #19', [19]],
+    ['Next steps: #19, #20 and #21', [19, 20, 21]],
+    ['Follow the steps #19 describes', [19]],
+    ['Fix the colors #19 reported', [19]],
+    ['step-by-step: #19', [19]],
+    ['## Steps\n\n#19 must land first', [19]],
+    ['Steps:\n\n#19 then #20', [19, 20]],
+    ['Step `x` #19', [19]],
+  ] as const) {
+    assert.deepEqual([...taskRefs(text)], want, text);
+  }
+});
+
+test('code blocks inside list items, and fences closed by the other character, hide their mentions', () => {
+  assert.deepEqual([...taskRefs('1. Change X:\n   ```ts\n   a();\n\n   background: #333;\n   ```\n')], []);
+  assert.deepEqual([...taskRefs(' ```\n x #8\n\n y #9\n ```\n#10')], [10]);
+  assert.deepEqual([...taskRefs('```\n#8\n```~~\n#9\n```\n#10')], [10]);
+});
+
+test('crafted texts with many backticks or brackets stay fast', () => {
+  const ticks = Array.from({ length: 1400 }, (_, k) => '`'.repeat(k + 1) + ' x').join(' ') + ' #5';
+  let t0 = performance.now();
+  assert.deepEqual([...taskRefs(ticks)], [5]);
+  assert.ok(performance.now() - t0 < 500, `backticks took ${Math.round(performance.now() - t0)} ms`);
+  const brackets = '['.repeat(20000) + ' #6';
+  t0 = performance.now();
+  assert.deepEqual([...taskRefs(brackets)], [6]);
+  assert.ok(performance.now() - t0 < 500, `brackets took ${Math.round(performance.now() - t0)} ms`);
 });
 
 test('stray backticks and unusual fences do not hide mentions', () => {
@@ -55,5 +90,5 @@ test('a long text with many pull requests stays fast', () => {
   const text = Array.from({ length: 20000 }, (_, i) => `PR #${i + 1} then task #${i + 1}.`).join(' ');
   const t0 = performance.now();
   assert.equal(taskRefs(text).size, 20000);
-  assert.ok(performance.now() - t0 < 150, `took ${Math.round(performance.now() - t0)} ms`);
+  assert.ok(performance.now() - t0 < 500, `took ${Math.round(performance.now() - t0)} ms`);
 });

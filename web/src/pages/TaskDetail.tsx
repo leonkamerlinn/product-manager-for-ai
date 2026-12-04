@@ -175,13 +175,13 @@ function TagEditor({ taskId, tags }: { taskId: number; tags: Tag[] }) {
 /** High / Normal / Low, in any status. Claude takes higher priority first within each stage. */
 function PriorityEditor({ taskId, priority }: { taskId: number; priority: Priority }) {
   const [value, setValue] = useState(priority);
-  const [saving, setSaving] = useState(false);
   const busy = useRef(false);
   const [error, setError] = useState<string | null>(null);
-  // The server's value, except while a save is on its way: a live update from before it would flip it back.
+  // The server's value when it changes, except while a save is on its way: a live update from before
+  // the save would flip it back. Not when the save ends: the prop is still the old value until the reload.
   useEffect(() => {
-    if (!saving) setValue(priority);
-  }, [priority, saving]);
+    if (!busy.current) setValue(priority);
+  }, [priority]);
 
   async function change(next: Priority) {
     // Checked synchronously: two clicks before the page re-renders would otherwise both go out.
@@ -189,7 +189,6 @@ function PriorityEditor({ taskId, priority }: { taskId: number; priority: Priori
     busy.current = true;
     const before = value;
     setValue(next);
-    setSaving(true);
     setError(null);
     try {
       setValue((await api.setPriority(taskId, next)).priority);
@@ -198,15 +197,15 @@ function PriorityEditor({ taskId, priority }: { taskId: number; priority: Priori
       setError((e as Error).message);
     } finally {
       busy.current = false;
-      setSaving(false);
     }
   }
 
   return (
     <div className="prio-editor">
       <span className="muted small">Priority</span>
-      {/* One save at a time, so a quick second click can't leave the page showing the wrong one. */}
-      <PriorityPicker value={value} onChange={change} disabled={saving} />
+      {/* One save at a time (the busy guard), so a quick second click can't leave the page showing the
+          wrong one. Not disabled meanwhile, so keyboard focus stays on the switch. */}
+      <PriorityPicker value={value} onChange={change} />
       {error && <p className="error">{error}</p>}
     </div>
   );

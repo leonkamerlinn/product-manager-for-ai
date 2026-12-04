@@ -1336,3 +1336,12 @@ test('a related task says when the user is testing it or Claude is checking it',
   r = d.relatedTasks(other.id)[0];
   assert.equal(r.checking, true);
 });
+
+test('each answer option is scanned on its own', () => {
+  const d = setup();
+  const a = queuedTask(d, 'Target');
+  const b = queuedTask(d, 'Asks');
+  d.claimTask(b.id);
+  d.submitPlan(b.id, { plan: 'p', questions: [{ text: 'How?', options: ['Keep the `old flag', `Fold into #${a.id}`, 'Use `x` instead'] }] });
+  assert.ok(d.relatedTasks(b.id).some((r) => r.id === a.id));
+});
