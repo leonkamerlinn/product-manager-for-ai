@@ -3,6 +3,7 @@ import { api } from '../api.ts';
 import { Markdown } from './Markdown.tsx';
 import { ImageStrip } from './ImageStrip.tsx';
 import type { ReplyImage, TaskDetail, TestOutcome, TestResult, TestStep } from '../../../server/domain/types.ts';
+import { SectionHelper } from './HelperPanel.tsx';
 
 type Step = TestStep & { result: TestResult | null };
 interface Draft {
@@ -197,6 +198,7 @@ export function TestChecklist({ detail, drafts }: { detail: TaskDetail; drafts: 
           ))}
         </details>
       )}
+      <SectionHelper taskId={detail.task.id} section="tests" />
     </section>
   );
 }

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, type HelperModels, type HelperReply } from '../api.ts';
+import type { HelperSection } from '../../../server/helper.ts';
 import { Markdown } from './Markdown.tsx';
 
 interface Turn {
@@ -10,10 +11,41 @@ interface Turn {
   usage?: HelperReply['usage'];
 }
 
+/** The links that open the helper on each section, and the panel's hint and placeholder for it. */
+const SECTION_COPY: Record<HelperSection, { explain: string; ask: string; hint: string }> = {
+  description: {
+    explain: 'Explain the task',
+    ask: 'Ask about the task',
+    hint: "Ask anything about the task: what it means, what's missing, what to tell Claude.",
+  },
+  plan: {
+    explain: 'Explain this plan',
+    ask: 'Ask about the plan',
+    hint: 'Ask anything about the plan: why Claude chose it, what it changes, what you will notice.',
+  },
+  progress: {
+    explain: 'Explain the progress',
+    ask: 'Ask about the progress',
+    hint: "Ask anything about Claude's progress: what it did, what a term means, what is left.",
+  },
+  tests: {
+    explain: 'Explain the steps',
+    ask: 'Ask about the steps',
+    hint: 'Ask anything about the test steps: how to do one, what it checks, what to note if it fails.',
+  },
+  check: {
+    explain: "Explain Claude's check",
+    ask: 'Ask about the check',
+    hint: "Ask anything about Claude's check: what it found, what to do next.",
+  },
+};
+
 interface Props {
   taskId: number;
-  /** The question to help with. Without one, the helper is about the whole plan. */
+  /** The question to help with. Without one, the helper is about `section`. */
   questionId?: number;
+  /** The part of the task page the helper is about (the plan when left out). */
+  section?: HelperSection;
   /** The first request, sent on open. `null` waits for the user's own question. */
   start: 'explain' | 'suggest' | null;
   /** Copies a suggested answer into the answer box (questions only). */
@@ -60,7 +92,8 @@ function usageLine(t: Turn): string | null {
 }
 
 /** Explains a question or the plan, or drafts an answer. Lives only in the browser; nothing here is sent to Claude. */
-export function HelperPanel({ taskId, questionId, start, onUse, onClose }: Props) {
+export function HelperPanel({ taskId, questionId, section = 'plan', start, onUse, onClose }: Props) {
+  const copy = SECTION_COPY[section];
   const [turns, setTurns] = useState<Turn[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -96,7 +129,7 @@ export function HelperPanel({ taskId, questionId, start, onUse, onClose }: Props
         : turns;
     setTurns(shown);
     try {
-      const r = await api.helper(taskId, { mode, questionId, message, history, model }, ac.signal);
+      const r = await api.helper(taskId, { mode, questionId, section: questionId ? undefined : section, message, history, model }, ac.signal);
       setTurns([...shown, { role: 'helper', text: r.text, answer: r.answer, model: r.model, usage: r.usage }]);
     } catch (e) {
       if (ac.signal.aborted) {
@@ -192,15 +225,15 @@ export function HelperPanel({ taskId, questionId, start, onUse, onClose }: Props
       )}
       {error && <p className="error">{error}</p>}
       {start === null && !turns.length && !busy && (
-        <p className="muted small">Ask anything about the plan: why Claude chose it, what it changes, what you will notice.</p>
+        <p className="muted small">{copy.hint}</p>
       )}
       <form className="helper-ask" onSubmit={followUp}>
         <input
           ref={inputRef}
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder={turns.length || questionId ? 'Ask a follow-up' : 'Ask about the plan'}
-          aria-label={questionId ? 'Ask the helper' : 'Ask about the plan'}
+          placeholder={turns.length || questionId ? 'Ask a follow-up' : copy.ask}
+          aria-label={questionId ? 'Ask the helper' : copy.ask}
           disabled={busy}
         />
         <button type="submit" className="button small" disabled={busy || !input.trim()}>
@@ -213,5 +246,32 @@ export function HelperPanel({ taskId, questionId, start, onUse, onClose }: Props
         )}
       </form>
     </div>
+  );
+}
+
+/** Explain / Ask links for one section of the task page, and the helper they open. Nothing is sent to Claude. */
+export function SectionHelper({ taskId, section }: { taskId: number; section: HelperSection }) {
+  // undefined: closed. Each click restarts the panel.
+  const [start, setStart] = useState<'explain' | null | undefined>(undefined);
+  const [key, setKey] = useState(0);
+  const copy = SECTION_COPY[section];
+  function open(mode: 'explain' | null) {
+    setStart(mode);
+    setKey((k) => k + 1);
+  }
+  return (
+    <>
+      <div className="q-tools section-tools">
+        <button type="button" className="linkish" onClick={() => open('explain')}>
+          {copy.explain}
+        </button>
+        <button type="button" className="linkish" onClick={() => open(null)}>
+          {copy.ask}
+        </button>
+      </div>
+      {start !== undefined && (
+        <HelperPanel key={key} taskId={taskId} section={section} start={start} onClose={() => setStart(undefined)} />
+      )}
+    </>
   );
 }
