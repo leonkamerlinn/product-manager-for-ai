@@ -7,10 +7,12 @@ export const PULL_REQUEST_BEFORE = /\b(?:PRs?|pull requests?)\s*$/i;
 
 const FENCED_CODE = /^(```|~~~)[^\n]*\n[\s\S]*?(?:^\1[^\n]*$|(?![\s\S]))/gm;
 const INLINE_CODE = /(`+)[\s\S]*?\1/g;
+/** "[#13](…/pull/13)": the web never links a mention inside a link, so it isn't one here either. */
+const INLINE_LINK = /\[[^\]\n]*\]\([^)\n]*\)/g;
 
 /** The task numbers mentioned in Markdown text, outside code. */
 export function taskRefs(text: string): Set<number> {
-  const prose = text.replace(FENCED_CODE, ' ').replace(INLINE_CODE, ' ');
+  const prose = text.replace(FENCED_CODE, ' ').replace(INLINE_CODE, ' ').replace(INLINE_LINK, ' ');
   const out = new Set<number>();
   for (const m of prose.matchAll(TASK_REF)) {
     if (PULL_REQUEST_BEFORE.test(prose.slice(0, m.index))) continue;

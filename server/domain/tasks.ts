@@ -332,20 +332,23 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
 
   /**
    * Tasks in the same project that this one mentions (#N) or that mention it, from every text a task
-   * holds: title, description, plans, questions and answers, comments, progress, checks and test steps.
+   * holds: title, description, plans, questions (with options) and answers, comments, progress, checks,
+   * test steps and the close reason.
    */
   function relatedTasks(task: Task): RelatedTask[] {
     const texts = all<{ task_id: number; text: string | null }>(
       `SELECT t.id AS task_id, t.title || char(10) || t.body AS text FROM tasks t WHERE t.project_id = ?
        UNION ALL SELECT r.task_id, r.plan || char(10) || COALESCE(r.changes, '') FROM revisions r JOIN tasks t ON t.id = r.task_id WHERE t.project_id = ?
-       UNION ALL SELECT r.task_id, q.text FROM questions q JOIN revisions r ON r.id = q.revision_id JOIN tasks t ON t.id = r.task_id WHERE t.project_id = ?
+       UNION ALL SELECT r.task_id, q.text || char(10) || COALESCE(q.options, '') || char(10) || COALESCE(q.recommendation, '')
+         FROM questions q JOIN revisions r ON r.id = q.revision_id JOIN tasks t ON t.id = r.task_id WHERE t.project_id = ?
        UNION ALL SELECT r.task_id, a.text FROM answers a JOIN questions q ON q.id = a.question_id JOIN revisions r ON r.id = q.revision_id JOIN tasks t ON t.id = r.task_id WHERE t.project_id = ?
        UNION ALL SELECT c.task_id, c.body FROM comments c JOIN tasks t ON t.id = c.task_id WHERE t.project_id = ?
        UNION ALL SELECT g.task_id, g.text FROM progress g JOIN tasks t ON t.id = g.task_id WHERE t.project_id = ?
        UNION ALL SELECT k.task_id, k.note FROM check_answers k JOIN tasks t ON t.id = k.task_id WHERE t.project_id = ?
+       UNION ALL SELECT x.task_id, x.reason FROM task_closed x JOIN tasks t ON t.id = x.task_id WHERE t.project_id = ?
        UNION ALL SELECT s.task_id, s.action || char(10) || s.expected || char(10) || COALESCE(tr.note, '')
          FROM test_steps s LEFT JOIN test_results tr ON tr.step_id = s.id JOIN tasks t ON t.id = s.task_id WHERE t.project_id = ?`,
-      ...Array<number>(8).fill(task.project_id),
+      ...Array<number>(9).fill(task.project_id),
     );
     const refs = new Map<number, Set<number>>();
     for (const row of texts) {

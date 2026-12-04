@@ -148,7 +148,7 @@ Comments on a plan or a review can carry screenshots too (**Add screenshot** und
 ### Keeping the list tidy
 
 - **Priority**: **High**, **Normal** or **Low**, on the new-task form and under the title of any task. Claude takes higher priority first within each step of its work: an accepted plan still comes before a queued draft, but among queued drafts the High ones are planned first. The list and the board sort by it too (then newest first), and show High and Low as a badge. Claude may suggest a priority when it files a task; you can change it any time.
-- **Related tasks**: a task page lists the tasks it mentions (`#12` anywhere in its description, plan, questions, answers, comments, progress, checks or test steps) and the tasks that mention it, with their status. Mentions in code and GitHub pull requests ("PR #13") don't count, and only tasks in the same project are listed.
+- **Related tasks**: a task page lists the tasks it mentions (`#12` anywhere in its description, plan, questions and their options, answers, comments, progress, checks, test steps or close reason) and the tasks that mention it, with their status. Mentions in code, inside links, and GitHub pull requests ("PR #13") don't count, and only tasks in the same project are listed.
 - **Tags** say what a task asks of you:
 
   | Tag | Meaning |

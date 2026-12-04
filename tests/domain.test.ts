@@ -1289,3 +1289,16 @@ test('related tasks come from #N mentions both ways, in the same project only', 
   );
   assert.deepEqual(d.getTaskDetail(x.id).related, [], 'another project never links in');
 });
+
+test('a close reason and question options count as mentions', () => {
+  const d = setup();
+  const a = queuedTask(d, 'Original');
+  const dup = queuedTask(d, 'Duplicate');
+  d.closeTask(dup.id, `Duplicate of #${a.id}`);
+  assert.deepEqual(d.getTaskDetail(a.id).related.map((r) => [r.id, r.direction]), [[dup.id, 'mentioned_by']]);
+
+  const b = queuedTask(d, 'Asks');
+  d.claimTask(b.id);
+  d.submitPlan(b.id, { plan: 'p', questions: [{ text: 'Where?', options: ['A: here', `B: fold into #${a.id}`], recommendation: 'B' }] });
+  assert.ok(d.getTaskDetail(b.id).related.some((r) => r.id === a.id && r.direction === 'mentions'));
+});
