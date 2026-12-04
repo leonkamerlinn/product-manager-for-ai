@@ -42,6 +42,8 @@ any status but done ──(you: close)──▶ closed
   - `finish_check` is refused unless the task is `needs_review` with a pending check that Claude has read (`get_task`). It records the answer in `check_answers`.
   - Only `ok: true` on a `check_done` (the user ticked "Claude may mark it done") sets `done`. Everything else leaves the task with the user.
 - **Claude may mark it done when it finishes** (`task_auto_done`): the Accept preview's checkbox sets or clears it with the accept (the message text doesn't change). The task page changes it only in `plan_accepted` and `in_progress`. With it on, `submit_for_review` without `test_steps` and with no unsent comment from the user sets `done` and stamps `used_at`. Claude reads the setting in the brief, the `in_progress` next step and `get_task`.
+- **Priority** (`task_priority`, one row for High or Low; Normal has none) can change in any status and never affects the flow. `wait_for_activity` ranks by stage first, then priority, then task number. Claude sets it only when filing (`create_task`).
+- **Related tasks** are not stored: `getTaskDetail` scans the project's texts for `#N` with the shared rule in `server/domain/refs.ts` (the web's links use the same one), and lists same-project tasks this one mentions or that mention it.
 - **Tags** (`task_tags`) are labels from a fixed set, validated in the domain. They can change in any status and never affect the flow. Claude can tag only tasks it can see.
 - **Claim:** `claim_task` works only on released drafts, Claude's included. It is a single conditional UPDATE, so two sessions can't both claim a task.
 - **Submitting a plan:** `submit_plan` is refused in these cases:

@@ -147,6 +147,8 @@ Comments on a plan or a review can carry screenshots too (**Add screenshot** und
 
 ### Keeping the list tidy
 
+- **Priority**: **High**, **Normal** or **Low**, on the new-task form and under the title of any task. Claude takes higher priority first within each step of its work: an accepted plan still comes before a queued draft, but among queued drafts the High ones are planned first. The list and the board sort by it too (then newest first), and show High and Low as a badge. Claude may suggest a priority when it files a task; you can change it any time.
+- **Related tasks**: a task page lists the tasks it mentions (`#12` anywhere in its description, plan, questions, answers, comments, progress, checks or test steps) and the tasks that mention it, with their status. Mentions in code and GitHub pull requests ("PR #13") don't count, and only tasks in the same project are listed.
 - **Tags** say what a task asks of you:
 
   | Tag | Meaning |
@@ -204,7 +206,7 @@ Problems live in the app's database, so a deploy doesn't wipe them. The server l
 | `register_project` | Creates the project for a repository, or finds it if it exists. |
 | `list_tasks` | Lists tasks with the next allowed step for each. |
 | `get_task` | Returns the full task: description, screenshots, every revision, your messages word for word, and progress. |
-| `create_task` | Files an issue or feature as a draft, with optional `tags`. It waits for you to send it; Claude sees its own drafts, never yours. With `test_steps` it files a test for you instead, which goes straight to **Needs you**. |
+| `create_task` | Files an issue or feature as a draft, with optional `tags` and `priority`. It waits for you to send it; Claude sees its own drafts, never yours. With `test_steps` it files a test for you instead, which goes straight to **Needs you**. |
 | `tag_task` | Replaces the tags on a task Claude can see. |
 | `claim_task` | Takes a queued draft so Claude can plan it. |
 | `submit_plan` | Submits a plan revision with questions. Refused while a plan is waiting for you. |

@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { api, useLoad, type TaskSummary } from '../api.ts';
 import { href } from '../App.tsx';
 import { areaOf } from '../areas.ts';
-import { ByClaudeTag, KindTag, StatusBadge } from '../components/Status.tsx';
+import { ByClaudeTag, KindTag, PriorityTag, StatusBadge } from '../components/Status.tsx';
+import { byPriority } from '../priority.ts';
 import { TagList } from '../components/Tags.tsx';
 import { BranchTag, PrLink } from '../components/Git.tsx';
 import { TAG_INFO, TAGS, type Tag } from '../../../server/domain/types.ts';
@@ -70,6 +71,8 @@ export function TaskList({ project }: { project: string }) {
       (!tag || t.tags.includes(tag)) &&
       (!activeArea || areaOf(t.title) === activeArea),
   );
+  // Inside each group and column: high priority first, then newest.
+  visible.sort(byPriority);
   const closedCount = columnCounts(visible).closed;
 
   async function sendAll(rows: TaskSummary[]) {
@@ -188,6 +191,7 @@ export function TaskList({ project }: { project: string }) {
                       {t.title}
                     </a>
                     <span className="row-meta">
+                      <PriorityTag priority={t.priority} />
                       <TagList tags={t.tags} />
                       {t.by_claude ? <ByClaudeTag /> : null}
                       {t.branch && <BranchTag branch={t.branch} />}

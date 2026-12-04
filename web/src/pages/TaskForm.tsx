@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, fileUrl } from '../api.ts';
 import { go, href } from '../App.tsx';
 import { TagPicker, toggleTag } from '../components/Tags.tsx';
-import type { Attachment, Kind, Tag } from '../../../server/domain/types.ts';
+import { PriorityPicker } from '../components/Status.tsx';
+import type { Attachment, Kind, Priority, Tag } from '../../../server/domain/types.ts';
 
 const ACCEPTED = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 
@@ -20,6 +21,7 @@ export function TaskForm(props: Props) {
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [tags, setTags] = useState<Tag[]>([]);
+  const [priority, setPriority] = useState<Priority>('normal');
   const [existing, setExisting] = useState<Attachment[]>([]);
   const [files, setFiles] = useState<{ file: File; url: string }[]>([]);
   const [busy, setBusy] = useState(false);
@@ -36,6 +38,7 @@ export function TaskForm(props: Props) {
       setTitle(d.task.title);
       setBody(d.task.body);
       setTags(d.tags);
+      setPriority(d.priority);
       setExisting(d.attachments);
       setByClaude(d.by_claude);
     });
@@ -73,8 +76,11 @@ export function TaskForm(props: Props) {
       // Upload images before releasing, so Claude never sees a half-finished task.
       const id = editing
         ? (await api.updateTask(props.taskId!, { title, body, kind })).id
-        : (await api.createTask({ project, kind, title, body, released: false, tags })).id;
-      if (editing) await api.setTags(id, tags);
+        : (await api.createTask({ project, kind, title, body, released: false, tags, priority })).id;
+      if (editing) {
+        await api.setTags(id, tags);
+        await api.setPriority(id, priority);
+      }
       for (const f of files) await api.upload(id, f.file);
       if (release) await api.release(id, true);
       go(href.task(id));
@@ -131,6 +137,11 @@ export function TaskForm(props: Props) {
           placeholder="What you saw, what you expected, and anything Claude should know. Markdown works."
         />
       </label>
+
+      <div className="field">
+        <span>Priority</span>
+        <PriorityPicker value={priority} onChange={setPriority} />
+      </div>
 
       <div className="field">
         <span>Tags</span>
