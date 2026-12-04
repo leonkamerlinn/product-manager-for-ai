@@ -105,3 +105,14 @@ test('"the section #19 added" is a mention; "Section #19" is a section', () => {
   assert.deepEqual([...taskRefs('Section #19')], []);
   assert.deepEqual([...taskRefs('see step #2')], []);
 });
+
+test('a list never continues onto the next line, so bullets after a PR are still mentions', () => {
+  assert.deepEqual([...taskRefs('Depends on PR #12\n- #19 for the API\n- #20 for the UI')], [19, 20]);
+  assert.deepEqual([...taskRefs('Opened PR #42\n\n- #7 still blocked\n- #8 done')], [7, 8]);
+  assert.deepEqual([...taskRefs('PRs #1, #2 and\n\n#19 is next')], [19]);
+});
+
+test('a list takes the meaning of its first item, however long', () => {
+  const nums = Array.from({ length: 31 }, (_, i) => 10 + i);
+  assert.deepEqual([...taskRefs(`This section ${nums.map((n) => `#${n}`).join(', ')}`)], nums);
+});

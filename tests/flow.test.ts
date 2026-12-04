@@ -486,7 +486,8 @@ test('only the task page asks for related tasks', async () => {
   await tool('register_project', { name: 'rel' });
   const a = (await api('POST', '/api/tasks', { project: 'rel', kind: 'issue', title: 'A', body: '' })).data;
   const b = (await api('POST', '/api/tasks', { project: 'rel', kind: 'issue', title: 'B', body: `After #${a.id}` })).data;
-  assert.equal('related' in (await api('GET', `/api/tasks/${a.id}`)).data, false, 'the edit form and Mark done skip the scan');
-  const page = (await api('GET', `/api/tasks/${a.id}?with=related`)).data;
+  assert.equal('related' in (await api('GET', `/api/tasks/${a.id}?related=0`)).data, false, 'the edit form and Mark done skip the scan');
+  // Without the parameter it is the task page, so a page loaded before this change keeps working.
+  const page = (await api('GET', `/api/tasks/${a.id}`)).data;
   assert.deepEqual(page.related.map((r: { id: number }) => r.id), [b.id]);
 });
