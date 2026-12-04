@@ -5,37 +5,13 @@ import { ByClaudeTag, KindTag, StatusBadge } from '../components/Status.tsx';
 import { TagList, TagPicker, toggleTag } from '../components/Tags.tsx';
 import { Markdown, when } from '../components/Markdown.tsx';
 import { QuestionCard } from '../components/QuestionCard.tsx';
-import { HelperPanel } from '../components/HelperPanel.tsx';
+import { SectionHelper } from '../components/HelperPanel.tsx';
 import { pendingCheck, ReplyPanel } from '../components/ReplyPanel.tsx';
 import { Comments } from '../components/Comments.tsx';
 import { ImageStrip } from '../components/ImageStrip.tsx';
 import { currentSteps, TestChecklist, useResultDrafts } from '../components/TestChecklist.tsx';
 import { GitLine } from '../components/Git.tsx';
 import type { ClaudeView, MessageKind, RevisionDetail, Tag, TaskDetail } from '../../../server/domain/types.ts';
-
-/** Explain this plan / Ask about the plan. The helper answers in the browser; nothing is sent to Claude. */
-function PlanHelper({ taskId }: { taskId: number }) {
-  // undefined: closed. Each click restarts the panel.
-  const [start, setStart] = useState<'explain' | null | undefined>(undefined);
-  const [key, setKey] = useState(0);
-  function open(mode: 'explain' | null) {
-    setStart(mode);
-    setKey((k) => k + 1);
-  }
-  return (
-    <>
-      <div className="q-tools plan-tools">
-        <button type="button" className="linkish" onClick={() => open('explain')}>
-          Explain this plan
-        </button>
-        <button type="button" className="linkish" onClick={() => open(null)}>
-          Ask about the plan
-        </button>
-      </div>
-      {start !== undefined && <HelperPanel key={key} taskId={taskId} start={start} onClose={() => setStart(undefined)} />}
-    </>
-  );
-}
 
 function explain(d: TaskDetail): string {
   const { task } = d;
@@ -385,6 +361,7 @@ export function TaskDetailPage({ id }: { id: number }) {
               ))}
             </ul>
           )}
+          <SectionHelper taskId={task.id} section="description" />
         </section>
 
         {d.checks.length > 0 && (
@@ -402,6 +379,7 @@ export function TaskDetailPage({ id }: { id: number }) {
                 </li>
               ))}
             </ul>
+            <SectionHelper taskId={task.id} section="check" />
           </section>
         )}
 
@@ -440,7 +418,7 @@ export function TaskDetailPage({ id }: { id: number }) {
             <Markdown>{rev.plan}</Markdown>
             {/* The helper reads the newest revision, so it is offered only there. Keyed by it,
                 so a new revision closes a conversation about the old one. */}
-            {rev.id === latest?.id && <PlanHelper key={latest.id} taskId={task.id} />}
+            {rev.id === latest?.id && <SectionHelper key={latest.id} taskId={task.id} section="plan" />}
 
             {rev.questions.length > 0 && (
               <div className="questions">
@@ -480,6 +458,7 @@ export function TaskDetailPage({ id }: { id: number }) {
                 </li>
               ))}
             </ul>
+            <SectionHelper taskId={task.id} section="progress" />
           </section>
         )}
 

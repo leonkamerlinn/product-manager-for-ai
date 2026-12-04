@@ -16,6 +16,7 @@ import type {
 } from '../../server/domain/types.ts';
 import type { Preview, ProjectSummary, TaskSummary } from '../../server/domain/tasks.ts';
 import type { Problem, ProblemFilter, ProblemSummary } from '../../server/problems.ts';
+import type { HelperSection } from '../../server/helper.ts';
 
 export type { Preview, ProjectSummary, TaskSummary, Problem, ProblemFilter, ProblemSummary };
 
@@ -116,6 +117,7 @@ export const api = {
     body: {
       mode: 'explain' | 'suggest' | 'ask';
       questionId?: number;
+      section?: HelperSection;
       message?: string;
       history?: { role: 'user' | 'helper'; text: string }[];
       model?: string;

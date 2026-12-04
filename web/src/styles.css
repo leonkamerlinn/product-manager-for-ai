@@ -1035,7 +1035,7 @@ textarea:focus {
   font-size: 0.88rem;
 }
 /* Under the plan text: a little air above, and room for the helper below. */
-.plan-tools {
+.section-tools {
   flex-wrap: wrap;
   margin: 10px 0;
 }
