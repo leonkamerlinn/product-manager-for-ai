@@ -1267,7 +1267,7 @@ test('related tasks come from #N mentions both ways, in the same project only', 
   d.submitPlan(a.id, { plan: `Do #${c.id} together with this one (#${a.id}). Also #999.` });
   d.addComment(a.id, `Check #${b.id} first`);
 
-  const related = d.getTaskDetail(a.id).related;
+  const related = d.relatedTasks(a.id);
   assert.deepEqual(
     related.map((r) => [r.id, r.direction]),
     [
@@ -1279,7 +1279,7 @@ test('related tasks come from #N mentions both ways, in the same project only', 
   assert.equal(related[0].title, 'B');
   assert.equal(related[0].status, 'draft');
 
-  const fromC = d.getTaskDetail(c.id).related;
+  const fromC = d.relatedTasks(c.id);
   assert.deepEqual(
     fromC.map((r) => [r.id, r.direction, r.priority]),
     [
@@ -1287,7 +1287,7 @@ test('related tasks come from #N mentions both ways, in the same project only', 
       [e.id, 'mentions', 'high'],
     ],
   );
-  assert.deepEqual(d.getTaskDetail(x.id).related, [], 'another project never links in');
+  assert.deepEqual(d.relatedTasks(x.id), [], 'another project never links in');
 });
 
 test('a close reason and question options count as mentions', () => {
@@ -1295,10 +1295,44 @@ test('a close reason and question options count as mentions', () => {
   const a = queuedTask(d, 'Original');
   const dup = queuedTask(d, 'Duplicate');
   d.closeTask(dup.id, `Duplicate of #${a.id}`);
-  assert.deepEqual(d.getTaskDetail(a.id).related.map((r) => [r.id, r.direction]), [[dup.id, 'mentioned_by']]);
+  assert.deepEqual(d.relatedTasks(a.id).map((r) => [r.id, r.direction]), [[dup.id, 'mentioned_by']]);
 
   const b = queuedTask(d, 'Asks');
   d.claimTask(b.id);
   d.submitPlan(b.id, { plan: 'p', questions: [{ text: 'Where?', options: ['A: here', `B: fold into #${a.id}`], recommendation: 'B' }] });
-  assert.ok(d.getTaskDetail(b.id).related.some((r) => r.id === a.id && r.direction === 'mentions'));
+  assert.ok(d.relatedTasks(b.id).some((r) => r.id === a.id && r.direction === 'mentions'));
+});
+
+test('related tasks are worked out only when asked for, not on every task read', () => {
+  const d = setup();
+  const a = queuedTask(d);
+  assert.equal('related' in d.getTaskDetail(a.id), false);
+  assert.deepEqual(d.relatedTasks(a.id), []);
+});
+
+test('each text is scanned on its own, so a stray backtick in one never hides a mention in another', () => {
+  const d = setup();
+  const a = d.createTask({ project: 'demo', kind: 'issue', title: 'Use ` and #2', body: 'see `' });
+  const b = d.createTask({ project: 'demo', kind: 'issue', title: 'B' });
+  assert.deepEqual(d.relatedTasks(a.id).map((r) => r.id), [b.id]);
+});
+
+test('a null priority means normal', () => {
+  const d = setup();
+  const t = d.createTask({ project: 'demo', kind: 'issue', title: 'T', priority: null as never });
+  assert.equal(d.getTaskDetail(t.id).priority, 'normal');
+  d.setPriority(t.id, 'high');
+  assert.equal(d.setPriority(t.id, null), 'normal');
+});
+
+test('a related task says when the user is testing it or Claude is checking it', () => {
+  const d = setup();
+  const t = testedTask(d, 'Checked');
+  const other = d.createTask({ project: 'demo', kind: 'issue', title: 'Other', body: `After #${t.id}` });
+  let r = d.relatedTasks(other.id)[0];
+  assert.equal(r.test_step_count > 0, true);
+  assert.equal(r.checking, false);
+  sendCheck(d, t.id);
+  r = d.relatedTasks(other.id)[0];
+  assert.equal(r.checking, true);
 });

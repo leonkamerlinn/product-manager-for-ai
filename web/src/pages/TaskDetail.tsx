@@ -175,25 +175,38 @@ function TagEditor({ taskId, tags }: { taskId: number; tags: Tag[] }) {
 /** High / Normal / Low, in any status. Claude takes higher priority first within each stage. */
 function PriorityEditor({ taskId, priority }: { taskId: number; priority: Priority }) {
   const [value, setValue] = useState(priority);
+  const [saving, setSaving] = useState(false);
+  const busy = useRef(false);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => setValue(priority), [priority]);
+  // The server's value, except while a save is on its way: a live update from before it would flip it back.
+  useEffect(() => {
+    if (!saving) setValue(priority);
+  }, [priority, saving]);
 
   async function change(next: Priority) {
+    // Checked synchronously: two clicks before the page re-renders would otherwise both go out.
+    if (busy.current) return;
+    busy.current = true;
     const before = value;
     setValue(next);
+    setSaving(true);
     setError(null);
     try {
-      await api.setPriority(taskId, next);
+      setValue((await api.setPriority(taskId, next)).priority);
     } catch (e) {
       setValue(before);
       setError((e as Error).message);
+    } finally {
+      busy.current = false;
+      setSaving(false);
     }
   }
 
   return (
     <div className="prio-editor">
       <span className="muted small">Priority</span>
-      <PriorityPicker value={value} onChange={change} />
+      {/* One save at a time, so a quick second click can't leave the page showing the wrong one. */}
+      <PriorityPicker value={value} onChange={change} disabled={saving} />
       {error && <p className="error">{error}</p>}
     </div>
   );
@@ -219,7 +232,7 @@ function RelatedTasks({ related }: { related: RelatedTask[] }) {
             </a>
             <span className="related-meta">
               <PriorityTag priority={r.priority} />
-              <StatusBadge status={r.status} released={!!r.released} />
+              <StatusBadge status={r.status} released={!!r.released} testing={r.test_step_count > 0} checking={r.checking} />
               <span className="muted small">{RELATED_DIRECTION[r.direction]}</span>
             </span>
           </li>

@@ -32,6 +32,9 @@ test('code, existing links, GitHub pull requests and look-alikes stay as they ar
     '#0',
     '#8a',
     '#1234567',
+    'Section #10',
+    'color #333',
+    'PRs #24 and #25',
   ]) {
     assert.doesNotMatch(html(md), /href="#\/t\//, md);
   }

@@ -521,6 +521,7 @@ textarea:focus {
 .prio {
   display: inline-block;
   padding: 1px 8px;
+  border: 1px solid transparent;
   border-radius: 999px;
   font-size: 0.75rem;
   font-weight: 650;
@@ -533,7 +534,7 @@ textarea:focus {
 }
 .prio-low {
   color: var(--muted);
-  border: 1px solid var(--line-strong);
+  border-color: var(--line-strong);
 }
 .prio-editor {
   display: flex;
@@ -542,12 +543,21 @@ textarea:focus {
   flex-wrap: wrap;
   margin: 8px 0 4px;
 }
-.prio-picker button {
+/* Two classes, so these win over .segmented button, which comes later in this file. */
+.segmented.prio-picker button {
   padding: 4px 12px;
   font-size: 0.85rem;
+  font-weight: 400;
 }
-.prio-picker button:disabled {
+.segmented.prio-picker button.on {
+  font-weight: 600;
+}
+.segmented.prio-picker button:disabled {
   cursor: default;
+}
+.prio-editor .error {
+  flex-basis: 100%;
+  margin: 0;
 }
 .related {
   list-style: none;
