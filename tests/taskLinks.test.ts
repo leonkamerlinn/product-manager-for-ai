@@ -35,7 +35,14 @@ test('code, existing links, GitHub pull requests and look-alikes stay as they ar
     'Section #10',
     'color #333',
     'PRs #24 and #25',
+    'PRs #24, #25, and #26',
   ]) {
     assert.doesNotMatch(html(md), /href="#\/t\//, md);
+  }
+});
+
+test('real mentions near words like step and colour still link', () => {
+  for (const md of ['Next step: #19', 'Fix the colors #19 reported', '## Steps\n\n#19 must land first']) {
+    assert.match(html(md), /href="#\/t\/19"/, md);
   }
 });

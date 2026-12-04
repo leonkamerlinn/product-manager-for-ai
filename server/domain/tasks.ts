@@ -344,7 +344,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       'SELECT r.task_id, r.plan FROM revisions r JOIN tasks t ON t.id = r.task_id WHERE t.project_id = ?',
       'SELECT r.task_id, r.changes FROM revisions r JOIN tasks t ON t.id = r.task_id WHERE t.project_id = ?',
       'SELECT r.task_id, q.text FROM questions q JOIN revisions r ON r.id = q.revision_id JOIN tasks t ON t.id = r.task_id WHERE t.project_id = ?',
-      'SELECT r.task_id, q.options FROM questions q JOIN revisions r ON r.id = q.revision_id JOIN tasks t ON t.id = r.task_id WHERE t.project_id = ?',
+      'SELECT r.task_id, o.value FROM questions q JOIN json_each(q.options) o JOIN revisions r ON r.id = q.revision_id JOIN tasks t ON t.id = r.task_id WHERE t.project_id = ?',
       'SELECT r.task_id, q.recommendation FROM questions q JOIN revisions r ON r.id = q.revision_id JOIN tasks t ON t.id = r.task_id WHERE t.project_id = ?',
       'SELECT r.task_id, a.text FROM answers a JOIN questions q ON q.id = a.question_id JOIN revisions r ON r.id = q.revision_id JOIN tasks t ON t.id = r.task_id WHERE t.project_id = ?',
       'SELECT c.task_id, c.body FROM comments c JOIN tasks t ON t.id = c.task_id WHERE t.project_id = ?',
