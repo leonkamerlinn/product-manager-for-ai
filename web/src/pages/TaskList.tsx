@@ -6,8 +6,20 @@ import { ByClaudeTag, KindTag, StatusBadge } from '../components/Status.tsx';
 import { TagList } from '../components/Tags.tsx';
 import { BranchTag, PrLink } from '../components/Git.tsx';
 import { TAG_INFO, TAGS, type Tag } from '../../../server/domain/types.ts';
+import { TaskBoard } from './TaskBoard.tsx';
 
 type Filter = 'all' | 'issue' | 'feature';
+type View = 'list' | 'board';
+
+const VIEW_KEY = 'pm.view';
+
+function storedView(): View {
+  try {
+    return localStorage.getItem(VIEW_KEY) === 'board' ? 'board' : 'list';
+  } catch {
+    return 'list';
+  }
+}
 
 const GROUPS: { title: string; match: (t: TaskSummary) => boolean }[] = [
   { title: 'Needs you', match: (t) => (t.status === 'waiting_for_me' || t.status === 'needs_review') && !t.checking },
@@ -28,6 +40,17 @@ export function TaskList({ project }: { project: string }) {
   const [area, setArea] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [view, setView] = useState<View>(storedView);
+  const [showClosed, setShowClosed] = useState(false);
+
+  function pickView(v: View) {
+    setView(v);
+    try {
+      localStorage.setItem(VIEW_KEY, v);
+    } catch {
+      // storage unavailable: the choice lasts until reload
+    }
+  }
 
   if (error) return <p className="error">{error}</p>;
   if (!tasks) return <p className="muted">Loading…</p>;
@@ -65,6 +88,13 @@ export function TaskList({ project }: { project: string }) {
     <section className="list-page">
       <div className="list-head">
         <h1>{project}</h1>
+        <div className="view-switch" role="group" aria-label="View">
+          {(['list', 'board'] as const).map((v) => (
+            <button key={v} type="button" className={view === v ? 'chip on' : 'chip'} aria-pressed={view === v} onClick={() => pickView(v)}>
+              {v === 'list' ? 'List' : 'Board'}
+            </button>
+          ))}
+        </div>
         <div className="actions">
           <a className="button" href={href.newTask(project, 'issue')}>
             New issue
@@ -81,6 +111,11 @@ export function TaskList({ project }: { project: string }) {
             {f === 'all' ? 'All' : f === 'issue' ? 'Issues' : 'Features'}
           </button>
         ))}
+        {view === 'board' && (
+          <button type="button" className={showClosed ? 'chip on' : 'chip'} aria-pressed={showClosed} onClick={() => setShowClosed(!showClosed)}>
+            Show closed
+          </button>
+        )}
         {areaList.length >= 2 && (
           <select className="area-select" aria-label="Area" value={activeArea ?? ''} onChange={(e) => setArea(e.target.value || null)}>
             <option value="">All areas</option>
@@ -119,7 +154,11 @@ export function TaskList({ project }: { project: string }) {
       {tasks.length > 0 && visible.length === 0 && <p className="muted filters-empty">No tasks match these filters.</p>}
       {sendError && <p className="error">{sendError}</p>}
 
-      {GROUPS.map((g) => {
+      {view === 'board' && visible.length > 0 && (
+        <TaskBoard tasks={visible} showClosed={showClosed} sending={sending} onSendAll={sendAll} />
+      )}
+
+      {view === 'list' && GROUPS.map((g) => {
         const rows = visible.filter(g.match);
         if (!rows.length) return null;
         return (

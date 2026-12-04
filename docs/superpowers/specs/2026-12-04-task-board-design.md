@@ -42,7 +42,7 @@ The user asked for "columns where I will have sorted tasks by In progress, draft
 **Filters:** Issues/Features, tag and area apply to both views.
 
 **Layout:**
-- **Wide screens:** the columns share the width, each at least 240 px. When they don't fit, only the board scrolls sideways, never the page.
+- **Wide screens:** the columns share the width, each at least 190 px. When they don't fit, only the board scrolls sideways, never the page.
 - **Phone:** the same sideways scroll, with each column 80% of the screen width and snapping.
 
 **Unchanged:** the server, the list view and every other page.

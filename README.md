@@ -159,7 +159,8 @@ Comments on a plan or a review can carry screenshots too (**Add screenshot** und
 
   You set them when you write a task, or with **Edit tags** on any task, at any time. Claude adds them when it files a task (`create_task`) and can retag tasks it can see (`tag_task`). Tags are labels only: they don't change what Claude may do.
 - **Filters**: Issues or Features, one tag, and the area. The area is the label before the colon in a title ("Chart: crosshair sync"). Claude starts the titles of the tasks it files that way.
-- **Send all N to Claude**, on the Drafts group, sends every draft in the current view at once.
+- **List | Board** at the top switches the view, and the app remembers your choice in this browser. The board shows one column per stage, in the order a task moves: **Draft**, **Planning** (queued or being planned), **Plan for you**, **In progress** (plan accepted or being built), **Review** (needs review, ready to test, or Claude is checking) and **Done**. The columns waiting for you are highlighted. **Show closed** adds a Closed column. Each card's badge shows the exact status, and the filters apply to both views. On a phone, swipe the board sideways.
+- **Send all N to Claude**, on the Drafts group (or the Draft column), sends every draft in the current view at once.
 - **Close…** drops a task you no longer want ("won't do"), in any status except Done, with an optional reason Claude sees. Claude stops working on a closed task and is refused if it tries. A closed task can't be reopened. On your own drafts, use **Delete** instead. Close the drafts Claude filed rather than deleting them: Claude still sees a closed task, so it won't file it again.
 
 ## Problems
