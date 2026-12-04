@@ -249,6 +249,80 @@ test('a task with no plan yet is refused before the model is called', async () =
   assert.equal(lastCall, null);
 });
 
+/** A task Claude built and handed in with one test step; the user passed it and asked Claude to check. */
+async function taskThroughCheck() {
+  const taskId = await taskWithPlan();
+  const p = (await api('GET', `/api/tasks/${taskId}/preview?kind=accept`)).data;
+  await api('POST', `/api/tasks/${taskId}/send`, { kind: 'accept', hash: p.hash });
+  await mcp.callTool({ name: 'start_implementation', arguments: { task_id: taskId } });
+  await mcp.callTool({ name: 'report_progress', arguments: { task_id: taskId, note: 'Cache added; pm-app runs with 0 restarts' } });
+  await mcp.callTool({
+    name: 'submit_for_review',
+    arguments: { task_id: taskId, summary: 'Done', test_steps: [{ action: 'Open the list twice', expected: 'The second load is instant' }] },
+  });
+  const [step] = (await api('GET', `/api/tasks/${taskId}`)).data.tests;
+  await api('PUT', `/api/test-steps/${step.id}/result`, { outcome: 'pass' });
+  const c = (await api('GET', `/api/tasks/${taskId}/preview?kind=check`)).data;
+  await api('POST', `/api/tasks/${taskId}/send`, { kind: 'check', hash: c.hash });
+  await mcp.callTool({ name: 'get_task', arguments: { task_id: taskId } });
+  await mcp.callTool({ name: 'finish_check', arguments: { task_id: taskId, ok: true, note: 'The second load is instant.' } });
+  return taskId;
+}
+
+test('each section gets its own walkthrough', async () => {
+  const taskId = await taskThroughCheck();
+  const explain = async (section: string) => {
+    lastCall = null;
+    const r = await api('POST', `/api/tasks/${taskId}/helper`, { mode: 'explain', section });
+    assert.equal(r.status, 200, `${section}: ${JSON.stringify(r.data)}`);
+    return lastCall!.prompt;
+  };
+  const progress = await explain('progress');
+  assert.match(progress, /Explain Claude's progress reports/);
+  assert.match(progress, /still open/);
+  assert.match(progress, /pm-app runs with 0 restarts/, 'the progress is in the context');
+  assert.match(await explain('tests'), /Explain the test steps \(round 1\)/);
+  assert.match(await explain('check'), /Explain Claude's check of the user's results/);
+  assert.match(await explain('description'), /Explain the task description/);
+  assert.match(await explain('plan'), /Explain plan revision 1/);
+
+  // A draft with no plan can still be explained from its description.
+  const draft = (await api('POST', '/api/tasks', { project: 'helper-demo', kind: 'issue', title: 'D', body: 'Disk nearly full', released: true })).data;
+  const r = await api('POST', `/api/tasks/${draft.id}/helper`, { mode: 'explain', section: 'description' });
+  assert.equal(r.status, 200);
+  assert.match(lastCall!.prompt, /Disk nearly full/);
+});
+
+test('asking about a section names it', async () => {
+  const taskId = await taskThroughCheck();
+  const r = await api('POST', `/api/tasks/${taskId}/helper`, { mode: 'ask', section: 'progress', message: 'What is pm-app?' });
+  assert.equal(r.status, 200);
+  assert.match(lastCall!.prompt, /The user asks about Claude's progress reports:\nWhat is pm-app\?/);
+});
+
+test('a section with nothing in it yet is refused before the model', async () => {
+  const taskId = await taskWithPlan();
+  lastCall = null;
+  const expected: Record<string, string> = {
+    progress: "Claude hasn't reported any progress yet.",
+    tests: 'There are no test steps yet.',
+    check: "Claude hasn't checked your results yet.",
+  };
+  for (const [section, message] of Object.entries(expected)) {
+    for (const body of [{ mode: 'explain', section }, { mode: 'ask', section, message: 'What?' }]) {
+      const r = await api('POST', `/api/tasks/${taskId}/helper`, body);
+      assert.equal(r.status, 400, section);
+      assert.equal(r.data.message, message);
+    }
+  }
+  const bad = await api('POST', `/api/tasks/${taskId}/helper`, { mode: 'explain', section: 'sent' });
+  assert.equal(bad.status, 400);
+  assert.equal(bad.data.message, 'section must be description, plan, progress, tests or check.');
+  const suggest = await api('POST', `/api/tasks/${taskId}/helper`, { mode: 'suggest', section: 'progress' });
+  assert.equal(suggest.status, 400);
+  assert.equal(lastCall, null);
+});
+
 test('the models route lists the offered models and the default', async () => {
   const r = await api('GET', '/api/helper/models');
   assert.equal(r.status, 200);

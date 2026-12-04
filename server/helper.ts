@@ -1,4 +1,5 @@
-// The in-app helper. It explains Claude's questions and drafts answers for the user.
+// The in-app helper. It explains any section of a task (the plan, Claude's questions, progress, test
+// steps, checks) and drafts answers for the user.
 // It only returns text to the browser: it has no write path and never talks to Claude Code's session.
 import { readFileSync } from 'node:fs';
 import { createOpenRouter, type OpenRouterProvider } from '@openrouter/ai-sdk-provider';
@@ -10,9 +11,14 @@ import { listPriceUsd, type HelperModel } from './helperModels.ts';
 
 export type HelperMode = 'explain' | 'suggest' | 'ask';
 
+/** The part of the task page the user asks about. Without a question or a section, it is the plan. */
+export const HELPER_SECTIONS = ['description', 'plan', 'progress', 'tests', 'check'] as const;
+export type HelperSection = (typeof HELPER_SECTIONS)[number];
+
 export interface HelperRequest {
   mode: HelperMode;
   questionId?: number;
+  section?: HelperSection;
   message?: string;
   history?: { role: 'user' | 'helper'; text: string }[];
 }
@@ -39,8 +45,8 @@ export interface HelperResult {
 export type HelperRunner = (call: HelperCall) => Promise<HelperResult>;
 
 export const HELPER_SYSTEM_PROMPT = `You are the helper inside the user's product-management app.
-Claude Code (a coding agent) wrote a plan for a software task and may have asked the user questions.
-Your job: help the user understand the plan and the questions, and help them decide.
+Claude Code (a coding agent) works on a software task for the user: it writes a plan and may ask questions, then implements it, reports progress, hands in its work (sometimes with test steps for the user) and checks the user's test results when asked.
+Your job: help the user understand whichever part of the task they ask about, and help them decide what to do.
 You cannot send anything to Claude Code. The user writes and sends the final answer themselves.
 If the user's point would need the plan or the work changed, tell them how to tell Claude (the prompt says how, for the task's current status); you cannot change anything yourself.
 Use plain, simple language and stay short. Do not invent facts about the codebase beyond the context; say when something is unclear.`;
@@ -67,8 +73,13 @@ export function buildHelperPrompt(domain: Domain, taskId: number, req: HelperReq
   const open = detail.revisions.find((r) => r.state === 'open') ?? detail.revisions.at(-1);
   const question = req.questionId ? open?.questions.find((q) => q.id === req.questionId) : undefined;
   if (req.questionId && !question) throw new DomainError('not_found', 'That question is not part of the current plan.');
+  const section: HelperSection = req.section ?? 'plan';
+  const latestRound = Math.max(0, ...detail.tests.map((s) => s.round));
   if (!question) {
-    if (!open) throw new DomainError('invalid_input', 'There is no plan yet.');
+    if (section === 'plan' && !open) throw new DomainError('invalid_input', 'There is no plan yet.');
+    if (section === 'progress' && !detail.progress.length) throw new DomainError('invalid_input', "Claude hasn't reported any progress yet.");
+    if (section === 'tests' && !latestRound) throw new DomainError('invalid_input', 'There are no test steps yet.');
+    if (section === 'check' && !detail.checks.length) throw new DomainError('invalid_input', "Claude hasn't checked your results yet.");
     if (req.mode === 'suggest') throw new DomainError('invalid_input', 'Suggest an answer needs a question.');
   }
 
@@ -90,7 +101,15 @@ export function buildHelperPrompt(domain: Domain, taskId: number, req: HelperReq
 
   parts.push(`How the user can tell Claude something now: ${howToTellClaude(detail.task.status)}.`);
 
-  const qLabel = question ? `Q${question.idx} ("${question.text}")` : `plan revision ${open!.number}`;
+  const qLabel = question
+    ? `Q${question.idx} ("${question.text}")`
+    : {
+        description: 'the task description',
+        plan: `plan revision ${open?.number}`,
+        progress: "Claude's progress reports",
+        tests: `the test steps (round ${latestRound})`,
+        check: "Claude's check of the user's results",
+      }[section];
   if (req.history?.length) {
     parts.push(
       '<conversation_so_far>\n' +
@@ -101,9 +120,15 @@ export function buildHelperPrompt(domain: Domain, taskId: number, req: HelperReq
 
   if (req.mode === 'explain' && !question) {
     parts.push(
-      `Explain ${qLabel} in plain words: what Claude will change and in what order, what the user will notice when it is done, and any risks or open points worth ${
-        detail.task.status === 'waiting_for_me' ? 'asking Claude about before accepting' : 'raising with Claude'
-      }. Under 250 words.`,
+      {
+        description: `Explain ${qLabel} in plain words: what is being asked and why, and anything unclear or missing in it. Under 200 words.`,
+        plan: `Explain ${qLabel} in plain words: what Claude will change and in what order, what the user will notice when it is done, and any risks or open points worth ${
+          detail.task.status === 'waiting_for_me' ? 'asking Claude about before accepting' : 'raising with Claude'
+        }. Under 250 words.`,
+        progress: `Explain ${qLabel} in plain words, newest first: what Claude has done, what changed for the user, what was tested and how, what is still open, and what the user should check or decide next. Explain technical terms briefly. Under 250 words.`,
+        tests: `Explain ${qLabel} in plain words: for each step, how to do it in practice and what it checks, and what to write down if it does not work. Under 250 words.`,
+        check: `Explain ${qLabel} in plain words, the latest first: what Claude found, what it means, and what the user can do next. Under 200 words.`,
+      }[section],
     );
   } else if (req.mode === 'explain') {
     parts.push(
