@@ -450,6 +450,35 @@ textarea:focus {
 .filters-empty {
   margin-top: 24px;
 }
+.filters-on {
+  margin: 6px 0 0;
+}
+.task-search {
+  width: 230px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 0.88rem;
+}
+/* Closed is folded: its Show link sits by the heading, not at the far edge. */
+.group-head.group-head-fold {
+  justify-content: flex-start;
+  margin-bottom: 0;
+}
+.group-more {
+  margin: 8px 2px 0;
+}
+.row-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.row-id {
+  flex: none;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
 /* A page that couldn't refresh, or couldn't load at all. */
 .refresh-notice {
   margin: 0 0 14px;
@@ -1639,6 +1668,13 @@ textarea:focus {
   .row .kind {
     grid-column: 1 / -1;
   }
+  .task-search {
+    flex: 1 1 100%;
+  }
+  /* The title gets the row's full width; the status sits beside the tags under it. */
+  .row-main {
+    grid-column: 1 / -1;
+  }
   .row-meta {
     grid-column: 1;
     white-space: normal;
@@ -1801,7 +1837,8 @@ textarea:focus {
   .chip,
   .segmented button,
   .segmented.prio-picker button,
-  .area-select {
+  .area-select,
+  .task-search {
     min-height: 44px;
   }
   .chip,

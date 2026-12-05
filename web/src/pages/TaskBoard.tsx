@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import type { TaskSummary } from '../api.ts';
 import { href } from '../App.tsx';
 import { BOARD_COLUMNS, boardColumn } from '../board.ts';
+import { recentFirst } from '../listFilters.ts';
 import { ByClaudeTag, KindTag, PriorityTag, StatusBadge } from '../components/Status.tsx';
 import { TagList } from '../components/Tags.tsx';
 import { PrLink } from '../components/Git.tsx';
@@ -10,12 +11,19 @@ interface Props {
   /** The tasks after the page's filters, high priority first, then newest. */
   tasks: TaskSummary[];
   showClosed: boolean;
+  /** Done shows every task, not only the latest few. */
+  allDone: boolean;
+  /** Switches between the latest few and all. Left out while a search shows every match. */
+  onAllDone?: (all: boolean) => void;
   sending: boolean;
   onSendAll: (drafts: TaskSummary[]) => void;
 }
 
+/** How many finished tasks the Done column shows before "Show all". */
+const DONE_SHOWN = 10;
+
 /** The project's tasks as stage columns, left to right in the order a task moves. */
-export function TaskBoard({ tasks, showClosed, sending, onSendAll }: Props) {
+export function TaskBoard({ tasks, showClosed, allDone, onAllDone, sending, onSendAll }: Props) {
   const columns = BOARD_COLUMNS.filter((c) => c.key !== 'closed' || showClosed);
   const boardRef = useRef<HTMLDivElement>(null);
   const shownClosed = useRef(showClosed);
@@ -30,12 +38,16 @@ export function TaskBoard({ tasks, showClosed, sending, onSendAll }: Props) {
   return (
     <div ref={boardRef} className="board" role="region" aria-label="Task board" tabIndex={0}>
       {columns.map((c) => {
-        const rows = tasks.filter((t) => boardColumn(t) === c.key);
+        const all = tasks.filter((t) => boardColumn(t) === c.key);
+        // Finished work: the latest first, and only the latest few until asked for more.
+        if (c.key === 'done') all.sort(recentFirst);
+        const capped = c.key === 'done' && all.length > DONE_SHOWN;
+        const rows = capped && !allDone ? all.slice(0, DONE_SHOWN) : all;
         return (
           <section key={c.key} className={`board-col${c.you ? ' board-col-you' : ''}`} aria-label={c.title}>
             <div className="board-col-head">
               <h2>
-                {c.title} <span className="muted">{rows.length}</span>
+                {c.title} <span className="muted">{all.length}</span>
               </h2>
               {c.key === 'draft' && rows.length > 0 && (
                 <button type="button" className="button small" disabled={sending} onClick={() => onSendAll(rows)}>
@@ -53,6 +65,11 @@ export function TaskBoard({ tasks, showClosed, sending, onSendAll }: Props) {
               </ul>
             ) : (
               <p className="muted small board-empty">Nothing here</p>
+            )}
+            {capped && onAllDone && (
+              <button type="button" className="linkish small group-more" aria-expanded={allDone} onClick={() => onAllDone(!allDone)}>
+                {allDone ? `Show only the latest ${DONE_SHOWN}` : `Show all ${all.length}`}
+              </button>
             )}
           </section>
         );

@@ -149,7 +149,8 @@ export function App() {
       </header>
       <main className="main">
         {route.page === 'home' && projects && projects.length === 0 && <Welcome config={config} />}
-        {route.page === 'project' && <TaskList project={route.project} />}
+        {/* Keyed: each project has its own filters and search. */}
+        {route.page === 'project' && <TaskList key={route.project} project={route.project} />}
         {route.page === 'new' && <TaskForm project={route.project} kind={route.kind} />}
         {route.page === 'edit' && <TaskForm taskId={route.id} />}
         {/* Keyed: what is being typed on one task must not carry over to the next. */}
