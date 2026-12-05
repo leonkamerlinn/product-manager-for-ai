@@ -13,7 +13,8 @@ import { currentSteps, TestChecklist, useResultDrafts } from '../components/Test
 import { GitLine } from '../components/Git.tsx';
 import { LoadError, RefreshNotice } from '../components/LoadState.tsx';
 import { usePageTitle } from '../title.ts';
-import type { ClaudeView, MessageKind, Priority, RelatedTask, RevisionDetail, Tag, TaskDetail } from '../../../server/domain/types.ts';
+import { turn, type Turn } from '../turn.ts';
+import type { ClaudeView, MessageKind, Priority, RelatedTask, RevisionDetail, Status, Tag, TaskDetail } from '../../../server/domain/types.ts';
 
 function explain(d: TaskDetail): string {
   const { task } = d;
@@ -275,6 +276,59 @@ function AutoDoneToggle({ taskId, on }: { taskId: number; on: boolean }) {
   );
 }
 
+const TURN_LABEL: Record<Turn, string | null> = { you: 'Your turn', claude: 'With Claude', none: null };
+
+/** Send to Claude or Hold back, Edit and Delete, for a task that is still a draft. */
+function DraftActions({ detail: d }: { detail: TaskDetail }) {
+  const { task } = d;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function run(action: () => Promise<unknown>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await action();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="draft-actions">
+      {task.released ? (
+        <button type="button" className="button" disabled={busy} onClick={() => run(() => api.release(task.id, false))}>
+          Hold back
+        </button>
+      ) : (
+        <button type="button" className="button primary" disabled={busy} onClick={() => run(() => api.release(task.id, true))}>
+          Send to Claude
+        </button>
+      )}
+      <a className="button" href={href.edit(task.id)}>
+        Edit
+      </a>
+      <button
+        type="button"
+        className="button danger"
+        disabled={busy}
+        onClick={() => {
+          if (!window.confirm('Delete this draft?')) return;
+          void run(async () => {
+            await api.deleteTask(task.id);
+            go(href.project(d.project.name));
+          });
+        }}
+      >
+        Delete
+      </button>
+      {error && <p className="error">{error}</p>}
+    </div>
+  );
+}
+
 /** "Won't do": closes any open task, with an optional reason Claude sees. */
 function CloseTask({ taskId }: { taskId: number }) {
   const [open, setOpen] = useState(false);
@@ -296,8 +350,8 @@ function CloseTask({ taskId }: { taskId: number }) {
 
   if (!open) {
     return (
-      <button type="button" className="button" onClick={() => setOpen(true)}>
-        Close…
+      <button type="button" className="linkish small close-link" onClick={() => setOpen(true)}>
+        Close task…
       </button>
     );
   }
@@ -327,6 +381,9 @@ export function TaskDetailPage({ id }: { id: number }) {
   const results = useResultDrafts();
   const [selectedRev, setSelectedRev] = useState<number | null>(null);
   const [view, setView] = useState<ClaudeView | null>(null);
+  // The plan block is open while the plan is being written or waits for you, and closed after.
+  // Opening or closing it by hand holds until the status changes.
+  const [planToggle, setPlanToggle] = useState<{ status: Status; open: boolean } | null>(null);
   usePageTitle(d ? `#${d.task.id} ${d.task.title}` : null);
 
   if (!d) return error ? <LoadError error={error} retry={() => void reload()} /> : <p className="muted">Loading…</p>;
@@ -336,6 +393,16 @@ export function TaskDetailPage({ id }: { id: number }) {
   const rev: RevisionDetail | undefined = d.revisions.find((r) => r.number === selectedRev) ?? latest;
   const editable = rev?.state === 'open' && task.status === 'waiting_for_me';
   const reviewSummary = d.progress.filter((p) => p.kind === 'review_summary').at(-1);
+  // While you review, and after: what Claude did comes right after the description, not under the plan.
+  const summaryOnTop = task.status === 'needs_review' || task.status === 'done' ? reviewSummary : undefined;
+  const who = turn(task, !!pendingCheck(d));
+  const planOpen = planToggle?.status === task.status ? planToggle.open : task.status === 'planning' || task.status === 'waiting_for_me';
+  // Questions of the plan that waits for you, without an answer yet (counting what is typed but not saved).
+  const openQuestions =
+    task.status === 'waiting_for_me' && latest
+      ? latest.questions.filter((q) => !(answers.local[q.id] ?? q.answer?.text ?? '').trim())
+      : [];
+  const canClose = task.status === 'draft' ? d.by_claude : task.status !== 'done' && task.status !== 'closed';
   // While there are steps to test, they come right after the description: they are what the page asks of you.
   const testing = task.status === 'needs_review' && currentSteps(d).length > 0;
   const working = task.status === 'planning' || task.status === 'plan_accepted' || task.status === 'in_progress';
@@ -352,7 +419,19 @@ export function TaskDetailPage({ id }: { id: number }) {
         ? { label: testing ? 'Anything else for Claude' : 'What needs to change' }
         : null;
   const checklist = <TestChecklist detail={d} drafts={results} />;
-  const notes = d.progress.filter((p) => p.kind === 'note');
+  const progress = d.progress.filter((p) => p.id !== summaryOnTop?.id);
+
+  /** Shows the newest revision, opens the plan and puts the cursor in the question's answer box. */
+  function goToQuestion(questionId: number) {
+    setSelectedRev(null);
+    setPlanToggle({ status: task.status, open: true });
+    // After the render that opens the plan.
+    requestAnimationFrame(() => {
+      const box = document.getElementById(`answer-${questionId}`);
+      box?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      box?.focus({ preventScroll: true });
+    });
+  }
 
   async function toggleView(open: boolean) {
     setView(open ? await api.claudeView(task.id) : null);
@@ -373,51 +452,31 @@ export function TaskDetailPage({ id }: { id: number }) {
             <StatusBadge status={task.status} released={!!task.released} testing={testing} checking={!!pendingCheck(d)} />
           </div>
           <h1>{task.title}</h1>
-          <TagEditor taskId={task.id} tags={d.tags} />
-          <PriorityEditor taskId={task.id} priority={d.priority} />
-          <p className="status-line">{explain(d)}</p>
+          {/* What the task needs, and from whom: amber when it is your turn. */}
+          <div className={`callout callout-${who}`}>
+            <p>
+              {TURN_LABEL[who] && <strong className="callout-who">{TURN_LABEL[who]}</strong>}
+              {explain(d)}
+            </p>
+            {openQuestions.length > 0 && (
+              <button type="button" className="linkish" onClick={() => goToQuestion(openQuestions[0].id)}>
+                Go to the first open question ({openQuestions.length} left)
+              </button>
+            )}
+          </div>
+          <div className="task-meta">
+            <TagEditor taskId={task.id} tags={d.tags} />
+            <PriorityEditor taskId={task.id} priority={d.priority} />
+            {/* Closing Claude's draft (rather than deleting it) keeps it in Claude's list, so it isn't filed again. */}
+            {canClose && <CloseTask taskId={task.id} />}
+          </div>
           {(task.status === 'plan_accepted' || task.status === 'in_progress') && (
             <AutoDoneToggle taskId={task.id} on={!!d.auto_done} />
           )}
           {d.git && <GitLine git={d.git} />}
         </header>
 
-        {task.status !== 'draft' && task.status !== 'done' && task.status !== 'closed' && (
-          <div className="draft-actions">
-            <CloseTask taskId={task.id} />
-          </div>
-        )}
-
-        {task.status === 'draft' && (
-          <div className="draft-actions">
-            {task.released ? (
-              <button type="button" className="button" onClick={() => api.release(task.id, false)}>
-                Hold back
-              </button>
-            ) : (
-              <button type="button" className="button primary" onClick={() => api.release(task.id, true)}>
-                Send to Claude
-              </button>
-            )}
-            <a className="button" href={href.edit(task.id)}>
-              Edit
-            </a>
-            <button
-              type="button"
-              className="button danger"
-              onClick={async () => {
-                if (window.confirm('Delete this draft?')) {
-                  await api.deleteTask(task.id);
-                  go(href.project(d.project.name));
-                }
-              }}
-            >
-              Delete
-            </button>
-            {/* Closing Claude's draft (rather than deleting it) keeps it in Claude's list, so it isn't filed again. */}
-            {d.by_claude && <CloseTask taskId={task.id} />}
-          </div>
-        )}
+        {task.status === 'draft' && <DraftActions detail={d} />}
 
         <section className="block">
           <h2>Description</h2>
@@ -436,6 +495,18 @@ export function TaskDetailPage({ id }: { id: number }) {
           )}
           <SectionHelper taskId={task.id} section="description" />
         </section>
+
+        {summaryOnTop && (
+          <section className="block claude-did">
+            <h2>What Claude did</h2>
+            <p className="muted small">
+              {when(summaryOnTop.created_at)}
+              {summaryOnTop.created_at === d.auto_done?.used_at ? ', finished and marked done' : ', ready for review'}
+            </p>
+            <Markdown>{summaryOnTop.text}</Markdown>
+            <SectionHelper taskId={task.id} section="progress" />
+          </section>
+        )}
 
         <RelatedTasks related={d.related} />
 
@@ -461,9 +532,24 @@ export function TaskDetailPage({ id }: { id: number }) {
         {testing && checklist}
 
         {rev && (
-          <section className="block plan">
-            <div className="plan-head">
+          <details
+            className="block plan"
+            open={planOpen}
+            onToggle={(e) => {
+              // Only the plan's own toggle, and only when it differs: setting `open` fires this too.
+              if (e.target !== e.currentTarget) return;
+              const open = e.currentTarget.open;
+              if (open !== planOpen) setPlanToggle({ status: task.status, open });
+            }}
+          >
+            <summary>
               <h2>Plan</h2>
+              <span className="muted">
+                {' · '}revision {rev.number}, {REV_STATE[rev.state]}
+              </span>
+            </summary>
+            <div className="plan-head">
+              <p className="muted small">Written {when(rev.created_at)}</p>
               {d.revisions.length > 1 && (
                 <div className="revs" role="tablist" aria-label="Plan revisions">
                   {d.revisions.map((r) => (
@@ -481,9 +567,6 @@ export function TaskDetailPage({ id }: { id: number }) {
                 </div>
               )}
             </div>
-            <p className="muted small">
-              Revision {rev.number}, {REV_STATE[rev.state]}, {when(rev.created_at)}
-            </p>
             {rev.changes && (
               <div className="changes">
                 <h3>What changed</h3>
@@ -512,14 +595,14 @@ export function TaskDetailPage({ id }: { id: number }) {
                 {editable && <p className="muted small">Answers save as drafts while you type. Claude sees them only when you send your reply.</p>}
               </div>
             )}
-          </section>
+          </details>
         )}
 
-        {(notes.length > 0 || reviewSummary) && (
+        {progress.length > 0 && (
           <section className="block">
             <h2>Progress from Claude</h2>
             <ul className="progress">
-              {d.progress.map((p) => (
+              {progress.map((p) => (
                 <li key={p.id} className={p.kind === 'review_summary' ? 'summary' : ''}>
                   <span className="muted small">
                     {when(p.created_at)}
@@ -533,7 +616,7 @@ export function TaskDetailPage({ id }: { id: number }) {
                 </li>
               ))}
             </ul>
-            <SectionHelper taskId={task.id} section="progress" />
+            {!summaryOnTop && <SectionHelper taskId={task.id} section="progress" />}
           </section>
         )}
 

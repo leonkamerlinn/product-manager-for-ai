@@ -11,6 +11,7 @@ import { TaskBoard } from './TaskBoard.tsx';
 import { columnCounts } from '../board.ts';
 import { LoadError, RefreshNotice } from '../components/LoadState.tsx';
 import { usePageTitle } from '../title.ts';
+import { turn } from '../turn.ts';
 
 type Filter = 'all' | 'issue' | 'feature';
 type View = 'list' | 'board';
@@ -26,12 +27,8 @@ function storedView(): View {
 }
 
 const GROUPS: { title: string; match: (t: TaskSummary) => boolean }[] = [
-  { title: 'Needs you', match: (t) => (t.status === 'waiting_for_me' || t.status === 'needs_review') && !t.checking },
-  {
-    title: 'With Claude',
-    match: (t) =>
-      ['planning', 'plan_accepted', 'in_progress'].includes(t.status) || (t.status === 'draft' && !!t.released) || t.checking,
-  },
+  { title: 'Needs you', match: (t) => turn(t, t.checking) === 'you' },
+  { title: 'With Claude', match: (t) => turn(t, t.checking) === 'claude' },
   { title: 'Drafts', match: (t) => t.status === 'draft' && !t.released },
   { title: 'Done', match: (t) => t.status === 'done' },
   { title: 'Closed', match: (t) => t.status === 'closed' },

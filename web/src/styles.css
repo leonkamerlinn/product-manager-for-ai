@@ -897,14 +897,71 @@ textarea:focus {
 .task-head h1 {
   overflow-wrap: anywhere;
 }
-.status-line {
+/* What the task needs, right under its title. Amber: your turn. Violet: with Claude. */
+.callout {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-left-width: 4px;
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.callout p {
   margin: 0;
+}
+.callout-who {
+  margin-right: 8px;
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+.callout-you {
+  background: var(--you-soft);
+  border-color: var(--you-soft);
+  border-left-color: var(--you);
+}
+.callout-you .callout-who {
+  color: var(--you);
+}
+.callout-claude {
+  background: var(--claude-soft);
+  border-color: var(--claude-soft);
+  border-left-color: var(--claude);
+}
+.callout-claude .callout-who {
+  color: var(--claude);
+}
+/* Tags, priority and Close on one line. Whatever opens (the tag picker, the close form) takes a line of its own. */
+.task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 22px;
+}
+.task-meta .prio-editor {
+  margin: 0;
+}
+.task-meta .tag-editor:has(.tag-picker) {
+  flex-basis: 100%;
+}
+.task-meta .close-link {
+  margin-left: auto;
   color: var(--muted);
+}
+.task-meta .close-link:hover {
+  color: var(--danger);
 }
 .draft-actions {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+}
+.draft-actions .error {
+  flex-basis: 100%;
+  margin: 0;
 }
 .close-form {
   flex-basis: 100%;
@@ -927,12 +984,32 @@ textarea:focus {
 .block > h2 {
   margin-bottom: 10px;
 }
+/* The plan folds away once it is accepted: its heading is the handle. */
+.plan > summary {
+  cursor: pointer;
+}
+.plan > summary h2 {
+  display: inline;
+}
+.plan[open] > summary {
+  margin-bottom: 10px;
+}
 .plan-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+}
+.plan-head {
+  margin-bottom: 12px;
+}
+.plan-head p {
+  margin: 0;
+}
+/* What Claude did, while you review: the same green as a review summary in the progress list. */
+.claude-did {
+  border-left: 4px solid var(--go);
 }
 .revs {
   display: flex;
