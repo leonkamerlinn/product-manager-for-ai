@@ -88,6 +88,7 @@ Unsent answers and comments, and helper conversations, are never part of anythin
 - **Grouping:** source, level, where, and the message's first line with digits replaced by `#`. A repeat bumps the count, and a resolved group that repeats reopens as "came back".
 - **Live updates:** problems go out on `/api/events` as `{"type":"problems"}`. Only the header count and the Problems page listen for them, and only a new or returning group notifies, at most every 5 seconds. A page whose load is refused therefore can't reload itself into a loop.
 - **Claude's last call:** two stamps in `app_meta`. One is written once a request is past the bearer check (`noteClaudeCall`). The other is written when a bearer token was refused (`noteRefusedCall`). Neither notifies.
+- **Per project:** `noteClaudeCall` also stamps `claude_last_call:<project>` when the call names a project (`project`, or `name` for `register_project`) or a task (`task_id`, resolved with `projectNameOfTask`). `GET /api/projects` returns it as `claude_last_call_at`. The web app re-reads projects every 60 seconds while the tab is visible, and `web/src/presence.ts` turns the stamp and the number of tasks waiting for Claude into the "Claude is connected" line. `wait_for_activity` returns after at most 110 seconds, so a working Claude calls at least every two minutes: 3 minutes without a call means it isn't waiting on this project.
 
 ## Waiting
 

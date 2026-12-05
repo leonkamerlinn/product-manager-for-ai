@@ -1751,6 +1751,11 @@ textarea:focus {
   .signout {
     order: 3;
   }
+  /* A narrow desktop window: the switch goes after the projects. (Phones don't show it.) */
+  .notify-switch,
+  .notify-blocked {
+    order: 3;
+  }
   .row {
     grid-template-columns: 1fr auto;
     gap: 6px 10px;
