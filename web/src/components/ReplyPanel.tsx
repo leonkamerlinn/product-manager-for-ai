@@ -18,19 +18,32 @@ export function pendingCheck(d: TaskDetail): Message | null {
   return d.checks.some((c) => c.message_id === last.id) ? null : last;
 }
 
-interface Props {
-  detail: TaskDetail;
-  /** The task has test steps waiting for the user's results. */
-  testing?: boolean;
-  /** Saves any answer or result still being typed, so the preview includes it. */
-  flush: () => Promise<void>;
+/** The reply being prepared. The panel and the phone's reply bar both drive it. */
+export interface Reply {
+  /** The kind of the open preview. */
+  kind: MessageKind | null;
+  preview: Preview | null;
+  notice: string | null;
+  error: string | null;
+  busy: boolean;
+  /** What to say after a send. */
+  sent: string | null;
+  autoDone: boolean;
+  setAutoDone: (allow: boolean) => void;
+  /** Saves what is being typed, then shows the exact text that would go to Claude. */
+  open: (kind: MessageKind) => Promise<void>;
+  /** Closes the preview: keep editing. */
+  cancel: () => void;
+  send: () => Promise<void>;
+  markDone: () => Promise<void>;
 }
 
 /**
  * The reply to Claude. Every send goes through a preview of the exact text,
  * and the server refuses the send if that text changed after you saw it.
+ * `flush` saves any answer, result or comment still being typed, so the preview includes it.
  */
-export function ReplyPanel({ detail, testing = false, flush }: Props) {
+export function useReply(detail: TaskDetail, { testing, flush }: { testing: boolean; flush: () => Promise<void> }): Reply {
   const { task } = detail;
   const [kind, setKind] = useState<MessageKind | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -110,30 +123,34 @@ export function ReplyPanel({ detail, testing = false, flush }: Props) {
 
   async function markDone() {
     setBusy(true);
+    setError(null);
     try {
-      if (testing) {
-        // Results still unsent never reach Claude once the task is done, so ask first.
-        await flush();
-        const fresh = await api.task(task.id);
-        const latest = Math.max(0, ...fresh.tests.map((s) => s.round));
-        // Failures, skips, notes and screenshots Claude would never see.
-        const unseen = fresh.tests.filter(
-          (s) =>
-            s.round === latest &&
-            !s.sent_message_id &&
-            (s.result?.outcome === 'fail' ||
-              s.result?.outcome === 'skip' ||
-              !!s.result?.note.trim() ||
-              fresh.reply_images.some((i) => i.step_id === s.id)),
-        ).length;
-        if (
-          unseen &&
-          !window.confirm(
-            `${unseen} step${unseen === 1 ? ' has' : 's have'} results you haven't sent (failures, skips, notes or screenshots). Mark it done anyway? Claude won't see them.`,
-          )
-        ) {
-          return;
-        }
+      // Results and comments still unsent never reach Claude once the task is done, so ask first.
+      await flush();
+      const fresh = await api.task(task.id);
+      const latest = Math.max(0, ...fresh.tests.map((s) => s.round));
+      // Failures, skips, notes and screenshots Claude would never see.
+      const unseen = testing
+        ? fresh.tests.filter(
+            (s) =>
+              s.round === latest &&
+              !s.sent_message_id &&
+              (s.result?.outcome === 'fail' ||
+                s.result?.outcome === 'skip' ||
+                !!s.result?.note.trim() ||
+                fresh.reply_images.some((i) => i.step_id === s.id)),
+          ).length
+        : 0;
+      const comments = fresh.comments.filter((c) => !c.sent_message_id).length;
+      const unsent = [
+        unseen ? `${unseen} step${unseen === 1 ? ' has' : 's have'} results you haven't sent (failures, skips, notes or screenshots)` : '',
+        comments ? `${unseen ? 'you have ' : 'You have '}${comments} comment${comments === 1 ? '' : 's'} you haven't sent` : '',
+      ].filter(Boolean);
+      if (
+        unsent.length &&
+        !window.confirm(`${unsent.join(', and ')}. Mark it done anyway? Claude won't see ${unseen + comments === 1 ? 'it' : 'them'}.`)
+      ) {
+        return;
       }
       await api.done(task.id);
     } catch (e) {
@@ -143,10 +160,32 @@ export function ReplyPanel({ detail, testing = false, flush }: Props) {
     }
   }
 
+  function cancel() {
+    setKind(null);
+    setPreview(null);
+  }
+
+  return { kind, preview, notice, error, busy, sent, autoDone, setAutoDone, open, cancel, send, markDone };
+}
+
+interface Props {
+  detail: TaskDetail;
+  /** The task has test steps waiting for the user's results. */
+  testing?: boolean;
+  /** Something is typed in the comment box: it goes out with the reply. */
+  typed: boolean;
+  /** Comments the user deleted, which no longer count as something to send. */
+  hidden: ReadonlySet<number>;
+  reply: Reply;
+}
+
+export function ReplyPanel({ detail, testing = false, typed, hidden, reply }: Props) {
+  const { task } = detail;
+  const { kind, preview, notice, error, busy, sent, autoDone, setAutoDone, open, send, markDone } = reply;
   // While Claude plans or builds, the reply is a message: it doesn't change the task's status.
   const working = task.status === 'planning' || task.status === 'plan_accepted' || task.status === 'in_progress';
   const canReply = task.status === 'waiting_for_me' || task.status === 'needs_review' || working;
-  const drafts = detail.comments.filter((c) => !c.sent_message_id).length;
+  const hasMessage = typed || detail.comments.some((c) => !c.sent_message_id && !hidden.has(c.id));
   const checking = !!pendingCheck(detail);
   const isCheck = kind === 'check' || kind === 'check_done';
 
@@ -169,7 +208,7 @@ export function ReplyPanel({ detail, testing = false, flush }: Props) {
               </button>
             </>
           ) : working ? (
-            <button type="button" className="button primary" disabled={busy || !drafts} onClick={() => open('note')}>
+            <button type="button" className="button primary" disabled={busy || !hasMessage} onClick={() => open('note')}>
               Send to Claude
             </button>
           ) : (
@@ -186,8 +225,8 @@ export function ReplyPanel({ detail, testing = false, flush }: Props) {
             </>
           )}
           <p className="muted small">
-            {working && !drafts
-              ? 'To answer Claude or tell it something while it works: write under Message Claude, press Add to message, then Send to Claude.'
+            {working && !hasMessage
+              ? 'To answer Claude or tell it something while it works, write under Message Claude.'
               : checking
                 ? "Claude hasn't answered your last check yet. You can still mark it done or request changes."
                 : "You'll see the exact message before anything is sent."}
@@ -236,14 +275,7 @@ export function ReplyPanel({ detail, testing = false, flush }: Props) {
             <button type="button" className="button primary" disabled={busy || preview.blockers.length > 0} onClick={send}>
               {kind === 'accept' ? 'Accept and send' : 'Send to Claude'}
             </button>
-            <button
-              type="button"
-              className="button"
-              onClick={() => {
-                setKind(null);
-                setPreview(null);
-              }}
-            >
+            <button type="button" className="button" onClick={reply.cancel}>
               Keep editing
             </button>
           </div>

@@ -29,6 +29,11 @@ export function QuestionCard({ taskId, question: q, editable, value, onChange }:
       {q.recommendation && (
         <p className="q-rec">
           <span className="muted">Claude recommends:</span> {q.recommendation}
+          {editable && value.trim() !== q.recommendation.trim() && (
+            <button type="button" className="linkish q-use" onClick={() => onChange(q.recommendation!)}>
+              Use this
+            </button>
+          )}
         </p>
       )}
       {editable && q.options.length > 0 && (

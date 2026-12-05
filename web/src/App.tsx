@@ -152,7 +152,8 @@ export function App() {
         {route.page === 'project' && <TaskList project={route.project} />}
         {route.page === 'new' && <TaskForm project={route.project} kind={route.kind} />}
         {route.page === 'edit' && <TaskForm taskId={route.id} />}
-        {route.page === 'task' && <TaskDetailPage id={route.id} />}
+        {/* Keyed: what is being typed on one task must not carry over to the next. */}
+        {route.page === 'task' && <TaskDetailPage key={route.id} id={route.id} />}
         {route.page === 'problems' && <ProblemsPage />}
       </main>
     </div>

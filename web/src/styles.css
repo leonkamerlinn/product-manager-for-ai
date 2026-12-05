@@ -1298,6 +1298,17 @@ textarea:focus {
 .q-answer {
   margin: 0;
 }
+/* "Use this" after Claude's recommendation. */
+.q-use {
+  margin-left: 8px;
+  font-size: 0.88rem;
+  white-space: nowrap;
+}
+.questions > .button {
+  justify-self: start;
+  white-space: normal;
+  text-align: left;
+}
 .options {
   display: flex;
   gap: 6px;
@@ -1526,6 +1537,13 @@ textarea:focus {
 }
 .draft-comments p {
   white-space: pre-wrap;
+}
+/* A deleted comment, while it can still be brought back. */
+.draft-comments > li.comment-deleted {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  font-size: 0.9rem;
 }
 .row-actions {
   display: flex;

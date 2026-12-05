@@ -6,15 +6,15 @@ import { TagList, TagPicker, toggleTag } from '../components/Tags.tsx';
 import { Markdown, when } from '../components/Markdown.tsx';
 import { QuestionCard } from '../components/QuestionCard.tsx';
 import { SectionHelper } from '../components/HelperPanel.tsx';
-import { pendingCheck, ReplyPanel } from '../components/ReplyPanel.tsx';
-import { Comments } from '../components/Comments.tsx';
+import { pendingCheck, ReplyPanel, useReply } from '../components/ReplyPanel.tsx';
+import { Comments, useCommentDraft } from '../components/Comments.tsx';
 import { ImageStrip } from '../components/ImageStrip.tsx';
 import { currentSteps, TestChecklist, useResultDrafts } from '../components/TestChecklist.tsx';
 import { GitLine } from '../components/Git.tsx';
 import { LoadError, RefreshNotice } from '../components/LoadState.tsx';
 import { usePageTitle } from '../title.ts';
 import { turn, type Turn } from '../turn.ts';
-import type { ClaudeView, MessageKind, Priority, RelatedTask, RevisionDetail, Status, Tag, TaskDetail } from '../../../server/domain/types.ts';
+import type { ClaudeView, MessageKind, Priority, RelatedTask, RevisionDetail, Status, Tag, TaskDetail, TaskPage } from '../../../server/domain/types.ts';
 
 function explain(d: TaskDetail): string {
   const { task } = d;
@@ -377,18 +377,34 @@ function CloseTask({ taskId }: { taskId: number }) {
 
 export function TaskDetailPage({ id }: { id: number }) {
   const { data: d, error, reload } = useLoad(() => api.taskPage(id), [id], 'tasks', `task:${id}`);
+  usePageTitle(d ? `#${d.task.id} ${d.task.title}` : null);
+  if (!d) return error ? <LoadError error={error} retry={() => void reload()} /> : <p className="muted">Loading…</p>;
+  return <TaskView d={d} refreshError={error} />;
+}
+
+/** The page of a loaded task. It stays mounted while a refresh fails, so nothing being typed is lost. */
+function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | null }) {
+  const { task } = d;
   const answers = useAnswerDrafts();
   const results = useResultDrafts();
+  const comment = useCommentDraft(task.id, d.comments);
   const [selectedRev, setSelectedRev] = useState<number | null>(null);
   const [view, setView] = useState<ClaudeView | null>(null);
   // The plan block is open while the plan is being written or waits for you, and closed after.
   // Opening or closing it by hand holds until the status changes.
   const [planToggle, setPlanToggle] = useState<{ status: Status; open: boolean } | null>(null);
-  usePageTitle(d ? `#${d.task.id} ${d.task.title}` : null);
+  // While there are steps to test, they come right after the description: they are what the page asks of you.
+  const testing = task.status === 'needs_review' && currentSteps(d).length > 0;
+  const reply = useReply(d, {
+    testing,
+    // Everything still being typed, saved before a preview or a send so the text includes it.
+    flush: async () => {
+      await answers.flush();
+      await results.flush();
+      await comment.flush();
+    },
+  });
 
-  if (!d) return error ? <LoadError error={error} retry={() => void reload()} /> : <p className="muted">Loading…</p>;
-
-  const { task } = d;
   const latest = d.revisions.at(-1);
   const rev: RevisionDetail | undefined = d.revisions.find((r) => r.number === selectedRev) ?? latest;
   const editable = rev?.state === 'open' && task.status === 'waiting_for_me';
@@ -402,16 +418,16 @@ export function TaskDetailPage({ id }: { id: number }) {
     task.status === 'waiting_for_me' && latest
       ? latest.questions.filter((q) => !(answers.local[q.id] ?? q.answer?.text ?? '').trim())
       : [];
+  /** Open questions Claude gave a recommendation for: one button can answer them all. */
+  const recommended = openQuestions.filter((q) => q.recommendation?.trim());
   const canClose = task.status === 'draft' ? d.by_claude : task.status !== 'done' && task.status !== 'closed';
-  // While there are steps to test, they come right after the description: they are what the page asks of you.
-  const testing = task.status === 'needs_review' && currentSteps(d).length > 0;
   const working = task.status === 'planning' || task.status === 'plan_accepted' || task.status === 'in_progress';
   const commentBox = working
     ? {
         label: 'Message Claude',
         placeholder: 'Answer Claude, or tell it something while it works',
         addLabel: 'Add to message',
-        footer: 'Press Add to message, then Send to Claude. Until then, only you can see it.',
+        footer: 'Only you can see it until you press Send to Claude.',
       }
     : task.status === 'waiting_for_me'
       ? { label: 'Comments on the plan', placeholder: 'A question for Claude, or what should change' }
@@ -440,7 +456,7 @@ export function TaskDetailPage({ id }: { id: number }) {
   return (
     <div className="task-page">
       <div className="task-main">
-        {error && <RefreshNotice error={error} />}
+        {refreshError && <RefreshNotice error={refreshError} />}
         <a className="back" href={href.project(d.project.name)}>
           {d.project.name}
         </a>
@@ -581,6 +597,17 @@ export function TaskDetailPage({ id }: { id: number }) {
             {rev.questions.length > 0 && (
               <div className="questions">
                 <h3>Questions from Claude</h3>
+                {editable && recommended.length >= 2 && (
+                  <button
+                    type="button"
+                    className="button small"
+                    onClick={() => recommended.forEach((q) => answers.change(q.id, q.recommendation!))}
+                  >
+                    {recommended.length === openQuestions.length
+                      ? `Answer the ${recommended.length} open questions with Claude's recommendations`
+                      : `Answer ${recommended.length} of the ${openQuestions.length} open questions with Claude's recommendations`}
+                  </button>
+                )}
                 {rev.questions.map((q) => (
                   <QuestionCard
                     key={q.id}
@@ -638,17 +665,8 @@ export function TaskDetailPage({ id }: { id: number }) {
       </div>
 
       <aside className="task-side">
-        <ReplyPanel
-          detail={d}
-          testing={testing}
-          flush={async () => {
-            await answers.flush();
-            await results.flush();
-          }}
-        />
-        {/* One element for every status that takes comments: Claude can change the status while you
-            type, and a remount would lose the text you haven't added yet. */}
-        {commentBox && <Comments taskId={task.id} comments={d.comments} images={d.reply_images} {...commentBox} />}
+        <ReplyPanel detail={d} testing={testing} typed={!!comment.text.trim()} hidden={comment.hidden} reply={reply} />
+        {commentBox && <Comments draft={comment} comments={d.comments} images={d.reply_images} {...commentBox} />}
         {d.messages.length > 0 && (
           <section className="sent">
             <h2>Sent to Claude</h2>

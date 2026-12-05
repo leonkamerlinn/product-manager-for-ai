@@ -39,11 +39,14 @@ async function call<T>(
   body?: unknown,
   headers?: Record<string, string>,
   signal?: AbortSignal,
+  /** Lets the request finish after the page is gone. */
+  keepalive?: boolean,
 ): Promise<T> {
   const isRaw = body instanceof Blob;
   const res = await fetch(`/api${path}`, {
     method,
     signal,
+    keepalive,
     headers: isRaw ? headers : body !== undefined ? { 'content-type': 'application/json' } : undefined,
     body: isRaw ? body : body !== undefined ? JSON.stringify(body) : undefined,
   });
@@ -110,7 +113,8 @@ export const api = {
     call<{ answer: Answer | null }>('PUT', `/questions/${questionId}/answer`, { text }),
   addComment: (taskId: number, body: string) => call<Comment>('POST', `/tasks/${taskId}/comments`, { body }),
   updateComment: (id: number, body: string) => call<Comment>('PATCH', `/comments/${id}`, { body }),
-  deleteComment: (id: number) => call<void>('DELETE', `/comments/${id}`),
+  deleteComment: (id: number, opts?: { keepalive?: boolean }) =>
+    call<void>('DELETE', `/comments/${id}`, undefined, undefined, undefined, opts?.keepalive),
   preview: (taskId: number, kind: MessageKind) => call<Preview>('GET', `/tasks/${taskId}/preview?kind=${kind}`),
   send: (taskId: number, kind: MessageKind, hash: string, autoDone?: boolean) =>
     call<Message>('POST', `/tasks/${taskId}/send`, { kind, hash, auto_done: autoDone }),
