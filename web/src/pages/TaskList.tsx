@@ -9,6 +9,7 @@ import { BranchTag, PrLink } from '../components/Git.tsx';
 import { TAG_INFO, TAGS, type Tag } from '../../../server/domain/types.ts';
 import { TaskBoard } from './TaskBoard.tsx';
 import { columnCounts } from '../board.ts';
+import { LoadError, RefreshNotice } from '../components/LoadState.tsx';
 
 type Filter = 'all' | 'issue' | 'feature';
 type View = 'list' | 'board';
@@ -36,7 +37,7 @@ const GROUPS: { title: string; match: (t: TaskSummary) => boolean }[] = [
 ];
 
 export function TaskList({ project }: { project: string }) {
-  const { data: tasks, error } = useLoad(() => api.tasks(project), [project]);
+  const { data: tasks, error, reload } = useLoad(() => api.tasks(project), [project], 'tasks', `tasks:${project}`);
   const [filter, setFilter] = useState<Filter>('all');
   const [tag, setTag] = useState<Tag | null>(null);
   const [area, setArea] = useState<string | null>(null);
@@ -54,8 +55,7 @@ export function TaskList({ project }: { project: string }) {
     }
   }
 
-  if (error) return <p className="error">{error}</p>;
-  if (!tasks) return <p className="muted">Loading…</p>;
+  if (!tasks) return error ? <LoadError error={error} retry={() => void reload()} /> : <p className="muted">Loading…</p>;
 
   const areas = new Map<string, number>();
   for (const t of tasks) {
@@ -91,6 +91,7 @@ export function TaskList({ project }: { project: string }) {
 
   return (
     <section className="list-page">
+      {error && <RefreshNotice error={error} />}
       <div className="list-head">
         <h1>{project}</h1>
         <div className="view-switch" role="group" aria-label="View">

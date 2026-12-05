@@ -156,6 +156,20 @@ pre {
 .problems-link {
   margin-left: auto;
 }
+/* The live-update stream is down. It takes the right edge, and Problems follows it. */
+.reconnecting {
+  margin-left: auto;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--you-soft);
+  color: var(--you);
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.reconnecting + .problems-link {
+  margin-left: 0;
+}
 .signout {
   margin: 0;
 }
@@ -435,6 +449,18 @@ textarea:focus {
 }
 .filters-empty {
   margin-top: 24px;
+}
+/* A page that couldn't refresh, or couldn't load at all. */
+.refresh-notice {
+  margin: 0 0 14px;
+}
+.load-error {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+}
+.load-error p {
+  margin: 0;
 }
 .group-head {
   display: flex;

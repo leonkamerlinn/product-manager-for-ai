@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, useLoad, type AppConfig } from './api.ts';
+import { api, useConnected, useLoad, type AppConfig } from './api.ts';
 import { TaskList } from './pages/TaskList.tsx';
 import { TaskForm } from './pages/TaskForm.tsx';
 import { TaskDetailPage } from './pages/TaskDetail.tsx';
@@ -59,7 +59,7 @@ export function lastProject(): string | null {
 
 export function App() {
   const [route, setRoute] = useState<Route>(() => parse(window.location.hash));
-  const { data: projects } = useLoad(() => api.projects(), []);
+  const { data: projects } = useLoad(() => api.projects(), [], 'tasks', 'projects');
   const { data: problems } = useLoad(() => api.problemSummary(), [], 'problems');
   const openErrors = problems?.open_errors ?? 0;
   const [config, setConfig] = useState<AppConfig | null>(null);
@@ -86,6 +86,18 @@ export function App() {
     window.location.replace(href.project(target.name));
   }, [route, projects]);
 
+  // The live-update stream is down: say so once it has been a moment, not on every blip.
+  const connected = useConnected();
+  const [reconnecting, setReconnecting] = useState(false);
+  useEffect(() => {
+    if (connected) {
+      setReconnecting(false);
+      return;
+    }
+    const t = setTimeout(() => setReconnecting(true), 3000);
+    return () => clearTimeout(t);
+  }, [connected]);
+
   const totalNeedsYou = projects?.reduce((n, p) => n + p.needs_you, 0) ?? 0;
   useEffect(() => {
     document.title = totalNeedsYou ? `(${totalNeedsYou}) Plan desk` : 'Plan desk';
@@ -110,6 +122,11 @@ export function App() {
               </a>
             ))}
           </nav>
+        )}
+        {reconnecting && (
+          <span className="reconnecting" role="status">
+            Reconnecting…
+          </span>
         )}
         <a
           href={href.problems}

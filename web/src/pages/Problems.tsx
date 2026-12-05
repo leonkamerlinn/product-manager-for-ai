@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, useLoad, type Problem, type ProblemFilter, type ProblemSummary, type ProjectSummary } from '../api.ts';
 import { go, href, lastProject } from '../App.tsx';
 import { ago, when } from '../time.ts';
+import { LoadError, RefreshNotice } from '../components/LoadState.tsx';
 
 const FILTERS: { key: ProblemFilter; label: string; empty: string }[] = [
   { key: 'open', label: 'Open', empty: 'Nothing has gone wrong.' },
@@ -20,7 +21,7 @@ const SOURCE: Record<Problem['source'], string> = {
 
 export function ProblemsPage() {
   const [filter, setFilter] = useState<ProblemFilter>('open');
-  const { data: rows, error, reload } = useLoad(() => api.problems(filter), [filter], 'problems');
+  const { data: rows, error, reload } = useLoad(() => api.problems(filter), [filter], 'problems', `problems:${filter}`);
   const { data: summary, reload: reloadSummary } = useLoad(() => api.problemSummary(), [], 'problems');
   const { data: projects } = useLoad(() => api.projects(), []);
   const [busy, setBusy] = useState(false);
@@ -77,7 +78,7 @@ export function ProblemsPage() {
         )}
       </div>
 
-      {error && <p className="error">{error}</p>}
+      {error && (rows ? <RefreshNotice error={error} /> : <LoadError error={error} retry={() => void reload()} />)}
       {actionError && <p className="error">{actionError}</p>}
       {!rows && !error && <p className="muted">Loading…</p>}
       {rows && rows.length === 0 && (

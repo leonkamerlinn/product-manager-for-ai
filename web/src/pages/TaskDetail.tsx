@@ -11,6 +11,7 @@ import { Comments } from '../components/Comments.tsx';
 import { ImageStrip } from '../components/ImageStrip.tsx';
 import { currentSteps, TestChecklist, useResultDrafts } from '../components/TestChecklist.tsx';
 import { GitLine } from '../components/Git.tsx';
+import { LoadError, RefreshNotice } from '../components/LoadState.tsx';
 import type { ClaudeView, MessageKind, Priority, RelatedTask, RevisionDetail, Tag, TaskDetail } from '../../../server/domain/types.ts';
 
 function explain(d: TaskDetail): string {
@@ -320,14 +321,13 @@ function CloseTask({ taskId }: { taskId: number }) {
 }
 
 export function TaskDetailPage({ id }: { id: number }) {
-  const { data: d, error } = useLoad(() => api.taskPage(id), [id]);
+  const { data: d, error, reload } = useLoad(() => api.taskPage(id), [id], 'tasks', `task:${id}`);
   const answers = useAnswerDrafts();
   const results = useResultDrafts();
   const [selectedRev, setSelectedRev] = useState<number | null>(null);
   const [view, setView] = useState<ClaudeView | null>(null);
 
-  if (error) return <p className="error">{error}</p>;
-  if (!d) return <p className="muted">Loading…</p>;
+  if (!d) return error ? <LoadError error={error} retry={() => void reload()} /> : <p className="muted">Loading…</p>;
 
   const { task } = d;
   const latest = d.revisions.at(-1);
@@ -359,6 +359,7 @@ export function TaskDetailPage({ id }: { id: number }) {
   return (
     <div className="task-page">
       <div className="task-main">
+        {error && <RefreshNotice error={error} />}
         <a className="back" href={href.project(d.project.name)}>
           {d.project.name}
         </a>

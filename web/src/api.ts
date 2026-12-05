@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Lru, retryDelay } from './load.ts';
 import type {
   Answer,
   Attachment,
@@ -163,6 +164,16 @@ function kindOf(data: string): LiveKind {
   }
 }
 
+// Whether the event stream is up. While it is down the pages may be out of date.
+let connected = true;
+const connectionListeners = new Set<() => void>();
+
+function setConnected(next: boolean) {
+  if (connected === next) return;
+  connected = next;
+  connectionListeners.forEach((fn) => fn());
+}
+
 function ensureSource() {
   if (source) return;
   source = new EventSource('/api/events');
@@ -170,10 +181,24 @@ function ensureSource() {
     const kind = kindOf(e.data);
     listeners.forEach((l) => l.kind === kind && l.fn());
   };
-  source.onerror = () => {
-    // EventSource reconnects by itself; refresh everything once it is back.
-    source!.onopen = () => listeners.forEach((l) => l.fn());
+  // EventSource reconnects by itself; refresh everything once it is back.
+  source.onerror = () => setConnected(false);
+  source.onopen = () => {
+    const wasDown = !connected;
+    setConnected(true);
+    if (wasDown) listeners.forEach((l) => l.fn());
   };
+}
+
+/** False while the live-update stream is down (the server restarting, the network gone). */
+export function useConnected(): boolean {
+  return useSyncExternalStore(
+    (fn) => {
+      connectionListeners.add(fn);
+      return () => connectionListeners.delete(fn);
+    },
+    () => connected,
+  );
 }
 
 /** Calls `onChange` (debounced) whenever something of this kind changes on the server. */
@@ -198,25 +223,81 @@ export function useLive(onChange: () => void, kind: LiveKind = 'tasks') {
   }, [kind]);
 }
 
-/** Loads data, reloads on server changes. */
-export function useLoad<T>(load: () => Promise<T>, deps: unknown[], kind: LiveKind = 'tasks') {
-  const [data, setData] = useState<T | null>(null);
+// The last results by cache key, so a page you have already seen opens at once.
+const cache = new Lru<unknown>(30);
+
+/** A load worth trying again by itself: the network or the server failed, not a refusal. */
+function worthRetrying(e: unknown): boolean {
+  return !(e instanceof ApiError) || e.status >= 500;
+}
+
+/**
+ * Loads data, reloads on server changes.
+ * - A failed reload keeps the data it had and sets `error`; a network or server failure is tried
+ *   again (3 s, 10 s, then every 30 s, and when the browser is back online). A refusal isn't, so
+ *   a page whose load is refused can't reload itself into a loop.
+ * - Only "not found" drops the data.
+ * - With a `cacheKey`, the last result for that key shows while the fresh one loads.
+ */
+export function useLoad<T>(load: () => Promise<T>, deps: unknown[], kind: LiveKind = 'tasks', cacheKey?: string) {
+  const cached = () => (cacheKey ? ((cache.get(cacheKey) as T | undefined) ?? null) : null);
+  const [data, setData] = useState<T | null>(cached);
   const [error, setError] = useState<string | null>(null);
   const loadRef = useRef(load);
   loadRef.current = load;
-  const reload = () =>
-    loadRef
-      .current()
-      .then((d) => {
+  const keyRef = useRef(cacheKey);
+  keyRef.current = cacheKey;
+  // Each change of deps (and the unmount) starts a new generation: an answer for an older one is dropped.
+  const generation = useRef(0);
+  const retry = useRef<{ timer?: ReturnType<typeof setTimeout>; attempt: number }>({ attempt: 0 });
+
+  const reload = (): Promise<void> => {
+    const mine = generation.current;
+    const key = keyRef.current;
+    clearTimeout(retry.current.timer);
+    return loadRef.current().then(
+      (d) => {
+        if (mine !== generation.current) return;
+        if (key) cache.set(key, d);
+        retry.current.attempt = 0;
         setData(d);
         setError(null);
-      })
-      .catch((e: Error) => setError(e.message));
+      },
+      (e: Error) => {
+        if (mine !== generation.current) return;
+        if (e instanceof ApiError && e.status === 404) {
+          if (key) cache.delete(key);
+          setData(null);
+        }
+        setError(e.message);
+        if (worthRetrying(e)) {
+          retry.current.timer = setTimeout(() => void reload(), retryDelay(retry.current.attempt));
+          retry.current.attempt += 1;
+        }
+      },
+    );
+  };
+
   useEffect(() => {
-    setData(null);
+    generation.current += 1;
+    retry.current.attempt = 0;
+    setData(cached());
+    setError(null);
     void reload();
+    return () => {
+      generation.current += 1;
+      clearTimeout(retry.current.timer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
+
+  useEffect(() => {
+    const onOnline = () => void reload();
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useLive(() => void reload(), kind);
   return { data, error, reload };
 }
