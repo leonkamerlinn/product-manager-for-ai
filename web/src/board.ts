@@ -36,6 +36,14 @@ export function boardColumn(t: { status: Status; released: number }): ColumnKey 
 }
 
 /** How many of these tasks fall in each column. */
+/**
+ * The Closed column. It shows when the user asked for it, or when a search matches closed tasks.
+ * The board slides to it (`reveal`) only when the user asked: a search must not move the board.
+ */
+export function closedColumn(asked: boolean, searching: boolean, closedMatches: number): { shown: boolean; reveal: boolean } {
+  return { shown: asked || (searching && closedMatches > 0), reveal: asked };
+}
+
 export function columnCounts(tasks: { status: Status; released: number }[]): Record<ColumnKey, number> {
   const counts = Object.fromEntries(BOARD_COLUMNS.map((c) => [c.key, 0])) as Record<ColumnKey, number>;
   for (const t of tasks) counts[boardColumn(t)]++;

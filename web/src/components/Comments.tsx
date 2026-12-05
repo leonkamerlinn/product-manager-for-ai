@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../api.ts';
-import { hiddenComments, type Removed } from '../commentDraft.ts';
+import { hiddenComments, leftAfterAdd, type Removed } from '../commentDraft.ts';
 import { ACCEPTED_IMAGES, checkImages, ImageStrip } from './ImageStrip.tsx';
 import type { Comment, ReplyImage } from '../../../server/domain/types.ts';
 
@@ -78,7 +78,8 @@ export function useCommentDraft(taskId: number, comments: Comment[]): CommentDra
         // comment exists, so a failed upload can't lead to a second copy of it.
         const c = await api.addComment(taskId, body);
         created = true;
-        setText('');
+        // Not just '': the box stays editable while the comment is on its way.
+        setText((now) => leftAfterAdd(now, body));
         setFiles([]);
         setError(null);
         for (const f of picked) await api.uploadCommentImage(c.id, f.file);

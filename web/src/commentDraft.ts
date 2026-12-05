@@ -17,3 +17,12 @@ export function hiddenComments(
     undoable: new Set(gone.filter((c) => removed.get(c.id)!.undo).map((c) => c.id)),
   };
 }
+
+/**
+ * What stays in the comment box once `added` is saved as a comment. Usually nothing. But the box
+ * stays editable while the comment is on its way, and what was typed meanwhile must not vanish.
+ */
+export function leftAfterAdd(now: string, added: string): string {
+  if (now === added) return '';
+  return now.startsWith(added) ? now.slice(added.length).trimStart() : now;
+}

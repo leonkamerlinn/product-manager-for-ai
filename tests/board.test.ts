@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BOARD_COLUMNS, boardColumn, columnCounts } from '../web/src/board.ts';
+import { BOARD_COLUMNS, boardColumn, closedColumn, columnCounts } from '../web/src/board.ts';
 
 test('each status lands in its stage column', () => {
   assert.equal(boardColumn({ status: 'draft', released: 0 }), 'draft');
@@ -35,4 +35,12 @@ test('column counts tell the page when only closed tasks match', () => {
   assert.equal(counts.closed, 2);
   assert.equal(counts.planning, 1);
   assert.equal(counts.review, 0);
+});
+
+test('a search shows the Closed column without sliding the board to it', () => {
+  assert.deepEqual(closedColumn(false, true, 2), { shown: true, reveal: false }, 'a search that matches closed tasks');
+  assert.deepEqual(closedColumn(true, false, 0), { shown: true, reveal: true }, 'Show closed, pressed by the user');
+  assert.deepEqual(closedColumn(true, true, 2), { shown: true, reveal: true });
+  assert.deepEqual(closedColumn(false, true, 0), { shown: false, reveal: false }, 'a search with no closed match');
+  assert.deepEqual(closedColumn(false, false, 3), { shown: false, reveal: false }, 'closed tasks stay out of the way');
 });

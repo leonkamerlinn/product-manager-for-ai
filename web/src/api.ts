@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Lru, retryDelay } from './load.ts';
+import { keepStreamOpen, type LiveStream, type StreamLike } from './liveStream.ts';
 import type {
   Answer,
   Attachment,
@@ -161,7 +162,7 @@ interface Listener {
   fn: () => void;
 }
 const listeners = new Set<Listener>();
-let source: EventSource | null = null;
+let stream: LiveStream | null = null;
 
 function kindOf(data: string): LiveKind {
   try {
@@ -182,19 +183,21 @@ function setConnected(next: boolean) {
 }
 
 function ensureSource() {
-  if (source) return;
-  source = new EventSource('/api/events');
-  source.onmessage = (e: MessageEvent<string>) => {
-    const kind = kindOf(e.data);
-    listeners.forEach((l) => l.kind === kind && l.fn());
-  };
-  // EventSource reconnects by itself; refresh everything once it is back.
-  source.onerror = () => setConnected(false);
-  source.onopen = () => {
-    const wasDown = !connected;
-    setConnected(true);
-    if (wasDown) listeners.forEach((l) => l.fn());
-  };
+  if (stream) return;
+  stream = keepStreamOpen({
+    // An EventSource has everything the stream needs; only its handler types are wider.
+    open: () => new EventSource('/api/events') as unknown as StreamLike,
+    onMessage: (data) => {
+      const kind = kindOf(data);
+      listeners.forEach((l) => l.kind === kind && l.fn());
+    },
+    onState: (up) => {
+      const wasDown = !connected;
+      setConnected(up);
+      // Back after a gap: changes were missed, so refresh everything.
+      if (up && wasDown) listeners.forEach((l) => l.fn());
+    },
+  });
 }
 
 /** False while the live-update stream is down (the server restarting, the network gone). */

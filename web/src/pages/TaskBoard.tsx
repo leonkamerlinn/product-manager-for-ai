@@ -11,6 +11,8 @@ interface Props {
   /** The tasks after the page's filters, high priority first, then newest. */
   tasks: TaskSummary[];
   showClosed: boolean;
+  /** The user switched Closed on (not a search that shows it): the board slides to it. */
+  revealClosed: boolean;
   /** Done shows every task, not only the latest few. */
   allDone: boolean;
   /** Switches between the latest few and all. Left out while a search shows every match. */
@@ -23,18 +25,19 @@ interface Props {
 const DONE_SHOWN = 10;
 
 /** The project's tasks as stage columns, left to right in the order a task moves. */
-export function TaskBoard({ tasks, showClosed, allDone, onAllDone, sending, onSendAll }: Props) {
+export function TaskBoard({ tasks, showClosed, revealClosed, allDone, onAllDone, sending, onSendAll }: Props) {
   const columns = BOARD_COLUMNS.filter((c) => c.key !== 'closed' || showClosed);
   const boardRef = useRef<HTMLDivElement>(null);
-  const shownClosed = useRef(showClosed);
-  // Closed is the last column, often past the right edge: bring it into view when it is switched on.
+  const revealed = useRef(revealClosed);
+  // Closed is the last column, often past the right edge: bring it into view when the user switches
+  // it on. A search that shows it leaves the board where it is.
   useEffect(() => {
-    if (showClosed && !shownClosed.current) {
+    if (revealClosed && !revealed.current) {
       const b = boardRef.current;
       b?.scrollTo({ left: b.scrollWidth, behavior: 'smooth' });
     }
-    shownClosed.current = showClosed;
-  }, [showClosed]);
+    revealed.current = revealClosed;
+  }, [revealClosed]);
   return (
     <div ref={boardRef} className="board" role="region" aria-label="Task board" tabIndex={0}>
       {columns.map((c) => {

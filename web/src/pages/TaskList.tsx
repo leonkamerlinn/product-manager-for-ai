@@ -8,7 +8,7 @@ import { TagList } from '../components/Tags.tsx';
 import { BranchTag, PrLink } from '../components/Git.tsx';
 import { TAG_INFO, TAGS } from '../../../server/domain/types.ts';
 import { TaskBoard } from './TaskBoard.tsx';
-import { columnCounts } from '../board.ts';
+import { closedColumn, columnCounts } from '../board.ts';
 import { LoadError, RefreshNotice } from '../components/LoadState.tsx';
 import { usePageTitle } from '../title.ts';
 import { turn } from '../turn.ts';
@@ -130,7 +130,8 @@ export function TaskList({ project }: { project: string }) {
   // Inside each group and column: high priority first, then newest. Done is ordered where it is shown.
   visible.sort(byPriority);
   const closedCount = columnCounts(visible).closed;
-  const closedShown = showClosed || (searching && closedCount > 0);
+  const closedCol = closedColumn(showClosed, searching, closedCount);
+  const closedShown = closedCol.shown;
   // Every task that is with Claude, whatever the filters show.
   const withClaude = tasks.filter((t) => turn(t, t.checking) === 'claude').length;
 
@@ -254,6 +255,7 @@ export function TaskList({ project }: { project: string }) {
         <TaskBoard
           tasks={visible}
           showClosed={closedShown}
+          revealClosed={closedCol.reveal}
           allDone={open.done || searching}
           onAllDone={searching ? undefined : (all) => unfold({ done: all })}
           sending={sending}
