@@ -5,6 +5,7 @@ import { TagPicker, toggleTag } from '../components/Tags.tsx';
 import { PriorityPicker } from '../components/Status.tsx';
 import type { Attachment, Kind, Priority, Tag } from '../../../server/domain/types.ts';
 import { usePageTitle } from '../title.ts';
+import { clearDraft, loadDraft, saveDraft, type FormDraft } from '../formDraft.ts';
 
 const ACCEPTED = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 
@@ -18,11 +19,14 @@ interface Props {
 export function TaskForm(props: Props) {
   const editing = props.taskId !== undefined;
   const [project, setProject] = useState(props.project ?? '');
-  const [kind, setKind] = useState<Kind>(props.kind ?? 'issue');
-  const [title, setTitle] = useState('');
-  const [body, setBody] = useState('');
-  const [tags, setTags] = useState<Tag[]>([]);
-  const [priority, setPriority] = useState<Priority>('normal');
+  // A new task that was left half-written (a reload, a closed tab, a wrong click) comes back.
+  const [restored] = useState(() => (editing || !props.project ? null : loadDraft(props.project)));
+  const [showRestored, setShowRestored] = useState(!!restored);
+  const [kind, setKind] = useState<Kind>(restored?.kind ?? props.kind ?? 'issue');
+  const [title, setTitle] = useState(restored?.title ?? '');
+  const [body, setBody] = useState(restored?.body ?? '');
+  const [tags, setTags] = useState<Tag[]>(restored?.tags ?? []);
+  const [priority, setPriority] = useState<Priority>(restored?.priority ?? 'normal');
   const [existing, setExisting] = useState<Attachment[]>([]);
   const [files, setFiles] = useState<{ file: File; url: string }[]>([]);
   const [busy, setBusy] = useState(false);
@@ -31,6 +35,37 @@ export function TaskForm(props: Props) {
   const [byClaude, setByClaude] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   usePageTitle(editing ? 'Edit draft' : 'New task');
+
+  // Keep what is written: shortly after each change, and at once when the page or the form goes away.
+  const latest = useRef<FormDraft>({ kind, title, body, tags, priority });
+  latest.current = { kind, title, body, tags, priority };
+  const saved = useRef(false);
+  const keep = useRef(() => {});
+  keep.current = () => {
+    if (!editing && !saved.current && project) saveDraft(project, latest.current);
+  };
+  useEffect(() => {
+    const timer = setTimeout(() => keep.current(), 400);
+    return () => clearTimeout(timer);
+  }, [kind, title, body, tags, priority]);
+  useEffect(() => {
+    const now = () => keep.current();
+    window.addEventListener('pagehide', now);
+    return () => {
+      window.removeEventListener('pagehide', now);
+      now();
+    };
+  }, []);
+
+  function discard() {
+    setKind(props.kind ?? 'issue');
+    setTitle('');
+    setBody('');
+    setTags([]);
+    setPriority('normal');
+    setShowRestored(false);
+    if (project) clearDraft(project);
+  }
 
   useEffect(() => {
     if (!editing) return;
@@ -85,6 +120,9 @@ export function TaskForm(props: Props) {
       }
       for (const f of files) await api.upload(id, f.file);
       if (release) await api.release(id, true);
+      // Saved: nothing left to restore.
+      saved.current = true;
+      if (!editing && project) clearDraft(project);
       go(href.task(id));
     } catch (err) {
       setError((err as Error).message);
@@ -116,6 +154,14 @@ export function TaskForm(props: Props) {
         {editing ? 'Back to task' : project}
       </a>
       <h1>{editing ? 'Edit draft' : kind === 'issue' ? 'New issue' : 'New feature'}</h1>
+      {showRestored && (
+        <p className="notice restored" role="status">
+          Restored what you were writing.{' '}
+          <button type="button" className="linkish" onClick={discard}>
+            Discard
+          </button>
+        </p>
+      )}
 
       <div className="segmented" role="radiogroup" aria-label="Kind">
         {(['issue', 'feature'] as const).map((k) => (

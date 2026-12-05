@@ -863,6 +863,10 @@ textarea:focus {
   display: grid;
   gap: 16px;
 }
+/* A half-written new task came back after a reload. */
+.task-form .restored {
+  margin: 0;
+}
 .back {
   font-size: 0.9rem;
   text-decoration: none;
