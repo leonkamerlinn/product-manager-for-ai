@@ -986,7 +986,6 @@ textarea:focus {
   justify-items: start;
   padding: 10px 14px;
   border: 1px solid var(--line);
-  border-left-width: 4px;
   border-radius: var(--radius);
   background: var(--surface);
 }
@@ -1036,7 +1035,6 @@ textarea:focus {
 .callout-you {
   background: var(--you-soft);
   border-color: var(--you-soft);
-  border-left-color: var(--you);
 }
 .callout-you .callout-who {
   color: var(--you);
@@ -1044,7 +1042,6 @@ textarea:focus {
 .callout-claude {
   background: var(--claude-soft);
   border-color: var(--claude-soft);
-  border-left-color: var(--claude);
 }
 .callout-claude .callout-who {
   color: var(--claude);
@@ -1122,9 +1119,9 @@ textarea:focus {
 .plan-head p {
   margin: 0;
 }
-/* What Claude did, while you review: the same green as a review summary in the progress list. */
+/* What Claude did, while you review: outlined in green, like a step that passed. */
 .claude-did {
-  border-left: 4px solid var(--go);
+  border-color: color-mix(in srgb, var(--go) 45%, var(--line));
 }
 .revs {
   display: flex;
