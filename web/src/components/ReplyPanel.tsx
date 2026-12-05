@@ -1,5 +1,6 @@
 import { useEffect, useState, type Ref } from 'react';
 import { api, ApiError, type Preview } from '../api.ts';
+import { href } from '../App.tsx';
 import type { Message, MessageKind, TaskDetail } from '../../../server/domain/types.ts';
 
 const KIND_LABEL: Record<MessageKind, string> = {
@@ -153,6 +154,7 @@ export function useReply(detail: TaskDetail, { testing, flush }: { testing: bool
         return;
       }
       await api.done(task.id);
+      setSent('Marked done.');
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -177,10 +179,12 @@ interface Props {
   /** Comments the user deleted, which no longer count as something to send. */
   hidden: ReadonlySet<number>;
   reply: Reply;
+  /** Where to go once this task is answered: the project's next task that needs you, if any. Left out until known. */
+  next?: { project: string; task: { id: number; title: string } | null };
   ref?: Ref<HTMLElement>;
 }
 
-export function ReplyPanel({ detail, testing = false, typed, hidden, reply, ref }: Props) {
+export function ReplyPanel({ detail, testing = false, typed, hidden, reply, next, ref }: Props) {
   const { task } = detail;
   const { kind, preview, notice, error, busy, sent, autoDone, setAutoDone, open, send, markDone } = reply;
   // While Claude plans or builds, the reply is a message: it doesn't change the task's status.
@@ -194,6 +198,17 @@ export function ReplyPanel({ detail, testing = false, typed, hidden, reply, ref 
     <section className="reply" aria-label="Reply to Claude" ref={ref}>
       <h2>Reply to Claude</h2>
       {sent && <p className="ok">{sent}</p>}
+      {sent && next && (
+        <p className="reply-next">
+          {next.task ? (
+            <>
+              Next: <a href={href.task(next.task.id)}>#{next.task.id} {next.task.title}</a>
+            </>
+          ) : (
+            `Nothing else needs you in ${next.project}.`
+          )}
+        </p>
+      )}
 
       {!canReply && !sent && <p className="muted">Nothing to send right now.</p>}
 

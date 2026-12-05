@@ -8,6 +8,7 @@ import type { Kind } from '../../server/domain/types.ts';
 import { useScrollRestoration } from './scroll.ts';
 import { setNeedsYouCount } from './title.ts';
 import { ProjectsContext } from './projects.ts';
+import { allowNotifications, needsYouText, notifySupported, notifyWanted, setFavicon, shouldNotify, showNotification, storeNotify } from './notify.ts';
 
 export type Route =
   | { page: 'home' }
@@ -122,6 +123,35 @@ export function App() {
   const totalNeedsYou = projects?.reduce((n, p) => n + p.needs_you, 0) ?? 0;
   useEffect(() => setNeedsYouCount(totalNeedsYou), [totalNeedsYou]);
 
+  // Outside the page: a dot on the tab's icon while anything needs you, and, when switched on,
+  // a desktop notification when the count rises while the tab is in the background.
+  const [canNotify] = useState(notifySupported);
+  const [notifyOn, setNotifyOn] = useState(notifyWanted);
+  const [notifyBlocked, setNotifyBlocked] = useState(false);
+  const lastCount = useRef<number | null>(null);
+  useEffect(() => {
+    if (!projects) return;
+    setFavicon(totalNeedsYou > 0);
+    if (shouldNotify(lastCount.current, totalNeedsYou, document.hidden, notifyOn)) {
+      const first = projects.find((p) => p.needs_you > 0);
+      showNotification(needsYouText(projects), () => first && go(href.project(first.name)));
+    }
+    lastCount.current = totalNeedsYou;
+  }, [projects, totalNeedsYou, notifyOn]);
+
+  async function toggleNotify() {
+    setNotifyBlocked(false);
+    if (notifyOn) {
+      storeNotify(false);
+      setNotifyOn(false);
+    } else if (await allowNotifications()) {
+      storeNotify(true);
+      setNotifyOn(true);
+    } else {
+      setNotifyBlocked(true);
+    }
+  }
+
   return (
     <div className="shell">
       <header className="topbar">
@@ -155,6 +185,23 @@ export function App() {
           Problems
           {openErrors > 0 && <span className="count count-danger">{openErrors}</span>}
         </a>
+        {canNotify && (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={notifyOn}
+            className="notify-switch"
+            title="A desktop notification when a task needs you and this tab is in the background"
+            onClick={() => void toggleNotify()}
+          >
+            Notify me
+          </button>
+        )}
+        {notifyBlocked && (
+          <span className="notify-blocked" role="status">
+            Notifications are blocked for this site in the browser's settings.
+          </span>
+        )}
         {config?.publicMode && (
           <form method="post" action="/logout" className="signout">
             <button type="submit" className="linkish">

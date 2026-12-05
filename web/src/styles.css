@@ -170,6 +170,55 @@ pre {
 .reconnecting + .problems-link {
   margin-left: 0;
 }
+/* Notify me: a small switch. Shown only where desktop notifications can work. */
+.notify-switch {
+  position: relative;
+  padding: 4px 0 4px 36px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.88rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.notify-switch::before,
+.notify-switch::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  border-radius: 999px;
+}
+.notify-switch::before {
+  left: 0;
+  width: 28px;
+  height: 16px;
+  margin-top: -8px;
+  background: var(--line-strong);
+  transition: background 0.15s;
+}
+.notify-switch::after {
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  margin-top: -6px;
+  background: var(--surface);
+  transition: transform 0.15s;
+}
+.notify-switch[aria-checked='true'] {
+  color: var(--ink);
+}
+.notify-switch[aria-checked='true']::before {
+  background: var(--accent);
+}
+.notify-switch[aria-checked='true']::after {
+  transform: translateX(12px);
+}
+.notify-blocked {
+  color: var(--muted);
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
 .signout {
   margin: 0;
 }
@@ -1528,6 +1577,10 @@ textarea:focus {
 }
 .reply p {
   margin: 0;
+}
+/* Where to go after this task is answered. */
+.reply .reply-next {
+  margin-top: 6px;
 }
 .reply-actions {
   display: flex;

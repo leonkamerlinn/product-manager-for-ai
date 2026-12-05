@@ -16,7 +16,7 @@ import { GitLine } from '../components/Git.tsx';
 import { LoadError, RefreshNotice } from '../components/LoadState.tsx';
 import { reveal } from '../scroll.ts';
 import { usePageTitle } from '../title.ts';
-import { turn, type Turn } from '../turn.ts';
+import { nextNeedsYou, turn, type Turn } from '../turn.ts';
 import type { ClaudeView, MessageKind, Priority, RelatedTask, RevisionDetail, Status, Tag, TaskDetail, TaskPage } from '../../../server/domain/types.ts';
 
 function explain(d: TaskDetail): string {
@@ -674,7 +674,15 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
       </div>
 
       <aside className="task-side">
-        <ReplyPanel ref={replyPanel} detail={d} testing={testing} typed={!!comment.text.trim()} hidden={comment.hidden} reply={reply} />
+        <ReplyPanel
+          ref={replyPanel}
+          detail={d}
+          testing={testing}
+          typed={!!comment.text.trim()}
+          hidden={comment.hidden}
+          reply={reply}
+          next={siblings ? { project: d.project.name, task: nextNeedsYou(siblings, task.id) } : undefined}
+        />
         {commentBox && <Comments draft={comment} comments={d.comments} images={d.reply_images} {...commentBox} />}
         {d.messages.length > 0 && (
           <section className="sent">
