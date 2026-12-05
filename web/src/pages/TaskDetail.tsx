@@ -7,11 +7,13 @@ import { Markdown, when } from '../components/Markdown.tsx';
 import { QuestionCard } from '../components/QuestionCard.tsx';
 import { SectionHelper } from '../components/HelperPanel.tsx';
 import { pendingCheck, ReplyPanel, useReply } from '../components/ReplyPanel.tsx';
+import { ReplyBar } from '../components/ReplyBar.tsx';
 import { Comments, useCommentDraft } from '../components/Comments.tsx';
 import { ImageStrip } from '../components/ImageStrip.tsx';
 import { currentSteps, TestChecklist, useResultDrafts } from '../components/TestChecklist.tsx';
 import { GitLine } from '../components/Git.tsx';
 import { LoadError, RefreshNotice } from '../components/LoadState.tsx';
+import { reveal } from '../scroll.ts';
 import { usePageTitle } from '../title.ts';
 import { turn, type Turn } from '../turn.ts';
 import type { ClaudeView, MessageKind, Priority, RelatedTask, RevisionDetail, Status, Tag, TaskDetail, TaskPage } from '../../../server/domain/types.ts';
@@ -393,6 +395,7 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
   // The plan block is open while the plan is being written or waits for you, and closed after.
   // Opening or closing it by hand holds until the status changes.
   const [planToggle, setPlanToggle] = useState<{ status: Status; open: boolean } | null>(null);
+  const replyPanel = useRef<HTMLElement>(null);
   // While there are steps to test, they come right after the description: they are what the page asks of you.
   const testing = task.status === 'needs_review' && currentSteps(d).length > 0;
   const reply = useReply(d, {
@@ -444,7 +447,7 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
     // After the render that opens the plan.
     requestAnimationFrame(() => {
       const box = document.getElementById(`answer-${questionId}`);
-      box?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      reveal(box, 'center');
       box?.focus({ preventScroll: true });
     });
   }
@@ -665,7 +668,7 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
       </div>
 
       <aside className="task-side">
-        <ReplyPanel detail={d} testing={testing} typed={!!comment.text.trim()} hidden={comment.hidden} reply={reply} />
+        <ReplyPanel ref={replyPanel} detail={d} testing={testing} typed={!!comment.text.trim()} hidden={comment.hidden} reply={reply} />
         {commentBox && <Comments draft={comment} comments={d.comments} images={d.reply_images} {...commentBox} />}
         {d.messages.length > 0 && (
           <section className="sent">
@@ -693,6 +696,19 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
           </section>
         )}
       </aside>
+      <ReplyBar
+        detail={d}
+        testing={testing}
+        reply={reply}
+        openQuestions={openQuestions.length}
+        onOpenQuestion={() => openQuestions[0] && goToQuestion(openQuestions[0].id)}
+        onMessage={() => {
+          const box = document.getElementById('comment-box');
+          reveal(box, 'center');
+          box?.focus({ preventScroll: true });
+        }}
+        panel={replyPanel}
+      />
     </div>
   );
 }

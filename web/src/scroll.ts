@@ -3,6 +3,12 @@
 // rendered the page it belongs to.
 import { useEffect, useLayoutEffect } from 'react';
 
+/** Brings an element into view: smoothly, unless the user asked for less motion. */
+export function reveal(el: Element | null | undefined, block: ScrollLogicalPosition = 'start') {
+  const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  el?.scrollIntoView({ block, behavior: calm ? 'auto' : 'smooth' });
+}
+
 /** Scroll positions by history entry id. Lives until the page is reloaded. */
 const saved = new Map<number, number>();
 const MAX_SAVED = 200;

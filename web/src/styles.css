@@ -1568,14 +1568,50 @@ textarea:focus {
 }
 
 /* ---------- small screens ---------- */
+/* The Reply panel and the answer boxes stop below the sticky top bar when scrolled to. */
+.reply,
+.comments {
+  scroll-margin-top: 68px;
+}
+/* The task's main actions, at the bottom of a phone screen while the Reply panel is out of view. */
+.reply-bar {
+  display: none;
+}
 @media (max-width: 900px) {
   .task-page {
     grid-template-columns: 1fr;
+    /* Room for the reply bar under the last block. */
+    padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px));
   }
   .task-side {
     position: static;
     max-height: none;
     overflow: visible;
+  }
+  .reply-bar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 6;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px max(16px, env(safe-area-inset-right, 0px)) calc(10px + env(safe-area-inset-bottom, 0px))
+      max(16px, env(safe-area-inset-left, 0px));
+    background: var(--surface);
+    border-top: 1px solid var(--line-strong);
+  }
+  .reply-bar .button {
+    min-height: 44px;
+    white-space: nowrap;
+  }
+  .reply-bar-note {
+    margin-left: auto;
+    min-height: 44px;
+    font-size: 0.85rem;
+    line-height: 1.2;
+    text-align: right;
   }
 }
 @media (max-width: 600px) {
@@ -1732,6 +1768,90 @@ textarea:focus {
   }
   .problems-resolve-all {
     margin-left: 0;
+  }
+}
+
+/* ---------- phones and touch ---------- */
+/* iOS zooms the page when a field under 16px takes focus, and doesn't zoom back. This is a floor
+   that no other rule may undercut, so it is !important. */
+@media (max-width: 900px), (pointer: coarse) {
+  input:not([type='checkbox'], [type='radio']),
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+/* With viewport-fit=cover the page reaches under the notch in landscape: keep content clear of it. */
+@supports (padding: max(0px)) {
+  .topbar,
+  .main {
+    padding-left: max(var(--edge, 24px), env(safe-area-inset-left, 0px));
+    padding-right: max(var(--edge, 24px), env(safe-area-inset-right, 0px));
+  }
+}
+@media (max-width: 600px) {
+  .topbar,
+  .main {
+    --edge: 16px;
+  }
+}
+/* A finger needs 44px. Mouse users keep the compact controls. */
+@media (pointer: coarse) {
+  .button,
+  .chip,
+  .segmented button,
+  .segmented.prio-picker button,
+  .area-select {
+    min-height: 44px;
+  }
+  .chip,
+  .segmented button {
+    display: inline-flex;
+    align-items: center;
+  }
+  /* Text links that act: Edit, Delete, Remove, Undo, Use this, Close task. */
+  .row-actions .linkish,
+  .q-tools .linkish,
+  .q-use,
+  .helper .linkish,
+  .tag-editor .linkish,
+  .close-link,
+  .comment-deleted .linkish,
+  .step .linkish,
+  .thumbs button {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 6px;
+  }
+  .row-actions,
+  .q-tools {
+    gap: 4px 10px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .q-tools .linkish {
+    white-space: nowrap;
+  }
+  .callout .linkish {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+  /* The handle of a folded block: taller to tap, the same to look at. */
+  .block > summary {
+    padding: 11px 0;
+    margin: -11px 0;
+  }
+  .plan[open] > summary {
+    margin-bottom: -1px;
+  }
+  /* No double-tap zoom on controls, so a tap acts at once. */
+  button,
+  a,
+  summary,
+  label {
+    touch-action: manipulation;
   }
 }
 

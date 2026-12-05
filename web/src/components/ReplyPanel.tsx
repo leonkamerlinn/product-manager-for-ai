@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type Ref } from 'react';
 import { api, ApiError, type Preview } from '../api.ts';
 import type { Message, MessageKind, TaskDetail } from '../../../server/domain/types.ts';
 
@@ -177,9 +177,10 @@ interface Props {
   /** Comments the user deleted, which no longer count as something to send. */
   hidden: ReadonlySet<number>;
   reply: Reply;
+  ref?: Ref<HTMLElement>;
 }
 
-export function ReplyPanel({ detail, testing = false, typed, hidden, reply }: Props) {
+export function ReplyPanel({ detail, testing = false, typed, hidden, reply, ref }: Props) {
   const { task } = detail;
   const { kind, preview, notice, error, busy, sent, autoDone, setAutoDone, open, send, markDone } = reply;
   // While Claude plans or builds, the reply is a message: it doesn't change the task's status.
@@ -190,7 +191,7 @@ export function ReplyPanel({ detail, testing = false, typed, hidden, reply }: Pr
   const isCheck = kind === 'check' || kind === 'check_done';
 
   return (
-    <section className="reply" aria-label="Reply to Claude">
+    <section className="reply" aria-label="Reply to Claude" ref={ref}>
       <h2>Reply to Claude</h2>
       {sent && <p className="ok">{sent}</p>}
 
