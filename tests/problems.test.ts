@@ -193,6 +193,20 @@ test('filters, resolve, reopen and resolve all', () => {
   assert.throws(() => p.resolve(999), (e) => e instanceof DomainError && e.code === 'not_found');
 });
 
+test("claude's last call is also stamped per project", () => {
+  let t = Date.parse('2026-12-01T10:00:00Z');
+  const { p } = setup({ now: () => t });
+  assert.equal(p.lastCallAt('demo'), null);
+  p.noteClaudeCall('x', 'demo');
+  assert.equal(p.lastCallAt('demo'), '2026-12-01T10:00:00.000Z');
+  assert.equal(p.lastCallAt('other'), null, 'a call for one project says nothing about another');
+  t += 60_000;
+  p.noteClaudeCall('tools/list');
+  assert.equal(p.lastCallAt('demo'), '2026-12-01T10:00:00.000Z', 'a call without a project moves no project stamp');
+  p.noteClaudeCall('y', 'demo');
+  assert.equal(p.lastCallAt('demo'), '2026-12-01T10:01:00.000Z');
+});
+
 test("claude's calls are stamped without notifying; the summary counts open errors and warnings", () => {
   let t = Date.parse('2026-12-01T10:00:00Z');
   const { p } = setup({ now: () => t });

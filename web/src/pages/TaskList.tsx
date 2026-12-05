@@ -12,6 +12,7 @@ import { columnCounts } from '../board.ts';
 import { LoadError, RefreshNotice } from '../components/LoadState.tsx';
 import { usePageTitle } from '../title.ts';
 import { turn } from '../turn.ts';
+import { ClaudePresence } from '../components/Presence.tsx';
 import { DEFAULT_FILTERS, hasQuery, matchesQuery, parseFilters, recentFirst, type ListFilters } from '../listFilters.ts';
 
 type View = 'list' | 'board';
@@ -130,6 +131,8 @@ export function TaskList({ project }: { project: string }) {
   visible.sort(byPriority);
   const closedCount = columnCounts(visible).closed;
   const closedShown = showClosed || (searching && closedCount > 0);
+  // Every task that is with Claude, whatever the filters show.
+  const withClaude = tasks.filter((t) => turn(t, t.checking) === 'claude').length;
 
   async function sendAll(rows: TaskSummary[]) {
     const n = rows.length;
@@ -242,6 +245,11 @@ export function TaskList({ project }: { project: string }) {
       {view === 'board' && !closedShown && closedCount > 0 && closedCount === visible.length && (
         <p className="muted filters-empty">Only closed tasks match. Press Show closed to see them.</p>
       )}
+      {view === 'board' && tasks.length > 0 && (
+        <div className="board-presence">
+          <ClaudePresence project={project} waiting={withClaude} />
+        </div>
+      )}
       {view === 'board' && visible.length > 0 && (
         <TaskBoard
           tasks={visible}
@@ -273,6 +281,7 @@ export function TaskList({ project }: { project: string }) {
                   {all.length === 1 ? 'Send it to Claude' : `Send all ${all.length} to Claude`}
                 </button>
               )}
+              {g.title === 'With Claude' && <ClaudePresence project={project} waiting={withClaude} />}
               {closed && !searching && (
                 <button type="button" className="linkish small" aria-expanded={open.closed} onClick={() => unfold({ closed: !open.closed })}>
                   {open.closed ? 'Hide' : 'Show'}

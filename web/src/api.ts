@@ -23,6 +23,9 @@ import type { HelperSection } from '../../server/helper.ts';
 
 export type { Preview, ProjectSummary, TaskSummary, Problem, ProblemFilter, ProblemSummary };
 
+/** A project in the top bar: its counts, and when Claude last called for it (ISO, null if never). */
+export type ProjectInfo = ProjectSummary & { claude_last_call_at: string | null };
+
 export class ApiError extends Error {
   status: number;
   code: string;
@@ -86,7 +89,7 @@ const imageHeaders = (file: File) => ({
 
 export const api = {
   config: () => call<AppConfig>('GET', '/config'),
-  projects: () => call<ProjectSummary[]>('GET', '/projects'),
+  projects: () => call<ProjectInfo[]>('GET', '/projects'),
   tasks: (project: string) => call<TaskSummary[]>('GET', `/projects/${encodeURIComponent(project)}/tasks`),
   /** The detail without related tasks, which cost a scan of the project (the edit form, Mark done). */
   task: (id: number) => call<TaskDetail>('GET', `/tasks/${id}?related=0`),

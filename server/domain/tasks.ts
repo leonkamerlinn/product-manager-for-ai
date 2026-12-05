@@ -244,6 +244,12 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     return t;
   }
 
+  /** The name of the project a task belongs to, or null when there is no such task. */
+  function projectNameOfTask(id: number): string | null {
+    const row = one<{ name: string }>('SELECT p.name FROM tasks t JOIN projects p ON p.id = t.project_id WHERE t.id = ?', id);
+    return row?.name ?? null;
+  }
+
   function getProject(name: string): Project {
     const p = one<Project>('SELECT * FROM projects WHERE name = ?', name);
     if (!p) throw new DomainError('not_found', `Project "${name}" not found. Call register_project first.`);
@@ -1448,6 +1454,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     // projects
     registerProject,
     listProjects,
+    projectNameOfTask,
     // user
     createTask,
     updateTask,

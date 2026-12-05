@@ -947,6 +947,39 @@ textarea:focus {
   letter-spacing: 0.04em;
   white-space: nowrap;
 }
+/* Whether Claude is working on the project: a dot and one line. */
+.presence {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.presence::before {
+  content: '';
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  transform: translateY(-1px);
+}
+.presence-ok::before {
+  background: var(--go);
+}
+.presence-warn {
+  color: var(--ink);
+}
+.presence-warn::before {
+  background: var(--you);
+}
+.board-presence {
+  margin: 14px 0 -4px;
+}
+.board-presence:empty {
+  display: none;
+}
 .callout-you {
   background: var(--you-soft);
   border-color: var(--you-soft);

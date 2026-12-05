@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, useConnected, useLoad, type AppConfig } from './api.ts';
 import { TaskList } from './pages/TaskList.tsx';
 import { TaskForm } from './pages/TaskForm.tsx';
@@ -7,6 +7,7 @@ import { ProblemsPage } from './pages/Problems.tsx';
 import type { Kind } from '../../server/domain/types.ts';
 import { useScrollRestoration } from './scroll.ts';
 import { setNeedsYouCount } from './title.ts';
+import { ProjectsContext } from './projects.ts';
 
 export type Route =
   | { page: 'home' }
@@ -61,7 +62,22 @@ export function lastProject(): string | null {
 
 export function App() {
   const [route, setRoute] = useState<Route>(() => parse(window.location.hash));
-  const { data: projects } = useLoad(() => api.projects(), [], 'tasks', 'projects');
+  const { data: projects, reload: reloadProjects } = useLoad(() => api.projects(), [], 'tasks', 'projects');
+  // The projects carry the time of Claude's last call, which no live event announces: read them
+  // again every minute while the tab is visible, and when it becomes visible.
+  const reloadRef = useRef(reloadProjects);
+  reloadRef.current = reloadProjects;
+  useEffect(() => {
+    const tick = () => {
+      if (document.visibilityState === 'visible') void reloadRef.current();
+    };
+    const timer = setInterval(tick, 60_000);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', tick);
+    };
+  }, []);
   const { data: problems } = useLoad(() => api.problemSummary(), [], 'problems');
   const openErrors = problems?.open_errors ?? 0;
   const [config, setConfig] = useState<AppConfig | null>(null);
@@ -148,6 +164,7 @@ export function App() {
         )}
       </header>
       <main className="main">
+        <ProjectsContext.Provider value={projects}>
         {route.page === 'home' && projects && projects.length === 0 && <Welcome config={config} />}
         {/* Keyed: each project has its own filters and search. */}
         {route.page === 'project' && <TaskList key={route.project} project={route.project} />}
@@ -156,6 +173,7 @@ export function App() {
         {/* Keyed: what is being typed on one task must not carry over to the next. */}
         {route.page === 'task' && <TaskDetailPage key={route.id} id={route.id} />}
         {route.page === 'problems' && <ProblemsPage />}
+        </ProjectsContext.Provider>
       </main>
     </div>
   );

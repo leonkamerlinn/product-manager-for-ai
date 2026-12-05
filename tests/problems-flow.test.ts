@@ -202,6 +202,32 @@ test("claude's refused and failing tool calls are recorded, and its last call is
   await client.close();
 });
 
+test("the projects list says when Claude last called for each project, also for calls that only name a task", async () => {
+  type Row = { name: string; claude_last_call_at: string | null };
+  const stamps = async () => {
+    const rows = (await api('GET', '/api/projects')).data as Row[];
+    return Object.fromEntries(rows.map((p) => [p.name, p.claude_last_call_at]));
+  };
+  // register_project names the project in `name`, not `project`.
+  await tool('register_project', { name: 'stamp-demo' });
+  await tool('register_project', { name: 'stamp-other' });
+  const first = await stamps();
+  assert.ok(first['stamp-demo'] && first['stamp-other'], 'both projects were just called for');
+  assert.ok(Math.abs(Date.parse(first['stamp-demo']) - Date.now()) < 5000);
+
+  const task = (await api('POST', '/api/tasks', { project: 'stamp-demo', kind: 'issue', title: 'Read me', released: true })).data;
+  await new Promise((r) => setTimeout(r, 15));
+  await tool('get_task', { task_id: task.id });
+  const second = await stamps();
+  assert.ok(second['stamp-demo']! > first['stamp-demo'], 'get_task carries only a task id: the project comes from the task');
+  assert.equal(second['stamp-other'], first['stamp-other'], "a call for one project doesn't touch another's stamp");
+
+  // A task id that doesn't exist stamps no project and breaks nothing.
+  const missing = await tool('get_task', { task_id: 987654 });
+  assert.equal(missing.isError, true);
+  assert.deepEqual(await stamps(), second);
+});
+
 test('helper failures: a failed call is an error, a missing key is a warning', async () => {
   // The helper answers about a plan, so the task needs one.
   await tool('register_project', { name: 'demo' });

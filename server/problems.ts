@@ -104,6 +104,8 @@ function filterOf(value: unknown): ProblemFilter {
   throw new DomainError('invalid_input', 'filter must be open, errors, warnings or resolved.');
 }
 
+const projectStampKey = (project: string) => `claude_last_call:${cap(project, 200)}`;
+
 export function createProblems(db: DatabaseSync, opts: { now?: () => number; notifyEveryMs?: number } = {}) {
   const clock = opts.now ?? Date.now;
   const iso = () => new Date(clock()).toISOString();
@@ -250,9 +252,22 @@ export function createProblems(db: DatabaseSync, opts: { now?: () => number; not
   /** Claude's call reached the server, past the sign-in check. Never notifies. */
   function noteClaudeCall(what: string, project?: string | null): void {
     try {
-      setMeta('claude_last_call', JSON.stringify({ at: iso(), what: cap(what, 200), project: project ? cap(project, 200) : null }));
+      const at = iso();
+      setMeta('claude_last_call', JSON.stringify({ at, what: cap(what, 200), project: project ? cap(project, 200) : null }));
+      // Per project too, so each project's page can say whether Claude is working on it.
+      if (project) setMeta(projectStampKey(project), at);
     } catch (e) {
       console.error('[problems] could not stamp a call:', e);
+    }
+  }
+
+  /** When Claude last called for this project (ISO), or null if it never has. */
+  function lastCallAt(project: string): string | null {
+    try {
+      return getMeta(projectStampKey(project));
+    } catch (e) {
+      console.error('[problems] could not read a call stamp:', e);
+      return null;
     }
   }
 
@@ -310,7 +325,7 @@ export function createProblems(db: DatabaseSync, opts: { now?: () => number; not
     console.error('[problems] could not prune:', e);
   }
 
-  return { record, get, list, resolve, reopen, resolveAll, linkTask, noteClaudeCall, noteRefusedCall, summary, markRunning, markStopped, events };
+  return { record, get, list, resolve, reopen, resolveAll, linkTask, noteClaudeCall, lastCallAt, noteRefusedCall, summary, markRunning, markStopped, events };
 }
 
 export type Problems = ReturnType<typeof createProblems>;

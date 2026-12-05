@@ -8,6 +8,7 @@ import { QuestionCard } from '../components/QuestionCard.tsx';
 import { SectionHelper } from '../components/HelperPanel.tsx';
 import { pendingCheck, ReplyPanel, useReply } from '../components/ReplyPanel.tsx';
 import { ReplyBar } from '../components/ReplyBar.tsx';
+import { ClaudePresence } from '../components/Presence.tsx';
 import { Comments, useCommentDraft } from '../components/Comments.tsx';
 import { ImageStrip } from '../components/ImageStrip.tsx';
 import { currentSteps, TestChecklist, useResultDrafts } from '../components/TestChecklist.tsx';
@@ -396,6 +397,8 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
   // Opening or closing it by hand holds until the status changes.
   const [planToggle, setPlanToggle] = useState<{ status: Status; open: boolean } | null>(null);
   const replyPanel = useRef<HTMLElement>(null);
+  // The project's other tasks: how many are with Claude, and which one needs you next.
+  const { data: siblings } = useLoad(() => api.tasks(d.project.name), [d.project.name], 'tasks', `tasks:${d.project.name}`);
   // While there are steps to test, they come right after the description: they are what the page asks of you.
   const testing = task.status === 'needs_review' && currentSteps(d).length > 0;
   const reply = useReply(d, {
@@ -415,6 +418,8 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
   // While you review, and after: what Claude did comes right after the description, not under the plan.
   const summaryOnTop = task.status === 'needs_review' || task.status === 'done' ? reviewSummary : undefined;
   const who = turn(task, !!pendingCheck(d));
+  // Until the project's tasks have loaded, this task is the one known to be with Claude.
+  const withClaude = siblings ? siblings.filter((t) => turn(t, t.checking) === 'claude').length : 1;
   const planOpen = planToggle?.status === task.status ? planToggle.open : task.status === 'planning' || task.status === 'waiting_for_me';
   // Questions of the plan that waits for you, without an answer yet (counting what is typed but not saved).
   const openQuestions =
@@ -477,6 +482,7 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
               {TURN_LABEL[who] && <strong className="callout-who">{TURN_LABEL[who]}</strong>}
               {explain(d)}
             </p>
+            {who === 'claude' && <ClaudePresence project={d.project.name} waiting={withClaude} />}
             {openQuestions.length > 0 && (
               <button type="button" className="linkish" onClick={() => goToQuestion(openQuestions[0].id)}>
                 Go to the first open question ({openQuestions.length} left)

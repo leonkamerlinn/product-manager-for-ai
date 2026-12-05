@@ -140,7 +140,8 @@ export function apiRouter(domain: Domain, helper: HelperRunner, problems: Proble
   let reports: number[] = [];
 
   r.get('/projects', (_req, res) => {
-    res.json(domain.listProjects());
+    // With Claude's last call for each project, so its page can say whether Claude is working on it.
+    res.json(domain.listProjects().map((p) => ({ ...p, claude_last_call_at: problems.lastCallAt(p.name) })));
   });
 
   r.get('/projects/:name/tasks', (req, res) => {
