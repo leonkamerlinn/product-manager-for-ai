@@ -5,6 +5,8 @@ import { TaskForm } from './pages/TaskForm.tsx';
 import { TaskDetailPage } from './pages/TaskDetail.tsx';
 import { ProblemsPage } from './pages/Problems.tsx';
 import type { Kind } from '../../server/domain/types.ts';
+import { useScrollRestoration } from './scroll.ts';
+import { setNeedsYouCount } from './title.ts';
 
 export type Route =
   | { page: 'home' }
@@ -67,6 +69,9 @@ export function App() {
     api.config().then(setConfig, () => setConfig(null));
   }, []);
 
+  // A new object on every navigation, so each one is handled, even to a page of the same kind.
+  useScrollRestoration(JSON.stringify(route));
+
   useEffect(() => {
     const onHash = () => setRoute(parse(window.location.hash));
     window.addEventListener('hashchange', onHash);
@@ -99,9 +104,7 @@ export function App() {
   }, [connected]);
 
   const totalNeedsYou = projects?.reduce((n, p) => n + p.needs_you, 0) ?? 0;
-  useEffect(() => {
-    document.title = totalNeedsYou ? `(${totalNeedsYou}) Plan desk` : 'Plan desk';
-  }, [totalNeedsYou]);
+  useEffect(() => setNeedsYouCount(totalNeedsYou), [totalNeedsYou]);
 
   return (
     <div className="shell">

@@ -10,6 +10,7 @@ import { TAG_INFO, TAGS, type Tag } from '../../../server/domain/types.ts';
 import { TaskBoard } from './TaskBoard.tsx';
 import { columnCounts } from '../board.ts';
 import { LoadError, RefreshNotice } from '../components/LoadState.tsx';
+import { usePageTitle } from '../title.ts';
 
 type Filter = 'all' | 'issue' | 'feature';
 type View = 'list' | 'board';
@@ -45,6 +46,7 @@ export function TaskList({ project }: { project: string }) {
   const [sendError, setSendError] = useState<string | null>(null);
   const [view, setView] = useState<View>(storedView);
   const [showClosed, setShowClosed] = useState(false);
+  usePageTitle(project);
 
   function pickView(v: View) {
     setView(v);

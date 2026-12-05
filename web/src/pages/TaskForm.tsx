@@ -4,6 +4,7 @@ import { go, href } from '../App.tsx';
 import { TagPicker, toggleTag } from '../components/Tags.tsx';
 import { PriorityPicker } from '../components/Status.tsx';
 import type { Attachment, Kind, Priority, Tag } from '../../../server/domain/types.ts';
+import { usePageTitle } from '../title.ts';
 
 const ACCEPTED = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 
@@ -29,6 +30,7 @@ export function TaskForm(props: Props) {
   const [dragging, setDragging] = useState(false);
   const [byClaude, setByClaude] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  usePageTitle(editing ? 'Edit draft' : 'New task');
 
   useEffect(() => {
     if (!editing) return;

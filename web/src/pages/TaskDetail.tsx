@@ -12,6 +12,7 @@ import { ImageStrip } from '../components/ImageStrip.tsx';
 import { currentSteps, TestChecklist, useResultDrafts } from '../components/TestChecklist.tsx';
 import { GitLine } from '../components/Git.tsx';
 import { LoadError, RefreshNotice } from '../components/LoadState.tsx';
+import { usePageTitle } from '../title.ts';
 import type { ClaudeView, MessageKind, Priority, RelatedTask, RevisionDetail, Tag, TaskDetail } from '../../../server/domain/types.ts';
 
 function explain(d: TaskDetail): string {
@@ -326,6 +327,7 @@ export function TaskDetailPage({ id }: { id: number }) {
   const results = useResultDrafts();
   const [selectedRev, setSelectedRev] = useState<number | null>(null);
   const [view, setView] = useState<ClaudeView | null>(null);
+  usePageTitle(d ? `#${d.task.id} ${d.task.title}` : null);
 
   if (!d) return error ? <LoadError error={error} retry={() => void reload()} /> : <p className="muted">Loading…</p>;
 

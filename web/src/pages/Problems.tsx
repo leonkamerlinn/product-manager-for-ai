@@ -3,6 +3,7 @@ import { api, useLoad, type Problem, type ProblemFilter, type ProblemSummary, ty
 import { go, href, lastProject } from '../App.tsx';
 import { ago, when } from '../time.ts';
 import { LoadError, RefreshNotice } from '../components/LoadState.tsx';
+import { usePageTitle } from '../title.ts';
 
 const FILTERS: { key: ProblemFilter; label: string; empty: string }[] = [
   { key: 'open', label: 'Open', empty: 'Nothing has gone wrong.' },
@@ -26,6 +27,7 @@ export function ProblemsPage() {
   const { data: projects } = useLoad(() => api.projects(), []);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  usePageTitle('Problems');
 
   // Claude's last call changes without a live update; keep the line fresh while the page is open.
   useEffect(() => {
