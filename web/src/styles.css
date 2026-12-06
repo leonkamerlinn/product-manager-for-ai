@@ -1167,6 +1167,13 @@ textarea:focus {
   gap: 6px;
   flex-wrap: wrap;
 }
+/* The revisions and, beside them, the switch to what changed in the text. */
+.plan-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px 16px;
+  flex-wrap: wrap;
+}
 .changes {
   margin: 12px 0;
   padding: 10px 14px;
@@ -1174,6 +1181,52 @@ textarea:focus {
   border-radius: 6px;
 }
 .changes h3 {
+  font-size: 0.85rem;
+}
+/* The plan's text compared with the revision before: the lines as written, removed ones before added ones. */
+.plan-diff > p {
+  margin: 0 0 8px;
+}
+.diff {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: 0.86em;
+  line-height: 1.6;
+}
+.diff-line {
+  display: grid;
+  grid-template-columns: 2ch minmax(0, 1fr);
+  min-height: 1.6em;
+  padding: 0 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+}
+.diff-mark {
+  font-weight: 700;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.diff-add {
+  background: var(--go-soft);
+}
+.diff-add .diff-mark {
+  color: var(--go);
+}
+.diff-del {
+  background: var(--danger-soft);
+}
+.diff-del .diff-mark {
+  color: var(--danger);
+}
+.diff-skip {
+  margin: 0;
+  padding: 3px 10px 3px calc(10px + 2ch);
+  background: var(--bg);
+  color: var(--muted);
+  font-family: var(--sans);
   font-size: 0.85rem;
 }
 /* Text keeps a readable line length; tables and code use the whole width. */

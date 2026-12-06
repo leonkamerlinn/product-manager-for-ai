@@ -12,6 +12,7 @@ import { ClaudePresence } from '../components/Presence.tsx';
 import { Comments, useCommentDraft } from '../components/Comments.tsx';
 import { ImageStrip } from '../components/ImageStrip.tsx';
 import { useImageViewer } from '../components/ImageViewer.tsx';
+import { PlanDiff } from '../components/PlanDiff.tsx';
 import { currentSteps, TestChecklist, useResultDrafts } from '../components/TestChecklist.tsx';
 import { GitLine } from '../components/Git.tsx';
 import { LoadError, RefreshNotice } from '../components/LoadState.tsx';
@@ -414,6 +415,9 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
 
   const latest = d.revisions.at(-1);
   const rev: RevisionDetail | undefined = d.revisions.find((r) => r.number === selectedRev) ?? latest;
+  // The revision before the shown one, to compare the plan's text with.
+  const prevRev = rev && d.revisions.find((r) => r.number === rev.number - 1);
+  const [compare, setCompare] = useState(false);
   const editable = rev?.state === 'open' && task.status === 'waiting_for_me';
   const reviewSummary = d.progress.filter((p) => p.kind === 'review_summary').at(-1);
   // While you review, and after: what Claude did comes right after the description, not under the plan.
@@ -578,22 +582,29 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
             </summary>
             <div className="plan-head">
               <p className="muted small">Written {when(rev.created_at)}</p>
-              {d.revisions.length > 1 && (
-                <div className="revs" role="tablist" aria-label="Plan revisions">
-                  {d.revisions.map((r) => (
-                    <button
-                      key={r.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={r.id === rev.id}
-                      className={r.id === rev.id ? 'chip on' : 'chip'}
-                      onClick={() => setSelectedRev(r.number === latest?.number ? null : r.number)}
-                    >
-                      Revision {r.number}
-                    </button>
-                  ))}
-                </div>
-              )}
+              <div className="plan-tools">
+                {d.revisions.length > 1 && (
+                  <div className="revs" role="tablist" aria-label="Plan revisions">
+                    {d.revisions.map((r) => (
+                      <button
+                        key={r.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={r.id === rev.id}
+                        className={r.id === rev.id ? 'chip on' : 'chip'}
+                        onClick={() => setSelectedRev(r.number === latest?.number ? null : r.number)}
+                      >
+                        Revision {r.number}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {prevRev && (
+                  <button type="button" className={compare ? 'chip on' : 'chip'} aria-pressed={compare} onClick={() => setCompare(!compare)}>
+                    Changes from revision {prevRev.number}
+                  </button>
+                )}
+              </div>
             </div>
             {rev.changes && (
               <div className="changes">
@@ -601,7 +612,11 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
                 <Markdown>{rev.changes}</Markdown>
               </div>
             )}
-            <Markdown>{rev.plan}</Markdown>
+            {compare && prevRev ? (
+              <PlanDiff before={prevRev.plan} after={rev.plan} from={prevRev.number} to={rev.number} />
+            ) : (
+              <Markdown>{rev.plan}</Markdown>
+            )}
             {/* The helper reads the newest revision, so it is offered only there. Keyed by it,
                 so a new revision closes a conversation about the old one. */}
             {rev.id === latest?.id && <SectionHelper key={latest.id} taskId={task.id} section="plan" />}

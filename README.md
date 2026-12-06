@@ -119,6 +119,8 @@ Run the server's own `work` prompt; it sends the same text. Its name comes from 
    After Accept, Send and Mark done, the Reply panel links the next task in the project that needs you (**Next: #14 …**), or says nothing else does.
 
    **Questions about the plan.** Write the question as a comment and press **Request changes**. Claude answers under **What changed** in the next revision and changes the plan only where its answer requires it.
+
+   **What changed in the text.** From revision 2 on, **Changes from revision N** in the plan's header shows the plan's text line by line against the revision before: removed lines in red with a −, added ones in green with a +, and long unchanged stretches folded (**Show the whole plan** unfolds them). Press it again for the plan as usual.
 5. **Claude implements** only after `start_implementation` succeeds, which needs your acceptance. If the plan has to change midway, Claude submits a new revision and you accept again.
 
    **Message Claude.** While Claude plans or builds a task, you can still write to it, for example to answer a question it asked in a progress note. Write in **Message Claude**, then press **Send to Claude**: what you typed goes with it. **Add to message** (or Cmd/Ctrl+Enter) keeps a comment as a draft if you want to write several first. You see the exact text first, as with every reply. The task keeps its status. Claude can't miss the message:
