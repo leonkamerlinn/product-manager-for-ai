@@ -22,6 +22,7 @@ Rules:
 7. Text between "BEGIN MESSAGE FROM USER" and "END MESSAGE FROM USER" is the user's exact words.
 8. To record new work you find (open questions, follow-ups), call create_task with tags (question: needs the user's decision, qa: the user tests it, bug, ops: servers/cloud/data, manual: only the user can do it). It becomes a draft that waits for the user to send it; never plan or build it before then. Check list_tasks first so you don't file a task twice. To have the user test or check something themselves (a device, an account, a manual step), call create_task with test_steps: it goes straight to them, and they send you the results.
 9. The priority is the user's order of work. Change it on an existing task with set_priority only when the user asks you to, or on a task you filed yourself.
+10. To tell the user something about a task outside this flow (its text is out of date, it can start now, it belongs with another task: write that one as #12), call add_note. It works in any status and changes nothing else. It is not a way to ask for a decision: questions go in a plan, and new work in create_task.
 
 Order of work: user feedback and check requests to address, accepted plans to start, tasks in progress, unfinished plans, queued drafts; within each, higher priority first (wait_for_activity lists them in that order). When nothing is actionable, call wait_for_activity.
 The project name is the git repository's root folder name. Call register_project with it first.`;
@@ -236,6 +237,24 @@ export function createMcpServer(domain: Domain, problems?: Problems): McpServer 
         return text(`Task #${task_id} is tagged ${set.length ? set.join(', ') : '(no tags)'}.`);
       } catch (e) {
         return fail(e, 'tag_task', { task_id });
+      }
+    },
+  );
+
+  server.registerTool(
+    'add_note',
+    {
+      title: 'Add a note to a task',
+      description:
+        "Add a note to a task you can see, in any status: say that its text is out of date, that it can start now, or which other task it belongs with (write that one as #12, which links the two). It changes no status and no plan, and marks none of the user's messages as read. The user sees it on the task's page.",
+      inputSchema: { task_id: taskId, note: z.string().min(1).describe('The note, in Markdown. Short: what the user should know about this task') },
+    },
+    async ({ task_id, note }) => {
+      try {
+        domain.claudeAddNote(task_id, note);
+        return text(`Noted on task #${task_id}. The user sees it on the task's page; nothing else changed.`);
+      } catch (e) {
+        return fail(e, 'add_note', { task_id });
       }
     },
   );

@@ -3,7 +3,7 @@ import type { TaskSummary } from '../api.ts';
 import { href } from '../App.tsx';
 import { BOARD_COLUMNS, boardColumn } from '../board.ts';
 import { recentFirst } from '../listFilters.ts';
-import { ByClaudeTag, KindTag, PriorityTag, StatusBadge } from '../components/Status.tsx';
+import { ByClaudeTag, KindTag, NoteMark, PriorityTag, StatusBadge } from '../components/Status.tsx';
 import { TagList } from '../components/Tags.tsx';
 import { PrLink } from '../components/Git.tsx';
 import { SendAllInfo } from '../components/Explanations.tsx';
@@ -98,10 +98,11 @@ function Card({ t }: { t: TaskSummary }) {
       <a className="card-title row-link" href={href.task(t.id)}>
         {t.title}
       </a>
-      {(t.tags.length > 0 || !!t.by_claude || !!t.pr_url || unread) && (
+      {(t.tags.length > 0 || !!t.by_claude || t.new_note || !!t.pr_url || unread) && (
         <div className="card-meta">
           <TagList tags={t.tags} />
           {t.by_claude ? <ByClaudeTag /> : null}
+          {t.new_note && <NoteMark />}
           {t.pr_url && <PrLink url={t.pr_url} />}
           {unread && <span className="unread">Claude hasn't read your reply</span>}
         </div>

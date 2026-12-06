@@ -185,6 +185,12 @@ export function apiRouter(domain: Domain, helper: HelperRunner, problems: Proble
     res.json({ priority: domain.setPriority(id(req), req.body?.priority) });
   });
 
+  // The task page has shown Claude's notes up to this one: the mark on the task's row goes.
+  r.post('/tasks/:id/notes/seen', (req, res) => {
+    domain.seeNotes(id(req), req.body?.note_id);
+    res.status(204).end();
+  });
+
   r.put('/tasks/:id/tags', (req, res) => {
     res.json({ tags: domain.setTags(id(req), req.body?.tags) });
   });

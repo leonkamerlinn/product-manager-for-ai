@@ -41,6 +41,15 @@ export function ByClaudeTag() {
   );
 }
 
+/** On a task's row: Claude added a note that you haven't seen on the task's page yet. */
+export function NoteMark() {
+  return (
+    <span className="note-mark" title="Claude added a note to this task. Open the task to read it.">
+      Note
+    </span>
+  );
+}
+
 export function KindTag({ kind }: { kind: 'issue' | 'feature' }) {
   return <span className={`kind kind-${kind}`}>{kind === 'issue' ? 'Issue' : 'Feature'}</span>;
 }

@@ -300,7 +300,7 @@ export function renderClaudeView(
     items.push({ at: m.created_at, order: 1, text: `### Message from the user (${m.kind}${about}), ${m.created_at}\n\n${wrapMessage(m)}` });
   }
   for (const p of detail.progress) {
-    const label = p.kind === 'review_summary' ? 'Your review summary' : 'Your progress note';
+    const label = p.kind === 'review_summary' ? 'Your review summary' : p.kind === 'task_note' ? 'Your note on the task' : 'Your progress note';
     items.push({ at: p.created_at, order: 2, text: `### ${label}, ${p.created_at}\n\n${p.text}` });
   }
   for (const c of detail.checks) {

@@ -22,6 +22,7 @@ import { usePageTitle } from '../title.ts';
 import { nextNeedsYou, turn, type Turn } from '../turn.ts';
 import { canReopen, justReopened, reopenEffect } from '../reopen.ts';
 import { elsewhereLine } from '../inbox.ts';
+import { taskNotes, unseenNote } from '../notes.ts';
 import { ProjectsContext } from '../projects.ts';
 import type { ClaudeView, MessageKind, Priority, RelatedTask, RevisionDetail, Status, Tag, TaskDetail, TaskPage } from '../../../server/domain/types.ts';
 
@@ -509,7 +510,21 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
         ? { label: testing ? 'Anything else for Claude' : 'What needs to change' }
         : null;
   const checklist = <TestChecklist detail={d} drafts={results} />;
-  const progress = d.progress.filter((p) => p.id !== summaryOnTop?.id);
+  // Claude's notes on the task itself have their own block, near the top.
+  const notes = taskNotes(d.progress);
+  const progress = d.progress.filter((p) => p.id !== summaryOnTop?.id && p.kind !== 'task_note');
+  // This page shows them, so they are seen: the mark on the task's row goes. Not while the tab is hidden.
+  const unseen = unseenNote(d.progress, d.notes_seen_id);
+  useEffect(() => {
+    if (unseen === null) return;
+    const see = () => {
+      // A failed call leaves the mark; the next visit tries again.
+      if (document.visibilityState === 'visible') void api.seeNotes(task.id, unseen).catch(() => {});
+    };
+    see();
+    document.addEventListener('visibilitychange', see);
+    return () => document.removeEventListener('visibilitychange', see);
+  }, [task.id, unseen]);
 
   /** Shows the newest revision, opens the plan and puts the cursor in the question's answer box. */
   function goToQuestion(questionId: number) {
@@ -588,6 +603,20 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
           {attached.viewer}
           <SectionHelper taskId={task.id} section="description" />
         </section>
+
+        {notes.length > 0 && (
+          <section className="block claude-notes">
+            <h2>Notes from Claude</h2>
+            <ul className="progress">
+              {notes.map((n) => (
+                <li key={n.id}>
+                  <span className="muted small">{when(n.created_at)}</span>
+                  <Markdown>{n.text}</Markdown>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
         {summaryOnTop && (
           <section className="block claude-did">

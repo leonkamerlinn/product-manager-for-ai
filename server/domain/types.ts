@@ -33,7 +33,11 @@ export type RevisionState = 'open' | 'accepted' | 'changes_requested' | 'superse
  */
 export type MessageKind = 'revise' | 'accept' | 'review_changes' | 'note' | 'check' | 'check_done';
 export const CHECK_KINDS: readonly MessageKind[] = ['check', 'check_done'];
-export type ProgressKind = 'note' | 'review_summary';
+/**
+ * `note`: a progress note while Claude builds. `review_summary`: what it did, when it hands the work over.
+ * `task_note`: a note on the task itself, in any status (add_note); it changes nothing else.
+ */
+export type ProgressKind = 'note' | 'review_summary' | 'task_note';
 
 export interface Project {
   id: number;
@@ -201,6 +205,8 @@ export interface TaskDetail {
   comments: Comment[];
   messages: Message[];
   progress: Progress[];
+  /** The newest of Claude's notes on the task (progress id) that the user has seen; 0 when none. */
+  notes_seen_id: number;
   git: GitContext | null;
   /** Claude filed this task with create_task. */
   by_claude: boolean;

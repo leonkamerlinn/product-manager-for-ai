@@ -86,6 +86,14 @@ CREATE TABLE IF NOT EXISTS progress (
   created_at TEXT NOT NULL
 );
 
+-- Claude's notes on a task (progress rows of kind task_note): the newest one the user has seen on
+-- the task's page. A newer note marks the task's row in the lists.
+CREATE TABLE IF NOT EXISTS task_notes_seen (
+  task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+  note_id INTEGER NOT NULL,
+  seen_at TEXT NOT NULL
+);
+
 -- Git context Claude reports while implementing. Latest values win; a field Claude
 -- leaves out keeps its value. A separate table, so existing databases need no migration.
 CREATE TABLE IF NOT EXISTS task_git (

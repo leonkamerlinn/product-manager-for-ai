@@ -188,7 +188,8 @@ A click on any screenshot opens it in the page, fitted to the window: **Previous
 ### Keeping the list tidy
 
 - **Priority**: **High**, **Normal** or **Low**, on the new-task form and under the title of any task. Claude takes higher priority first within each step of its work: an accepted plan still comes before a queued draft, but among queued drafts the High ones are planned first. The list and the board sort by it too (then newest first), and show High and Low as a badge. Claude may suggest a priority when it files a task, and can change the priority of a task it can see when you ask it to (`set_priority`); you can change it any time.
-- **Related tasks**: a task page lists the tasks it mentions (`#12` anywhere in its description, plan, questions and their options, answers, comments, progress, checks, test steps or close reason) and the tasks that mention it, with their status. Mentions in code, inside links, and GitHub pull requests ("PR #13") don't count, and only tasks in the same project are listed.
+- **Notes from Claude**: Claude can leave a note on any task it can see, whatever the task's status, without changing anything else (`add_note`). It uses one to say that a task's text is out of date, that a task can start now, or which other task it belongs with. The task page shows the notes right under the description. Until you open the task, its row in the list, on the board and on **Needs you** carries a **Note** mark. A note is not a question: Claude's questions still come with a plan. Notes can't be edited or deleted, and they send no notification.
+- **Related tasks**: a task page lists the tasks it mentions (`#12` anywhere in its description, plan, questions and their options, answers, comments, progress, Claude's notes, checks, test steps or close reason) and the tasks that mention it, with their status. Mentions in code, inside links, and GitHub pull requests ("PR #13") don't count, and only tasks in the same project are listed.
 - **Tags** say what a task asks of you:
 
   | Tag | Meaning |
@@ -252,6 +253,7 @@ Problems live in the app's database, so a deploy doesn't wipe them. The server l
 | `create_task` | Files an issue or feature as a draft, with optional `tags` and `priority`. It waits for you to send it; Claude sees its own drafts, never yours. With `test_steps` it files a test for you instead, which goes straight to **Needs you**. |
 | `tag_task` | Replaces the tags on a task Claude can see. |
 | `set_priority` | Sets the priority of a task Claude can see: `high`, `normal` or `low`. Claude is told to use it only when you ask, or on a task it filed. |
+| `add_note` | Adds a note to a task Claude can see, in any status: its text is out of date, it can start now, it belongs with `#12`. It changes no status and no plan, and marks none of your messages read. |
 | `claim_task` | Takes a queued draft so Claude can plan it. |
 | `submit_plan` | Submits a plan revision with questions. Refused while a plan is waiting for you. |
 | `start_implementation` | The only way to start building. Returns the accepted plan and all your answers. Takes Git context (below). |

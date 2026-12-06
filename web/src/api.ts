@@ -105,6 +105,8 @@ export const api = {
     call<Task>('POST', '/tasks', t),
   setTags: (id: number, tags: Tag[]) => call<{ tags: Tag[] }>('PUT', `/tasks/${id}/tags`, { tags }),
   setPriority: (id: number, priority: Priority) => call<{ priority: Priority }>('PUT', `/tasks/${id}/priority`, { priority }),
+  /** The task page shows Claude's notes up to this one, so the mark on the task's row goes. */
+  seeNotes: (id: number, noteId: number) => call<void>('POST', `/tasks/${id}/notes/seen`, { note_id: noteId }),
   releaseMany: (ids: number[]) => call<{ released: number }>('POST', '/tasks/release', { ids }),
   close: (id: number, reason: string) => call<Task>('POST', `/tasks/${id}/close`, { reason }),
   reopen: (id: number) => call<Task>('POST', `/tasks/${id}/reopen`),

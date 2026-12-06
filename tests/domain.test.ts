@@ -1412,3 +1412,112 @@ test('needsYou leaves out a task Claude is checking, and a done or closed one', 
   d.reopenTask(closed.id);
   assert.deepEqual(d.needsYou().map((t) => t.id), [closed.id, checking.id]);
 });
+
+// ---------- notes from Claude, in any status ----------
+
+test('claude adds a note to a task in any status; the status, the plan and unread messages stay', () => {
+  const d = setup();
+  const t = waitingTask(d);
+  const before = d.getTaskDetail(t.id);
+  const note = d.claudeAddNote(t.id, '  E2 is done, so this can start.  ');
+  assert.equal(note.kind, 'task_note');
+  assert.equal(note.text, 'E2 is done, so this can start.');
+  const after = d.getTaskDetail(t.id);
+  assert.deepEqual(after.task, before.task, 'the status and updated_at stay');
+  assert.deepEqual(after.revisions, before.revisions);
+  assert.deepEqual(after.progress.map((p) => [p.kind, p.text]), [['task_note', 'E2 is done, so this can start.']]);
+
+  // While building, with a message from the user Claude has not read: a note doesn't mark it read.
+  const building = inProgress(d);
+  sendNote(d, building.id, 'Use the new API');
+  d.claudeAddNote(building.id, 'Noted for later');
+  assert.equal(d.getTaskDetail(building.id).messages.at(-1)!.delivered_at, null);
+  assert.equal(d.getTaskDetail(building.id).task.status, 'in_progress');
+
+  // Done and closed tasks take a note too.
+  const done = inProgress(d, 'Finished');
+  d.submitForReview(done.id, 'ok');
+  d.markDone(done.id);
+  assert.equal(d.claudeAddNote(done.id, 'It broke again').kind, 'task_note');
+  assert.equal(d.getTaskDetail(done.id).task.status, 'done');
+  const closed = queuedTask(d, 'Not doing it');
+  d.closeTask(closed.id, 'no');
+  assert.equal(d.claudeAddNote(closed.id, 'Still relevant?').kind, 'task_note');
+  assert.equal(d.getTaskDetail(closed.id).task.status, 'closed');
+});
+
+test("a note is refused on the user's unsent draft, when empty and when too long", () => {
+  const d = setup();
+  const mine = d.createTask({ project: 'demo', kind: 'issue', title: 'Mine', body: '' });
+  assert.equal(errorCode(() => d.claudeAddNote(mine.id, 'hello')), 'invalid_state');
+  assert.deepEqual(d.getTaskDetail(mine.id).progress, []);
+  const t = queuedTask(d);
+  assert.equal(errorCode(() => d.claudeAddNote(t.id, '   ')), 'invalid_input');
+  assert.equal(captureError(() => d.claudeAddNote(t.id, 'x'.repeat(5001))), 'The note must be at most 5000 characters.');
+  assert.equal(errorCode(() => d.claudeAddNote(9999, 'x')), 'not_found');
+  assert.deepEqual(d.getTaskDetail(t.id).progress, []);
+  // A draft Claude filed itself takes one.
+  const filed = d.claudeCreateTask({ project: 'demo', kind: 'issue', title: 'Follow-up' });
+  assert.equal(d.claudeAddNote(filed.id, 'See the other one').kind, 'task_note');
+});
+
+test('a new note marks the task in the lists until the user has seen it', () => {
+  const d = setup();
+  const t = waitingTask(d);
+  const row = () => d.listTasks('demo').find((r) => r.id === t.id)!;
+  assert.equal(row().new_note, false);
+  assert.equal(d.getTaskDetail(t.id).notes_seen_id, 0);
+
+  const first = d.claudeAddNote(t.id, 'First');
+  assert.equal(row().new_note, true);
+  assert.equal(d.needsYou().find((r) => r.id === t.id)!.new_note, true);
+
+  let changes = 0;
+  d.events.on('change', () => changes++);
+  d.seeNotes(t.id, first.id);
+  assert.equal(changes, 1, 'the lists refresh');
+  assert.equal(row().new_note, false);
+  assert.equal(d.getTaskDetail(t.id).notes_seen_id, first.id);
+  d.seeNotes(t.id, first.id);
+  assert.equal(changes, 1, 'nothing new to see: nothing changes');
+
+  // A later note marks it again, and seeing an older note doesn't clear the mark.
+  const second = d.claudeAddNote(t.id, 'Second');
+  assert.equal(row().new_note, true);
+  d.seeNotes(t.id, first.id);
+  assert.equal(row().new_note, true);
+  // A number past the last note counts as the last note.
+  d.seeNotes(t.id, second.id + 100);
+  assert.equal(row().new_note, false);
+  assert.equal(d.getTaskDetail(t.id).notes_seen_id, second.id);
+
+  assert.equal(errorCode(() => d.seeNotes(t.id, 'x')), 'invalid_input');
+  assert.equal(errorCode(() => d.seeNotes(9999, 1)), 'not_found');
+});
+
+test('progress notes and review summaries do not mark the row', () => {
+  const d = setup();
+  const t = inProgress(d);
+  d.reportProgress(t.id, 'Half way');
+  d.submitForReview(t.id, 'All done');
+  assert.equal(d.listTasks('demo').find((r) => r.id === t.id)!.new_note, false);
+});
+
+test('a task number in a note links the two tasks', () => {
+  const d = setup();
+  const a = queuedTask(d, 'A');
+  const b = queuedTask(d, 'B');
+  d.claudeAddNote(a.id, `Same root cause as #${b.id}.`);
+  assert.deepEqual(d.relatedTasks(a.id).map((r) => [r.id, r.direction]), [[b.id, 'mentions']]);
+  assert.deepEqual(d.relatedTasks(b.id).map((r) => [r.id, r.direction]), [[a.id, 'mentioned_by']]);
+});
+
+test("claude's view names its notes on the task apart from its progress notes", () => {
+  const d = setup();
+  const t = inProgress(d);
+  d.reportProgress(t.id, 'Half way');
+  d.claudeAddNote(t.id, 'E2 is done.');
+  const text = d.claudeView(t.id).text;
+  assert.match(text, /### Your progress note, [^\n]+\n\nHalf way/);
+  assert.match(text, /### Your note on the task, [^\n]+\n\nE2 is done\./);
+});

@@ -107,6 +107,8 @@ export interface TaskSummary extends Task {
   /** The user asked Claude to check their results and Claude hasn't answered yet. */
   checking: boolean;
   priority: Priority;
+  /** Claude added a note to the task that the user hasn't seen on its page yet. */
+  new_note: boolean;
 }
 
 export interface ProjectSummary extends Project {
@@ -331,6 +333,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       comments: all<Comment>('SELECT * FROM comments WHERE task_id = ? ORDER BY id', id),
       messages: all<Message>('SELECT * FROM messages WHERE task_id = ? ORDER BY id', id),
       progress: all<Progress>('SELECT * FROM progress WHERE task_id = ? ORDER BY id', id),
+      notes_seen_id: notesSeen(id),
       git: gitOf(id),
       by_claude: filedByClaude(id),
       tags: tagsOf(id),
@@ -403,6 +406,11 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       });
     }
     return out;
+  }
+
+  /** The newest note on the task that the user has seen (its progress id); 0 when none. */
+  function notesSeen(taskId: number): number {
+    return one<{ note_id: number }>('SELECT note_id FROM task_notes_seen WHERE task_id = ?', taskId)?.note_id ?? 0;
   }
 
   function autoDoneOf(taskId: number): TaskDetail['auto_done'] {
@@ -1130,6 +1138,28 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     return autoDoneOf(taskId);
   }
 
+  /**
+   * The user has seen Claude's notes on the task, up to this one (a progress id), on its page. The
+   * page says which, so a note that arrives while it loads isn't counted as seen.
+   */
+  function seeNotes(taskId: number, upTo: unknown): void {
+    const task = getTask(taskId);
+    if (typeof upTo !== 'number' || !Number.isInteger(upTo) || upTo < 1) {
+      throw new DomainError('invalid_input', 'note_id must be the number of a note.');
+    }
+    const last = one<{ id: number | null }>("SELECT MAX(id) AS id FROM progress WHERE task_id = ? AND kind = 'task_note'", taskId)!.id ?? 0;
+    const seen = Math.min(upTo, last);
+    if (seen <= notesSeen(taskId)) return;
+    run(
+      `INSERT INTO task_notes_seen (task_id, note_id, seen_at) VALUES (?, ?, ?)
+       ON CONFLICT(task_id) DO UPDATE SET note_id = excluded.note_id, seen_at = excluded.seen_at`,
+      taskId,
+      seen,
+      now(),
+    );
+    emit(task, undefined, true);
+  }
+
   function markDone(taskId: number): Task {
     const task = getTask(taskId);
     requireStatus(task, ['needs_review'], 'A task can be marked done after Claude submits it for review');
@@ -1141,7 +1171,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
   // ---------- views ----------
   /** The rows of the user's lists: each task with its project's name and what the lists show about it. */
   function summaries(where: string, ...params: SQLInputValue[]): TaskSummary[] {
-    const rows = all<Omit<TaskSummary, 'tags' | 'checking'> & { tags: string | null; checking: number }>(
+    const rows = all<Omit<TaskSummary, 'tags' | 'checking' | 'new_note'> & { tags: string | null; checking: number; new_note: number }>(
       `SELECT t.*, p.name AS project,
         (SELECT COUNT(*) FROM revisions r WHERE r.task_id = t.id) AS revision_count,
         (SELECT COUNT(*) FROM attachments a WHERE a.task_id = t.id) AS attachment_count,
@@ -1152,14 +1182,16 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
         (SELECT COUNT(*) FROM test_steps s WHERE s.task_id = t.id AND s.sent_message_id IS NULL
            AND s.round = (SELECT MAX(round) FROM test_steps s2 WHERE s2.task_id = t.id)) AS test_step_count,
         (t.status = 'needs_review' AND ${PENDING_CHECK_SQL}) AS checking,
-        COALESCE((SELECT pr.priority FROM task_priority pr WHERE pr.task_id = t.id), 'normal') AS priority
+        COALESCE((SELECT pr.priority FROM task_priority pr WHERE pr.task_id = t.id), 'normal') AS priority,
+        EXISTS(SELECT 1 FROM progress n WHERE n.task_id = t.id AND n.kind = 'task_note'
+          AND n.id > COALESCE((SELECT ns.note_id FROM task_notes_seen ns WHERE ns.task_id = t.id), 0)) AS new_note
        FROM tasks t JOIN projects p ON p.id = t.project_id LEFT JOIN task_git g ON g.task_id = t.id
        WHERE ${where} ORDER BY t.id DESC`,
       ...params,
     );
     return rows.map((r) => {
       const set = r.tags ? r.tags.split(',') : [];
-      return { ...r, tags: TAGS.filter((t) => set.includes(t)), checking: !!r.checking };
+      return { ...r, tags: TAGS.filter((t) => set.includes(t)), checking: !!r.checking, new_note: !!r.new_note };
     });
   }
 
@@ -1307,6 +1339,20 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
   function claudeSetPriority(taskId: number, raw: unknown): Priority {
     visibleToClaude(getTask(taskId));
     return setPriority(taskId, raw);
+  }
+
+  /**
+   * Claude's note on a task it can see, in any status: it changes no status and no plan, and marks
+   * none of the user's messages read. The user sees it on the task's page and as a mark on its row.
+   */
+  function claudeAddNote(taskId: number, note: string): Progress {
+    const task = getTask(taskId);
+    visibleToClaude(task);
+    const text = requireText(note, 'Note');
+    if (text.length > MAX_NOTE) throw new DomainError('invalid_input', `The note must be at most ${MAX_NOTE} characters.`);
+    const id = insert("INSERT INTO progress (task_id, kind, text, created_at) VALUES (?, 'task_note', ?, ?)", taskId, text, now());
+    emit(task);
+    return one<Progress>('SELECT * FROM progress WHERE id = ?', id)!;
   }
 
   function claimTask(taskId: number): Task {
@@ -1571,6 +1617,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     markDone,
     setAutoDone,
     setPriority,
+    seeNotes,
     relatedTasks,
     listTasks,
     needsYou,
@@ -1583,6 +1630,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     claudeCreateTask,
     claudeSetTags,
     claudeSetPriority,
+    claudeAddNote,
     claimTask,
     submitPlan,
     startImplementation,

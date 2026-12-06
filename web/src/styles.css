@@ -411,6 +411,16 @@ textarea:focus {
   color: var(--claude);
   white-space: nowrap;
 }
+/* On a row: Claude added a note you haven't read on the task's page yet. */
+.note-mark {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--claude-soft);
+  color: var(--claude);
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
 
 /* ---------- tags ---------- */
 .tag-list {
@@ -1192,6 +1202,9 @@ textarea:focus {
 /* What Claude did, while you review: outlined in green, like a step that passed. */
 .claude-did {
   border-color: color-mix(in srgb, var(--go) 45%, var(--line));
+}
+.claude-notes {
+  border-color: color-mix(in srgb, var(--claude) 45%, var(--line));
 }
 .revs {
   display: flex;

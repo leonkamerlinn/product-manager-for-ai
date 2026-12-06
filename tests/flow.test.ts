@@ -565,3 +565,31 @@ test('only the task page asks for related tasks', async () => {
   const page = (await api('GET', `/api/tasks/${a.id}`)).data;
   assert.deepEqual(page.related.map((r: { id: number }) => r.id), [b.id]);
 });
+
+test('Claude adds a note to a waiting task over MCP; its row is marked until the user has seen it', async () => {
+  assert.match(mcp.getInstructions() ?? '', /add_note/);
+  await tool('register_project', { name: 'notes' });
+  const t = (await api('POST', '/api/tasks', { project: 'notes', kind: 'issue', title: 'Waiting plan', body: 'x', released: true })).data;
+  await tool('claim_task', { task_id: t.id });
+  await tool('submit_plan', { task_id: t.id, plan: 'Do it before E2.' });
+
+  const noted = await tool('add_note', { task_id: t.id, note: 'E2 is done, so this can start.' });
+  assert.equal(noted.isError, false, noted.text);
+  assert.match(noted.text, new RegExp(`#${t.id}\\b`));
+  const page = (await api('GET', `/api/tasks/${t.id}`)).data;
+  assert.equal(page.task.status, 'waiting_for_me');
+  assert.deepEqual(page.progress.map((p: { kind: string; text: string }) => [p.kind, p.text]), [['task_note', 'E2 is done, so this can start.']]);
+  assert.equal(page.notes_seen_id, 0);
+
+  const row = async () => (await api('GET', '/api/needs-you')).data.find((r: { id: number }) => r.id === t.id);
+  assert.equal((await row()).new_note, true);
+  assert.equal((await api('POST', `/api/tasks/${t.id}/notes/seen`, { note_id: page.progress[0].id })).status, 204);
+  assert.equal((await row()).new_note, false);
+  assert.equal((await api('POST', `/api/tasks/${t.id}/notes/seen`, {})).status, 400);
+  assert.match((await tool('get_task', { task_id: t.id })).text, /### Your note on the task, /);
+
+  // The user's unsent draft stays out of Claude's reach.
+  const mine = (await api('POST', '/api/tasks', { project: 'notes', kind: 'issue', title: 'Mine', body: '' })).data;
+  assert.equal((await tool('add_note', { task_id: mine.id, note: 'x' })).isError, true);
+  assert.deepEqual((await api('GET', `/api/tasks/${mine.id}`)).data.progress, []);
+});
