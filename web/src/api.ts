@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Lru, retryDelay } from './load.ts';
+import { ApiError, failureMessage, fetchFailure, Lru, retryDelay, worthRetrying } from './load.ts';
 import { keepStreamOpen, type LiveStream, type StreamLike } from './liveStream.ts';
 import type {
   Answer,
@@ -27,15 +27,7 @@ export type { Preview, ProjectSummary, TaskSummary, Problem, ProblemFilter, Prob
 /** A project in the top bar: its counts, and when Claude last called for it (ISO, null if never). */
 export type ProjectInfo = ProjectSummary & { claude_last_call_at: string | null };
 
-export class ApiError extends Error {
-  status: number;
-  code: string;
-  constructor(status: number, code: string, message: string) {
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
-}
+export { ApiError };
 
 async function call<T>(
   method: string,
@@ -53,6 +45,8 @@ async function call<T>(
     keepalive,
     headers: isRaw ? headers : body !== undefined ? { 'content-type': 'application/json' } : undefined,
     body: isRaw ? body : body !== undefined ? JSON.stringify(body) : undefined,
+  }).catch((e: unknown) => {
+    throw fetchFailure(e, navigator.onLine);
   });
   if (res.status === 401) {
     // Public mode: the session ended. Sign in, then come back here.
@@ -60,9 +54,13 @@ async function call<T>(
     throw new ApiError(401, 'unauthorized', 'Sign in again.');
   }
   if (res.status === 204) return undefined as T;
-  const data = res.headers.get('content-type')?.includes('json') ? await res.json() : { message: await res.text() };
-  if (!res.ok) throw new ApiError(res.status, data.error ?? 'error', data.message ?? `Request failed (${res.status}).`);
-  return data as T;
+  const json = res.headers.get('content-type')?.includes('json');
+  if (!res.ok) {
+    // The server's refusals are JSON with a message; anything else (a proxy's error page) is put in our words.
+    const data = json ? ((await res.json().catch(() => null)) as { error?: string; message?: string } | null) : null;
+    throw new ApiError(res.status, data?.error ?? 'error', failureMessage(res.status, data?.message ?? null));
+  }
+  return (json ? await res.json() : { message: await res.text() }) as T;
 }
 
 export interface HelperReply {
@@ -235,11 +233,6 @@ export function useLive(onChange: () => void, kind: LiveKind = 'tasks') {
 
 // The last results by cache key, so a page you have already seen opens at once.
 const cache = new Lru<unknown>(30);
-
-/** A load worth trying again by itself: the network or the server failed, not a refusal. */
-function worthRetrying(e: unknown): boolean {
-  return !(e instanceof ApiError) || e.status >= 500;
-}
 
 /**
  * Loads data, reloads on server changes.

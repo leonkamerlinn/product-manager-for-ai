@@ -126,7 +126,7 @@ Run the server's own `work` prompt; it sends the same text. Its name comes from 
 **Whose turn it is.**
 - **Needs you**: the count is in the tab title, and the tab's icon gets an amber dot. **Notify me** in the top bar (desktop browsers) sends a desktop notification when the count rises while the tab is in the background. It works while a tab is open.
 - **With Claude**: the list, the board and the task page say when Claude last called for the project: "Claude is connected" (a call in the last 3 minutes), "Claude's last call: 12 min ago", or, after 30 minutes with tasks waiting for it, a hint to run `/pm:work` again. A working Claude calls at least every two minutes.
-- **Connection lost**: the page stays as it is, with what you typed, and says **Couldn't refresh this page. Trying again…**; the top bar shows **Reconnecting…** until live updates are back.
+- **Connection lost**: the page stays as it is, with what you typed, and says **Couldn't refresh this page. Trying again…**; the top bar shows **Reconnecting…** until live updates are back. A button pressed meanwhile says why it didn't work (**Can't reach Plan desk. Check your connection and try again.**), and what you typed stays.
 
 **On a phone**, the main actions for the task (Accept plan, Request changes, Mark done, Send results, Message Claude) stay in a bar at the bottom while the Reply panel is off screen. Deleting a draft comment can be undone for 6 seconds.
 
