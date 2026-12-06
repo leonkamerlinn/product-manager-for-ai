@@ -11,6 +11,7 @@ import { ReplyBar } from '../components/ReplyBar.tsx';
 import { ClaudePresence } from '../components/Presence.tsx';
 import { Comments, useCommentDraft } from '../components/Comments.tsx';
 import { ImageStrip } from '../components/ImageStrip.tsx';
+import { useImageViewer } from '../components/ImageViewer.tsx';
 import { currentSteps, TestChecklist, useResultDrafts } from '../components/TestChecklist.tsx';
 import { GitLine } from '../components/Git.tsx';
 import { LoadError, RefreshNotice } from '../components/LoadState.tsx';
@@ -429,6 +430,7 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
   /** Open questions Claude gave a recommendation for: one button can answer them all. */
   const recommended = openQuestions.filter((q) => q.recommendation?.trim());
   const canClose = task.status === 'draft' ? d.by_claude : task.status !== 'done' && task.status !== 'closed';
+  const attached = useImageViewer(d.attachments.map((a) => ({ src: fileUrl(a.id), name: a.filename })));
   const working = task.status === 'planning' || task.status === 'plan_accepted' || task.status === 'in_progress';
   const commentBox = working
     ? {
@@ -508,9 +510,9 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
           {task.body.trim() ? <Markdown>{task.body}</Markdown> : <p className="muted">No description.</p>}
           {d.attachments.length > 0 && (
             <ul className="images">
-              {d.attachments.map((a) => (
+              {d.attachments.map((a, at) => (
                 <li key={a.id}>
-                  <a href={fileUrl(a.id)} target="_blank" rel="noreferrer">
+                  <a {...attached.link(at)}>
                     <img src={fileUrl(a.id)} alt={a.filename} />
                   </a>
                   <span className="small muted">{a.filename}</span>
@@ -518,6 +520,7 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
               ))}
             </ul>
           )}
+          {attached.viewer}
           <SectionHelper taskId={task.id} section="description" />
         </section>
 

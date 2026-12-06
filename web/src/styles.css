@@ -1275,6 +1275,100 @@ textarea:focus {
   border-radius: 6px;
 }
 
+/* ---------- image viewer ---------- */
+/* The page behind an open viewer doesn't scroll. */
+html:has(dialog.viewer[open]) {
+  overflow: hidden;
+}
+.viewer {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: var(--bg);
+  color: var(--ink);
+}
+.viewer[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+/* The dialog holds the focus for the arrow keys; a ring around the whole window says nothing. */
+.viewer:focus {
+  outline: none;
+}
+/* Previous and Next at an end: they look and act switched off, but keep the focus they have. */
+.viewer .button[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.viewer .button[aria-disabled='true']:hover {
+  border-color: var(--line-strong);
+}
+.viewer-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 10px 16px;
+  padding-top: max(10px, env(safe-area-inset-top, 0px));
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 0.9rem;
+}
+.viewer-name {
+  flex: 1 1 8em;
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.viewer-steps {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+/* The image is centred by its margins, so one bigger than the window can still be scrolled to its start. */
+.viewer-stage {
+  display: flex;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 16px;
+  padding-bottom: max(16px, env(safe-area-inset-bottom, 0px));
+}
+.viewer-stage img {
+  flex: none;
+  margin: auto;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.viewer-stage.actual img {
+  max-width: none;
+  max-height: none;
+}
+.viewer-stage img.zoomable {
+  cursor: zoom-in;
+}
+.viewer-stage.actual img.zoomable {
+  cursor: zoom-out;
+}
+/* Thumbnails open the viewer. */
+.thumbs a,
+.images a {
+  cursor: zoom-in;
+}
+
 /* ---------- test checklist ---------- */
 .checklist {
   display: grid;
@@ -1986,11 +2080,17 @@ textarea:focus {
   .close-link,
   .comment-deleted .linkish,
   .step .linkish,
-  .thumbs button {
+  .thumbs button,
+  .viewer-bar .linkish,
+  .viewer-bar a,
+  .capture-added a {
     display: inline-flex;
     align-items: center;
     min-height: 44px;
     padding: 0 6px;
+  }
+  .capture-kind {
+    min-height: 44px;
   }
   .row-actions,
   .q-tools {

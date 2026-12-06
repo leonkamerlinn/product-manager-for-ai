@@ -160,6 +160,8 @@ Sending freezes the round. The next time Claude hands the work back, it adds a n
 
 Comments on a plan or a review can carry screenshots too (**Add screenshot** under the comment box).
 
+A click on any screenshot opens it in the page, fitted to the window: **Previous** and **Next** (or the arrow keys, or a swipe on a phone) step through the others in the same place, **Actual size** shows a big one at full size, and Esc or **Close** returns to the task. Cmd/Ctrl-click still opens it in a new tab.
+
 ### Keeping the list tidy
 
 - **Priority**: **High**, **Normal** or **Low**, on the new-task form and under the title of any task. Claude takes higher priority first within each step of its work: an accepted plan still comes before a queued draft, but among queued drafts the High ones are planned first. The list and the board sort by it too (then newest first), and show High and Low as a badge. Claude may suggest a priority when it files a task; you can change it any time.

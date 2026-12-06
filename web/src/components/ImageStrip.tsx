@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { api, replyImageUrl } from '../api.ts';
 import type { ReplyImage } from '../../../server/domain/types.ts';
+import { useImageViewer } from './ImageViewer.tsx';
 
 export const ACCEPTED_IMAGES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -24,6 +25,7 @@ export function ImageStrip({ images, editable, onAdd }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { link, viewer } = useImageViewer(images.map((i) => ({ src: replyImageUrl(i.id), name: i.filename })));
 
   async function pick(list: FileList) {
     const { ok, problem } = checkImages([...list]);
@@ -45,9 +47,9 @@ export function ImageStrip({ images, editable, onAdd }: Props) {
     <div className="image-strip">
       {images.length > 0 && (
         <ul className="thumbs">
-          {images.map((i) => (
+          {images.map((i, at) => (
             <li key={i.id}>
-              <a href={replyImageUrl(i.id)} target="_blank" rel="noreferrer">
+              <a {...link(at)}>
                 <img src={replyImageUrl(i.id)} alt={i.filename} />
               </a>
               {editable && !i.sent_message_id && (
@@ -68,6 +70,7 @@ export function ImageStrip({ images, editable, onAdd }: Props) {
         </>
       )}
       {error && <p className="error">{error}</p>}
+      {viewer}
     </div>
   );
 }
