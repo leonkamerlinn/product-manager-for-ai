@@ -13,6 +13,7 @@ import { LoadError, RefreshNotice } from '../components/LoadState.tsx';
 import { usePageTitle } from '../title.ts';
 import { turn } from '../turn.ts';
 import { ClaudePresence } from '../components/Presence.tsx';
+import { QuickCapture } from '../components/QuickCapture.tsx';
 import { DEFAULT_FILTERS, hasQuery, matchesQuery, parseFilters, recentFirst, type ListFilters } from '../listFilters.ts';
 
 type View = 'list' | 'board';
@@ -168,6 +169,8 @@ export function TaskList({ project }: { project: string }) {
         </div>
       </div>
 
+      <QuickCapture project={project} filterKind={kind} onAdded={() => void reload()} />
+
       <div className="filters" role="group" aria-label="Show">
         <input
           ref={searchBox}
@@ -222,7 +225,10 @@ export function TaskList({ project }: { project: string }) {
       {tasks.length === 0 && (
         <div className="empty">
           <p>No tasks in {project} yet.</p>
-          <p className="muted">Write an issue for a small fix or a feature for bigger work. Claude plans it and waits for your answers.</p>
+          <p className="muted">
+            Write an issue for a small fix or a feature for bigger work. Claude plans it and waits for your answers. A title in the box above is
+            enough to start.
+          </p>
         </div>
       )}
       {tasks.length > 0 && visible.length === 0 && (

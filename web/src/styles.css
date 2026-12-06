@@ -496,6 +496,32 @@ textarea:focus {
   font: inherit;
   font-size: 0.88rem;
 }
+/* Quick capture: one line above the filters. */
+.capture {
+  margin-top: 16px;
+}
+.capture-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+.capture-kind {
+  flex: none;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+.capture-title {
+  flex: 1;
+  min-width: 0;
+}
+.capture .error,
+.capture-added {
+  margin: 6px 2px 0;
+}
 .filters-empty {
   margin-top: 24px;
 }

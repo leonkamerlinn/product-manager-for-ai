@@ -105,6 +105,8 @@ Run the server's own `work` prompt; it sends the same text. Its name comes from 
    - **Save as draft**: only you can see it.
    - **Save and send to Claude**: Claude can pick it up.
 
+   For a task that needs only a title, use the line at the top of the list: pick Issue or Feature, type the title and press Enter. It is saved as a draft and you stay on the list (**Added #33 to Drafts. Open it** to add details).
+
    Tick **Add another after saving** to file several in a row: the form stays open, says what it saved (**Sent #31 to Claude. Open it**), and keeps the kind, priority and tags for the next one.
 
    A new task you haven't saved is kept in this browser, per project. After a reload or a closed tab, the form opens with it and says **Restored what you were writing**; **Discard** empties it. Screenshots are not kept.
