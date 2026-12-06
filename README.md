@@ -131,7 +131,7 @@ Run the server's own `work` prompt; it sends the same text. Its name comes from 
 
 **Whose turn it is.**
 - **Needs you** is the home page (the **Plan desk** name and **Needs you** in the top bar open it): every task that waits for you, from all projects, in one list. Each project is a group, the one with the most urgent task first; inside a group, high priority comes first, then the newest. Each row says what the task wants (**Read the plan**, **Read plan revision 3**, **Test 4 steps**, **Review the work**) and how long it has waited. A task leaves the list when you answer it, and a new one appears without a reload. With nothing waiting, the page links the project you used last.
-- **Away from the page**: the count is in the tab title, and the tab's icon gets an amber dot. **Notify me** in the top bar (desktop browsers) sends a desktop notification when the count rises while the tab is in the background. It works while a tab is open, and a click on it opens the home page.
+- **Away from the page**: the count is in the tab title, and the tab's icon gets an amber dot. Switch on **Notify me** (in the top bar on a computer, on the home page on a phone) and the browser shows a notification when a task starts to need you, even when Plan desk is closed. See [Notifications and the phone app](#notifications-and-the-phone-app).
 - **With Claude**: the list, the board and the task page say when Claude last called for the project: "Claude is connected" (a call in the last 3 minutes), "Claude's last call: 12 min ago", or, after 30 minutes with tasks waiting for it, a hint to run `/pm:work` again. A working Claude calls at least every two minutes.
 - **Connection lost**: the page stays as it is, with what you typed, and says **Couldn't refresh this page. Trying again…**; the top bar shows **Reconnecting…** until live updates are back. A button pressed meanwhile says why it didn't work (**Can't reach Plan desk. Check your connection and try again.**), and what you typed stays.
 
@@ -140,6 +140,24 @@ Run the server's own `work` prompt; it sends the same text. Its name comes from 
 Each task page has **What Claude sees**, showing the full text Claude gets for that task. **Sent to Claude** lists every message you sent, and when Claude read it.
 
 A task number such as #8 in a plan, a progress note or a question links to that task. "PR #13" and code are left as they are.
+
+### Notifications and the phone app
+
+Plan desk can be installed like an app, and it notifies you when a task starts to need you: a plan to read, work to review or to test.
+
+- **Computer:** switch on **Notify me** in the top bar and allow notifications when the browser asks.
+- **Android:** open Plan desk in Chrome and switch on **Notify me** on the home page. Installing it (Chrome's menu → **Add to Home screen**) is optional.
+- **iPhone, iPad** (iOS 16.4 or later): open Plan desk in Safari, tap Share → **Add to Home Screen**, open **Plan desk** from the Home Screen and sign in. Then switch on **Notify me** on the home page. A Safari tab can't notify; the home page says so.
+
+What to expect:
+- **A first notification comes at once**, so you see that it works. If it couldn't go out, the switch says so and the reason is on the Problems page.
+- **One new task** is named ("Read the plan: #12 Fix the login button (shop)") and a click opens it. **Several at once** are counted ("3 tasks need you: 2 in shop, 1 in blog.") and a click opens the home page. A newer notification replaces the one before.
+- **Each browser has its own switch.** The 20 browsers switched on last are kept. Switch it off in a browser and that browser is forgotten.
+- **Signing out** (public mode) stops the notifications in that browser first. They come back when you sign in there again, if the switch was on.
+- **Your own moves don't notify**, and neither does what was already waiting when you switched it on.
+- **Without push** (an older browser, or a browser cut off from its push service), a computer still shows a notification while a Plan desk tab is open and in the background. The switch says when that is the case.
+
+How it travels: the server sends each notification to the push service of the browser's maker (Google for Chrome, Mozilla for Firefox, Apple for Safari), which wakes the browser. The text is encrypted so that only your browser can read it. The push service sees the app's address as the sender's contact (see `PM_PUSH_CONTACT` under [Public mode](#public-mode-a-server)). Nothing is sent to a push service until a browser switches **Notify me** on. Push needs `https` (or `localhost`).
 
 ### Testing with a checklist
 
@@ -194,11 +212,11 @@ A click on any screenshot opens it in the page, fitted to the window: **Previous
 
 | From | Errors | Warnings |
 |---|---|---|
-| Server | something broke while answering a request, a crash, a file missing on disk | the app refused something you clicked, a body that wasn't valid JSON, a restart after a crash |
+| Server | something broke while answering a request, a crash, a file missing on disk | the app refused something you clicked, a body that wasn't valid JSON, a restart after a crash, a notification that a push service refused or that couldn't reach it |
 | Claude | a tool failed | a tool call was refused (for example `start_implementation` before you accepted the plan) |
 | Helper | the call to OpenRouter failed | the helper isn't set up (`OPENROUTER_API_KEY`) |
 | Sign-in | | a wrong password, a lockout, a connector whose sign-in was refused |
-| Browser | a crash in this web app, on any device | |
+| Browser | a crash in this web app, on any device | **Notify me** couldn't be switched on in that browser |
 
 - **Grouped:** each kind of problem is one row with a count and when it was last seen.
 - **Resolve** hides a row until it happens again. Then it comes back, marked **Came back**. Resolved rows are deleted after 30 days, and at most 500 rows are kept.
@@ -257,9 +275,10 @@ Without `OPENROUTER_API_KEY` the app runs normally and the helper says what is m
 Set `PM_PUBLIC_URL` (e.g. `https://pm.example.com`) and `PM_OWNER_PASSWORD` (12+ characters). Then:
 - the UI and `/api` need a sign-in with the owner password (an HttpOnly session cookie, 30 days);
 - `/mcp` needs an OAuth access token. MCP clients get one through OAuth 2.1 with dynamic client registration and PKCE: you approve each new client by entering the owner password once. Access tokens last an hour and refresh for 90 days;
-- only `PM_PUBLIC_URL`'s host (and localhost, for health checks) is accepted; `/healthz` is open.
+- only `PM_PUBLIC_URL`'s host (and localhost, for health checks) is accepted; `/healthz` is open;
+- the files a phone fetches to install the app are open too: `/manifest.webmanifest`, `/sw.js` and the three icons. They are the same for everyone and hold nothing of yours.
 
-Other variables: `PORT` (default 4317), `PM_HOST` (default 127.0.0.1), `PM_DATA_DIR` (default `data/`), `OPENROUTER_API_KEY` and `PM_HELPER_MODEL` (see [Helper](#helper)).
+Other variables: `PORT` (default 4317), `PM_HOST` (default 127.0.0.1), `PM_DATA_DIR` (default `data/`), `OPENROUTER_API_KEY` and `PM_HELPER_MODEL` (see [Helper](#helper)), and `PM_PUSH_CONTACT`: the contact that push services get with every notification, as a `mailto:` or `https:` address. Without it they get `PM_PUBLIC_URL`, or a placeholder when the app runs locally.
 
 ## Deploy
 
@@ -293,7 +312,10 @@ Layout:
 - `server/helper.ts`, `server/helperModels.ts`: the helper and its models.
 - `server/auth.ts`: public mode's owner login and OAuth.
 - `server/api.ts`: the REST API for the UI.
+- `server/push.ts`: notifications by Web Push, on Node's own crypto: the message encryption, the sender's signature, the subscribed browsers, and when a push goes out.
+- `server/publicPost.ts`: the request to a push service: a POST that only ever connects to a public address.
 - `web/src/`: the React UI.
+- `web/public/`: what makes the UI installable: the service worker (`sw.js`), the manifest and the icons.
 - `docs/design.md`: the rules in more detail.
 
 **Changing the work prompt.** `/pm:work` and the server's `work` prompt must send the same text. After you change `workPrompt()`, copy its output into `plugin/commands/work.md` below the frontmatter (`tests/plugin.test.ts` fails until they match and shows the difference), and bump `version` in `plugin/.claude-plugin/plugin.json` so installed copies see an update. Check the plugin with `claude plugin validate .`.

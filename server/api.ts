@@ -372,7 +372,8 @@ export function apiRouter(domain: Domain, helper: HelperRunner, problems: Proble
     if (!message) throw new DomainError('invalid_input', 'A report needs a message.');
     reports.push(t);
     problems.record({
-      level: 'error',
+      // A crash is an error. The page may say that something is only a limit of the browser it runs in.
+      level: req.body?.level === 'warning' ? 'warning' : 'error',
       source: 'browser',
       where: 'web app',
       message,

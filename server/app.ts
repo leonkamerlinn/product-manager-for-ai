@@ -14,6 +14,8 @@ import { mcpHandler } from './mcp.ts';
 import { openRouterHelper, type HelperRunner } from './helper.ts';
 import { createAuth } from './auth.ts';
 import { createProblems, type Problems } from './problems.ts';
+import { createPush, pushRouter, watchNeedsYou } from './push.ts';
+import type { Post } from './publicPost.ts';
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '../..');
 
@@ -30,7 +32,22 @@ export interface StartOptions {
   publicUrl?: string;
   /** Required in public mode. */
   ownerPassword?: string;
+  /**
+   * The contact that goes to a push service with every push, as a mailto: or https: address
+   * (PM_PUSH_CONTACT). Without it: the public URL, or a placeholder when the app is local-only.
+   */
+  pushContact?: string;
+  /** For tests: stands in for the push services. */
+  pushPost?: Post;
 }
+
+/**
+ * What a phone fetches without the owner's cookie when it installs the app or wakes its service
+ * worker. They are the same for everyone and hold nothing private.
+ */
+const INSTALL_FILES = ['/manifest.webmanifest', '/sw.js', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png'];
+/** A push service wants a contact with every push. A local-only app has no address of its own to give. */
+const NO_CONTACT = 'mailto:owner@plan-desk.invalid';
 
 const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 
@@ -59,13 +76,22 @@ function stampRefused(problems: Problems) {
 }
 
 export async function startServer(opts: StartOptions = {}): Promise<Server & { problems: Problems }> {
+  const publicUrl = opts.publicUrl ? new URL(opts.publicUrl) : null;
+  if (publicUrl && !opts.ownerPassword) throw new Error('PM_OWNER_PASSWORD is required when PM_PUBLIC_URL is set.');
+  const pushContact = opts.pushContact?.trim();
+  if (pushContact && !/^(mailto:\S+@\S+|https:\/\/\S+)$/.test(pushContact)) {
+    throw new Error('PM_PUSH_CONTACT must be a mailto: or https: address, for example mailto:you@example.com.');
+  }
+
   const dataDir = resolve(opts.dataDir ?? join(ROOT, 'data'));
   const db = openDb(join(dataDir, 'pm.db'));
   const domain = createDomain(db, { uploadsDir: join(dataDir, 'uploads') });
   const problems = createProblems(db);
-
-  const publicUrl = opts.publicUrl ? new URL(opts.publicUrl) : null;
-  if (publicUrl && !opts.ownerPassword) throw new Error('PM_OWNER_PASSWORD is required when PM_PUBLIC_URL is set.');
+  const push = createPush(db, {
+    subject: pushContact || (publicUrl?.protocol === 'https:' ? publicUrl.origin : NO_CONTACT),
+    problems,
+    post: opts.pushPost,
+  });
   const auth = publicUrl ? createAuth({ db, publicUrl, ownerPassword: opts.ownerPassword!, problems }) : null;
 
   const app = express();
@@ -97,6 +123,9 @@ export async function startServer(opts: StartOptions = {}): Promise<Server & { p
     app.post('/mcp', stampRefused(problems), auth.requireBearer, express.json({ limit: '2mb' }), mcpHandler(domain, problems));
     app.get('/mcp', mcpNotAllowed);
     app.delete('/mcp', mcpNotAllowed);
+    // The source when it is there (dev, tests), the build otherwise (the Docker image has no web/).
+    const webPublic = join(ROOT, 'web/public');
+    app.get(INSTALL_FILES, express.static(existsSync(webPublic) ? webPublic : join(ROOT, 'dist/web'), { index: false }));
     // Everything else is the owner's: the UI and /api.
     app.use(sameOrigin(publicUrl.origin), auth.requireOwner);
   } else {
@@ -117,9 +146,19 @@ export async function startServer(opts: StartOptions = {}): Promise<Server & { p
   app.get('/api/config', (_req, res) => {
     res.json(config);
   });
+  app.use('/api/push', express.json({ limit: '16kb' }), pushRouter(push));
   app.use('/api', express.json({ limit: '2mb' }), apiRouter(domain, opts.helper ?? openRouterHelper(), problems));
 
   const server = createServer(app);
+
+  // A task starts to need the user: the browsers that switched on Notify me hear it, open or not.
+  const watch = watchNeedsYou(domain, push, {
+    onError: (e) => {
+      const err = e instanceof Error ? e : new Error(String(e));
+      problems.record({ level: 'error', source: 'server', where: 'push', message: err.message, stack: err.stack });
+    },
+  });
+  server.on('close', () => watch.stop());
 
   if (opts.dev) {
     const { createServer: createVite } = await import('vite');

@@ -12,6 +12,7 @@ const server = await startServer({
   host: process.env.PM_HOST || undefined,
   publicUrl,
   ownerPassword: process.env.PM_OWNER_PASSWORD,
+  pushContact: process.env.PM_PUSH_CONTACT,
 });
 const addr = server.address() as AddressInfo;
 const url = publicUrl ? publicUrl.replace(/\/$/, '') : `http://127.0.0.1:${addr.port}`;

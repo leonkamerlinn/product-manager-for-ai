@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { faviconHref, needsYouText, shouldNotify } from '../web/src/notify.ts';
+import { faviconHref, isNotifyChoice, needsYouText, shouldNotify } from '../web/src/notify.ts';
 
 test('a notification goes out only when the count rises on a hidden tab', () => {
   assert.equal(shouldNotify(1, 2, true, true), true);
@@ -31,4 +31,10 @@ test('the notification says how many tasks need you, and where', () => {
     needsYouText([{ name: 'shop', needs_you: 2 }, { name: 'blog', needs_you: 1 }, { name: 'api', needs_you: 0 }]),
     '3 tasks need you: 2 in shop, 1 in blog.',
   );
+});
+
+test("another tab's change of the choice is recognised among storage events", () => {
+  assert.equal(isNotifyChoice({ key: 'pm.notify' }), true);
+  assert.equal(isNotifyChoice({ key: null }), true, 'storage was cleared');
+  assert.equal(isNotifyChoice({ key: 'pm.draft.shop' }), false);
 });

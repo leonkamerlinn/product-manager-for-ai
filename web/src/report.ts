@@ -3,7 +3,7 @@ import { ApiError } from './api.ts';
 
 let last = { key: '', at: 0 };
 
-export function reportProblem(r: { message: string; stack?: string; page?: string }): void {
+export function reportProblem(r: { message: string; stack?: string; page?: string; level?: 'warning' }): void {
   try {
     const key = `${r.message}|${(r.stack ?? '').slice(0, 300)}`;
     const t = Date.now();
@@ -17,6 +17,7 @@ export function reportProblem(r: { message: string; stack?: string; page?: strin
         message: r.message.slice(0, 2000),
         stack: r.stack?.slice(0, 8000),
         page: r.page ?? (window.location.hash || '/'),
+        level: r.level,
       }),
       keepalive: true,
     }).catch(() => {});

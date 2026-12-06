@@ -266,12 +266,18 @@ test('browser reports are recorded with the page and browser, capped, and rate l
   assert.ok(find((p) => p.title === 'huge')!.detail.length <= 16384);
   assert.equal((await api('POST', '/api/problems/report', { stack: 'no message' })).status, 400);
 
-  // 20 a minute, server-wide: two are used above.
+  // What the browser can't do (no push service) is a warning, not an error. Any other level is an error.
+  assert.equal((await report('Push could not be switched on', { level: 'warning' })).status, 204);
+  assert.equal(find((p) => p.title === 'Push could not be switched on')!.level, 'warning');
+  assert.equal((await report('Odd level', { level: 'info' })).status, 204);
+  assert.equal(find((p) => p.title === 'Odd level')!.level, 'error');
+
+  // 20 a minute, server-wide: four are used above.
   const statuses: number[] = [];
   for (let i = 0; i < 20; i++) statuses.push((await report('TypeError: loop')).status);
-  assert.deepEqual(statuses.slice(0, 18), Array(18).fill(204));
-  assert.deepEqual(statuses.slice(18), [429, 429]);
-  assert.equal(find((p) => p.title === 'TypeError: loop')!.count, 18, 'repeats are one row');
+  assert.deepEqual(statuses.slice(0, 16), Array(16).fill(204));
+  assert.deepEqual(statuses.slice(16), [429, 429, 429, 429]);
+  assert.equal(find((p) => p.title === 'TypeError: loop')!.count, 16, 'repeats are one row');
 });
 
 test('list, resolve, reopen and resolve all over REST', async () => {

@@ -1,5 +1,7 @@
 // Ways the app says a task needs you while you look elsewhere: a dot on the tab's icon, and, if
-// you switch it on, a desktop notification when the count rises while the tab is in the background.
+// you switch Notify me on, a notification. Where the browser has push, the server sends it and
+// the service worker shows it (push.ts); otherwise an open tab shows it when the count rises
+// while the tab is in the background (this file).
 
 const ICON =
   "<rect x='4' y='3' width='24' height='26' rx='3' fill='%232346D8'/>" +
@@ -23,40 +25,40 @@ export function shouldNotify(prev: number | null, next: number, hidden: boolean,
   return on && hidden && prev !== null && next > prev;
 }
 
-/** The notification's text: "1 task needs you in shop." or "3 tasks need you: 2 in shop, 1 in blog." */
-export function needsYouText(projects: { name: string; needs_you: number }[]): string {
-  const waiting = projects.filter((p) => p.needs_you > 0);
-  const total = waiting.reduce((n, p) => n + p.needs_you, 0);
-  const head = `${total} task${total === 1 ? ' needs' : 's need'} you`;
-  if (waiting.length <= 1) return `${head}${waiting.length ? ` in ${waiting[0].name}` : ''}.`;
-  return `${head}: ${waiting.map((p) => `${p.needs_you} in ${p.name}`).join(', ')}.`;
-}
+// The notification's text: "1 task needs you in shop." The server's pushes say the same words.
+export { needsYouText } from '../../server/domain/ask.ts';
 
 const KEY = 'pm.notify';
 
-/**
- * Desktop notifications can work here. Not on touch devices: a phone's browser shows a page's
- * notification only through a service worker, which this app doesn't have.
- */
-export function notifySupported(): boolean {
-  return typeof Notification !== 'undefined' && !window.matchMedia?.('(pointer: coarse)').matches;
-}
-
-/** The switch is on: the user chose it here, and the browser still allows it. */
-export function notifyWanted(): boolean {
+/** What the user chose in this browser (see `chosenChannel`), or null. */
+export function notifyChoice(): string | null {
   try {
-    return notifySupported() && Notification.permission === 'granted' && localStorage.getItem(KEY) === '1';
+    return localStorage.getItem(KEY);
   } catch {
-    return false;
+    return null;
   }
 }
 
-export function storeNotify(on: boolean): void {
+/** A `storage` event about the choice: another tab switched Notify me, or storage was cleared (no key). */
+export function isNotifyChoice(e: { key: string | null }): boolean {
+  return e.key === null || e.key === KEY;
+}
+
+export function storeNotifyChoice(choice: string | null): void {
   try {
-    if (on) localStorage.setItem(KEY, '1');
+    if (choice) localStorage.setItem(KEY, choice);
     else localStorage.removeItem(KEY);
   } catch {
     // storage unavailable: the choice lasts until the page is reloaded
+  }
+}
+
+/** The browser allows notifications for this site right now. */
+export function notificationsGranted(): boolean {
+  try {
+    return Notification.permission === 'granted';
+  } catch {
+    return false;
   }
 }
 

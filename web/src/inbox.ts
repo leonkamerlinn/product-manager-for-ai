@@ -1,5 +1,5 @@
 // The home page: every task that needs the user, from every project.
-import type { Priority, Status } from '../../server/domain/types.ts';
+import type { Priority } from '../../server/domain/types.ts';
 import { byPriority } from './priority.ts';
 
 const RANK: Record<Priority, number> = { high: 0, normal: 1, low: 2 };
@@ -26,12 +26,8 @@ export function inboxHeading(count: number): string {
   return `${count} task${count === 1 ? ' needs' : 's need'} you`;
 }
 
-/** What the task wants from the user, in a few words. */
-export function askOf(t: { status: Status; revision_count: number; test_step_count: number }): string {
-  if (t.status === 'waiting_for_me') return t.revision_count > 1 ? `Read plan revision ${t.revision_count}` : 'Read the plan';
-  if (t.test_step_count > 0) return `Test ${t.test_step_count} step${t.test_step_count === 1 ? '' : 's'}`;
-  return 'Review the work';
-}
+// What a row asks for. The server's pushes say the same words.
+export { askOf } from '../../server/domain/ask.ts';
 
 /**
  * For the task page, once nothing else in its project needs the user: what does in the others.

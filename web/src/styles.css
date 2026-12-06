@@ -170,7 +170,8 @@ pre {
 .reconnecting + .problems-link {
   margin-left: 0;
 }
-/* Notify me: a small switch. Shown only where desktop notifications can work. */
+/* Notify me: a small switch, shown where the browser can notify. In the top bar for a mouse, on
+   the home page for a finger (see "phones and touch"). */
 .notify-switch {
   position: relative;
   padding: 4px 0 4px 36px;
@@ -214,10 +215,18 @@ pre {
 .notify-switch[aria-checked='true']::after {
   transform: translateX(12px);
 }
-.notify-blocked {
+.notify-switch[aria-busy='true'] {
+  cursor: progress;
+}
+.notify-note {
   color: var(--muted);
   font-size: 0.8rem;
   white-space: nowrap;
+}
+/* The home page's own switch and its notes: for touch devices only. */
+.inbox .notify-switch,
+.inbox-note {
+  display: none;
 }
 .signout {
   margin: 0;
@@ -1945,9 +1954,9 @@ html:has(dialog.viewer[open]) {
   .signout {
     order: 3;
   }
-  /* A narrow desktop window: the switch goes after the projects. (Phones don't show it.) */
+  /* A narrow desktop window: the switch goes after the projects. (Phones have it on the home page.) */
   .notify-switch,
-  .notify-blocked {
+  .notify-note {
     order: 3;
   }
   .row {
@@ -2113,6 +2122,10 @@ html:has(dialog.viewer[open]) {
     padding-left: max(var(--edge, 24px), env(safe-area-inset-left, 0px));
     padding-right: max(var(--edge, 24px), env(safe-area-inset-right, 0px));
   }
+  /* Installed on a phone, the top bar can sit under the status bar. */
+  .topbar {
+    padding-top: max(10px, env(safe-area-inset-top, 0px));
+  }
 }
 @media (max-width: 600px) {
   .topbar,
@@ -2122,6 +2135,26 @@ html:has(dialog.viewer[open]) {
 }
 /* A finger needs 44px. Mouse users keep the compact controls. */
 @media (pointer: coarse) {
+  /* Notify me moves from the top bar, which scrolls sideways on a phone, to the home page. */
+  .topbar .notify-switch,
+  .topbar .notify-note {
+    display: none;
+  }
+  .inbox .notify-switch {
+    display: inline-block;
+    min-height: 44px;
+    color: var(--ink);
+    font-size: 0.95rem;
+    -webkit-user-select: none;
+    user-select: none;
+    touch-action: manipulation;
+  }
+  .inbox-note {
+    display: block;
+    margin: 6px 0 0;
+    font-size: 0.88rem;
+    white-space: normal;
+  }
   .button,
   .chip,
   .segmented button,

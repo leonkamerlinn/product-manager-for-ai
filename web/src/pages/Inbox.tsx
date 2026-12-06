@@ -4,6 +4,8 @@ import { href, lastProject } from '../App.tsx';
 import { ByClaudeTag, KindTag, PriorityTag } from '../components/Status.tsx';
 import { TagList } from '../components/Tags.tsx';
 import { LoadError, RefreshNotice } from '../components/LoadState.tsx';
+import { NotifyNote, NotifySwitch } from '../components/NotifySwitch.tsx';
+import { NotifyContext } from '../useNotify.ts';
 import { askOf, inboxGroups, inboxHeading } from '../inbox.ts';
 import { ProjectsContext } from '../projects.ts';
 import { ago, when } from '../time.ts';
@@ -13,6 +15,7 @@ import { usePageTitle } from '../title.ts';
 export function InboxPage() {
   const { data: tasks, error, reload } = useLoad(() => api.needsYou(), [], 'tasks', 'needs-you');
   const projects = useContext(ProjectsContext);
+  const notify = useContext(NotifyContext);
   usePageTitle('Needs you');
   if (!tasks) return error ? <LoadError error={error} retry={() => void reload()} /> : <p className="muted">Loading…</p>;
 
@@ -25,7 +28,15 @@ export function InboxPage() {
       {error && <RefreshNotice error={error} />}
       <div className="list-head">
         <h1>{inboxHeading(tasks.length)}</h1>
+        <NotifySwitch />
       </div>
+      <NotifyNote className="notify-note inbox-note" />
+      {notify?.installHint && (
+        <p className="inbox-note muted">
+          To get a notification on this device when a task needs you: tap Share, then Add to Home Screen. Open Plan desk
+          from the Home Screen and switch on Notify me there.
+        </p>
+      )}
       {tasks.length === 0 && (
         <div className="empty">
           <p>Plans to read and work to test show up here, from every project.</p>

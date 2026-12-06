@@ -91,6 +91,12 @@ export const api = {
   projects: () => call<ProjectInfo[]>('GET', '/projects'),
   tasks: (project: string) => call<TaskSummary[]>('GET', `/projects/${encodeURIComponent(project)}/tasks`),
   needsYou: () => call<TaskSummary[]>('GET', '/needs-you'),
+  /** The server's public key: a browser subscribes to push with it. */
+  pushKey: () => call<{ key: string }>('GET', '/push/key'),
+  /** Keeps this browser's push subscription. With `hello`, a first push goes out; `delivered` says whether the push service took it. */
+  pushSubscribe: (subscription: PushSubscriptionJSON, hello: boolean) =>
+    call<{ subscribed: true; delivered: boolean | null }>('POST', '/push/subscribe', { subscription, hello }),
+  pushUnsubscribe: (endpoint: string) => call<{ subscribed: false }>('POST', '/push/unsubscribe', { endpoint }),
   /** The detail without related tasks, which cost a scan of the project (the edit form, Mark done). */
   task: (id: number) => call<TaskDetail>('GET', `/tasks/${id}?related=0`),
   /** The task page: the detail plus related tasks. */

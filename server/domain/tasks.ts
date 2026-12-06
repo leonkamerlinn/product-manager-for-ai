@@ -64,6 +64,8 @@ export class DomainError extends Error {
 export interface ChangeEvent {
   taskId: number | null;
   projectId: number;
+  /** The user's own move put the task back in front of them (a reopening): not news to them. */
+  byUser?: true;
 }
 
 export const IMAGE_TYPES: Record<string, string> = {
@@ -237,8 +239,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     }
   }
 
-  function emit(task: Task | null, projectId?: number) {
-    events.emit('change', { taskId: task?.id ?? null, projectId: task?.project_id ?? projectId } as ChangeEvent);
+  function emit(task: Task | null, projectId?: number, byUser?: true) {
+    events.emit('change', { taskId: task?.id ?? null, projectId: task?.project_id ?? projectId, ...(byUser && { byUser }) } as ChangeEvent);
   }
 
   // ---------- reads ----------
@@ -731,7 +733,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
         now(),
       );
     });
-    emit(task);
+    emit(task, undefined, true);
     return getTask(id);
   }
 

@@ -9,7 +9,8 @@ import type { Kind } from '../../server/domain/types.ts';
 import { useScrollRestoration } from './scroll.ts';
 import { setNeedsYouCount } from './title.ts';
 import { ProjectsContext } from './projects.ts';
-import { allowNotifications, needsYouText, notifySupported, notifyWanted, setFavicon, shouldNotify, showNotification, storeNotify } from './notify.ts';
+import { NotifyContext, useNotify } from './useNotify.ts';
+import { NotifyNote, NotifySwitch } from './components/NotifySwitch.tsx';
 
 export type Route =
   | { page: 'home' }
@@ -119,34 +120,12 @@ export function App() {
   useEffect(() => setNeedsYouCount(totalNeedsYou), [totalNeedsYou]);
 
   // Outside the page: a dot on the tab's icon while anything needs you, and, when switched on,
-  // a desktop notification when the count rises while the tab is in the background.
-  const [canNotify] = useState(notifySupported);
-  const [notifyOn, setNotifyOn] = useState(notifyWanted);
-  const [notifyBlocked, setNotifyBlocked] = useState(false);
-  const lastCount = useRef<number | null>(null);
-  useEffect(() => {
-    if (!projects) return;
-    setFavicon(totalNeedsYou > 0);
-    if (shouldNotify(lastCount.current, totalNeedsYou, document.hidden, notifyOn)) {
-      showNotification(needsYouText(projects), () => go(href.home));
-    }
-    lastCount.current = totalNeedsYou;
-  }, [projects, totalNeedsYou, notifyOn]);
-
-  async function toggleNotify() {
-    setNotifyBlocked(false);
-    if (notifyOn) {
-      storeNotify(false);
-      setNotifyOn(false);
-    } else if (await allowNotifications()) {
-      storeNotify(true);
-      setNotifyOn(true);
-    } else {
-      setNotifyBlocked(true);
-    }
-  }
+  // a notification, by push where the browser has it.
+  const notify = useNotify(projects, totalNeedsYou, go);
+  const [leaving, setLeaving] = useState(false);
 
   return (
+    <NotifyContext.Provider value={notify}>
     <div className="shell">
       <header className="topbar">
         <a className="brand" href={href.home}>
@@ -190,26 +169,24 @@ export function App() {
           Problems
           {openErrors > 0 && <span className="count count-danger">{openErrors}</span>}
         </a>
-        {canNotify && (
-          <button
-            type="button"
-            role="switch"
-            aria-checked={notifyOn}
-            className="notify-switch"
-            title="A desktop notification when a task needs you and this tab is in the background"
-            onClick={() => void toggleNotify()}
-          >
-            Notify me
-          </button>
-        )}
-        {notifyBlocked && (
-          <span className="notify-blocked" role="status">
-            Notifications are blocked for this site in the browser's settings.
-          </span>
-        )}
+        <NotifySwitch />
+        <NotifyNote />
         {config?.publicMode && (
-          <form method="post" action="/logout" className="signout">
-            <button type="submit" className="linkish">
+          <form
+            method="post"
+            action="/logout"
+            className="signout"
+            onSubmit={(e) => {
+              // Notifications name tasks, and the switch that stops them is behind the sign-in:
+              // this browser's end first. Signing in again brings them back if the switch was on.
+              e.preventDefault();
+              if (leaving) return;
+              setLeaving(true);
+              const form = e.currentTarget;
+              void notify.leave().then(() => form.submit());
+            }}
+          >
+            <button type="submit" className="linkish" disabled={leaving}>
               Sign out
             </button>
           </form>
@@ -229,6 +206,7 @@ export function App() {
         </ProjectsContext.Provider>
       </main>
     </div>
+    </NotifyContext.Provider>
   );
 }
 

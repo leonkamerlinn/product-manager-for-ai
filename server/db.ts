@@ -254,6 +254,15 @@ CREATE TABLE IF NOT EXISTS app_meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+-- Browsers that switched on Notify me. The endpoint is a secret address at the browser vendor's
+-- push service; the two keys encrypt each message so that only that browser can read it.
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  endpoint TEXT PRIMARY KEY,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
 `;
 
 export function openDb(path: string): DatabaseSync {
