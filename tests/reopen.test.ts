@@ -213,6 +213,7 @@ test('reopening a done task drops a check request Claude never answered', () => 
   d.reopenTask(t.id);
 
   // Your turn: on your list, and nothing waits for Claude.
+  assert.deepEqual(d.needsYou().map((x) => x.id), [t.id]);
   assert.equal(d.listProjects()[0].needs_you, 1);
   assert.deepEqual(d.actionable('demo'), []);
   assert.deepEqual(d.getTaskDetail(t.id).dropped_checks, [check.id]);
@@ -231,11 +232,11 @@ test('a check asked after reopening waits for Claude as usual', () => {
   d.addComment(t.id, 'The total is off again, see the receipt.');
   d.sendMessage(t.id, 'check', d.previewMessage(t.id, 'check').hash);
 
-  assert.equal(d.listProjects()[0].needs_you, 0);
+  assert.deepEqual(d.needsYou(), []);
   assert.deepEqual(d.getTaskDetail(t.id).dropped_checks, []);
   d.claudeGetTask(t.id);
   assert.equal(d.finishCheck(t.id, false, 'The rounding is wrong.').markedDone, false);
-  assert.equal(d.listProjects()[0].needs_you, 1);
+  assert.deepEqual(d.needsYou().map((x) => x.id), [t.id]);
 });
 
 test("a closed task that waited for Claude's check waits for it again", () => {
@@ -246,7 +247,7 @@ test("a closed task that waited for Claude's check waits for it again", () => {
   d.closeTask(t.id);
   assert.equal(d.reopenTask(t.id).status, 'needs_review');
   // Back where it was: with Claude.
-  assert.equal(d.listProjects()[0].needs_you, 0);
+  assert.deepEqual(d.needsYou(), []);
   assert.deepEqual(d.getTaskDetail(t.id).dropped_checks, []);
 });
 

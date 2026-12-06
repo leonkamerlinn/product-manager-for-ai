@@ -94,6 +94,10 @@ Unsent answers and comments, and helper conversations, are never part of anythin
 - **Claude's last call:** two stamps in `app_meta`. One is written once a request is past the bearer check (`noteClaudeCall`). The other is written when a bearer token was refused (`noteRefusedCall`). Neither notifies.
 - **Per project:** `noteClaudeCall` also stamps `claude_last_call:<project>` when the call names a project (`project`, or `name` for `register_project`) or a task (`task_id`, resolved with `projectNameOfTask`). `GET /api/projects` returns it as `claude_last_call_at`. The web app re-reads projects every 60 seconds while the tab is visible, and `web/src/presence.ts` turns the stamp and the number of tasks waiting for Claude into the "Claude is connected" line. `wait_for_activity` returns after at most 110 seconds, so a working Claude calls at least every two minutes: 3 minutes without a call means it isn't waiting on this project.
 
+## What needs the user
+
+`GET /api/needs-you` (`needsYou`) returns the task summaries the lists use, for every task with status `waiting_for_me` or `needs_review` and no unanswered check request: the same rule as a project's `needs_you`, so the list's length equals the sum of those counts. `web/src/inbox.ts` groups them by project. The page reloads on the same live events as the lists.
+
 ## Waiting
 
 Claude Code cuts off silent HTTP tool calls after 5 minutes and moves calls longer than 2 minutes into the background. So `wait_for_activity` returns after at most 110 seconds, and the `work` prompt calls it in a loop. A change in the project wakes it immediately.

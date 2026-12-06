@@ -1137,10 +1137,10 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
   }
 
   // ---------- views ----------
-  function listTasks(project: string): TaskSummary[] {
-    const p = getProject(project);
+  /** The rows of the user's lists: each task with its project's name and what the lists show about it. */
+  function summaries(where: string, ...params: SQLInputValue[]): TaskSummary[] {
     const rows = all<Omit<TaskSummary, 'tags' | 'checking'> & { tags: string | null; checking: number }>(
-      `SELECT t.*, ? AS project,
+      `SELECT t.*, p.name AS project,
         (SELECT COUNT(*) FROM revisions r WHERE r.task_id = t.id) AS revision_count,
         (SELECT COUNT(*) FROM attachments a WHERE a.task_id = t.id) AS attachment_count,
         (SELECT COUNT(*) FROM messages m WHERE m.task_id = t.id AND m.delivered_at IS NULL) AS unread_by_claude,
@@ -1151,15 +1151,23 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
            AND s.round = (SELECT MAX(round) FROM test_steps s2 WHERE s2.task_id = t.id)) AS test_step_count,
         (t.status = 'needs_review' AND ${PENDING_CHECK_SQL}) AS checking,
         COALESCE((SELECT pr.priority FROM task_priority pr WHERE pr.task_id = t.id), 'normal') AS priority
-       FROM tasks t LEFT JOIN task_git g ON g.task_id = t.id
-       WHERE t.project_id = ? ORDER BY t.id DESC`,
-      p.name,
-      p.id,
+       FROM tasks t JOIN projects p ON p.id = t.project_id LEFT JOIN task_git g ON g.task_id = t.id
+       WHERE ${where} ORDER BY t.id DESC`,
+      ...params,
     );
     return rows.map((r) => {
       const set = r.tags ? r.tags.split(',') : [];
       return { ...r, tags: TAGS.filter((t) => set.includes(t)), checking: !!r.checking };
     });
+  }
+
+  function listTasks(project: string): TaskSummary[] {
+    return summaries('t.project_id = ?', getProject(project).id);
+  }
+
+  /** The inbox: every task that waits for the user, in all projects. The same rule as a project's `needs_you`. */
+  function needsYou(): TaskSummary[] {
+    return summaries(`t.status IN ('waiting_for_me', 'needs_review') AND NOT ${PENDING_CHECK_SQL}`);
   }
 
   /**
@@ -1557,6 +1565,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     setPriority,
     relatedTasks,
     listTasks,
+    needsYou,
     getTaskDetail,
     claudeView,
     // claude

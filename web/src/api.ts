@@ -90,6 +90,7 @@ export const api = {
   config: () => call<AppConfig>('GET', '/config'),
   projects: () => call<ProjectInfo[]>('GET', '/projects'),
   tasks: (project: string) => call<TaskSummary[]>('GET', `/projects/${encodeURIComponent(project)}/tasks`),
+  needsYou: () => call<TaskSummary[]>('GET', '/needs-you'),
   /** The detail without related tasks, which cost a scan of the project (the edit form, Mark done). */
   task: (id: number) => call<TaskDetail>('GET', `/tasks/${id}?related=0`),
   /** The task page: the detail plus related tasks. */

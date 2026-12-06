@@ -175,8 +175,11 @@ interface Props {
   /** Comments the user deleted, which no longer count as something to send. */
   hidden: ReadonlySet<number>;
   reply: Reply;
-  /** Where to go once this task is answered: the project's next task that needs you, if any. Left out until known. */
-  next?: { project: string; task: { id: number; title: string } | null };
+  /**
+   * Where to go once this task is answered: the project's next task that needs you, if any; without
+   * one, `elsewhere` says what needs you in the other projects. Left out until known.
+   */
+  next?: { project: string; task: { id: number; title: string } | null; elsewhere?: string | null };
   ref?: Ref<HTMLElement>;
 }
 
@@ -201,7 +204,15 @@ export function ReplyPanel({ detail, testing = false, typed, hidden, reply, next
               Next: <a href={href.task(next.task.id)}>#{next.task.id} {next.task.title}</a>
             </>
           ) : (
-            `Nothing else needs you in ${next.project}.`
+            <>
+              Nothing else needs you in {next.project}.
+              {next.elsewhere && (
+                <>
+                  {' '}
+                  <a href={href.home}>{next.elsewhere}</a>.
+                </>
+              )}
+            </>
           )}
         </p>
       )}

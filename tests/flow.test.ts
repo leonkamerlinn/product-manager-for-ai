@@ -333,6 +333,33 @@ test('the user reopens a closed task and a done one; Claude may work again', asy
   assert.equal((await api('POST', '/api/tasks/99999/reopen')).status, 404);
 });
 
+test('the inbox lists what needs the user across projects', async () => {
+  const before = (await api('GET', '/api/needs-you')).data.length;
+  await tool('register_project', { name: 'inbox-a' });
+  await tool('register_project', { name: 'inbox-b' });
+  const make = async (project: string, title: string) => {
+    const id = (await api('POST', '/api/tasks', { project, kind: 'issue', title, body: '', released: true })).data.id;
+    await tool('claim_task', { task_id: id });
+    await tool('submit_plan', { task_id: id, plan: 'p' });
+    return id;
+  };
+  const a = await make('inbox-a', 'Plan in A');
+  const b = await make('inbox-b', 'Plan in B');
+  const inbox = await api('GET', '/api/needs-you');
+  assert.equal(inbox.status, 200);
+  assert.equal(inbox.data.length, before + 2);
+  assert.deepEqual(
+    inbox.data.slice(0, 2).map((t: { id: number; project: string; title: string }) => [t.id, t.project, t.title]),
+    [
+      [b, 'inbox-b', 'Plan in B'],
+      [a, 'inbox-a', 'Plan in A'],
+    ],
+  );
+  const preview = (await api('GET', `/api/tasks/${a}/preview?kind=accept`)).data;
+  await api('POST', `/api/tasks/${a}/send`, { kind: 'accept', hash: preview.hash });
+  assert.equal((await api('GET', '/api/needs-you')).data.some((t: { id: number }) => t.id === a), false, 'answered: it left the inbox');
+});
+
 test('Claude asks the user to test; failed steps come back with notes and the screenshot inline', async () => {
   assert.match(mcp.getInstructions() ?? '', /test_steps/);
   await tool('register_project', { name: 'qa' });

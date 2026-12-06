@@ -4,6 +4,7 @@ import { TaskList } from './pages/TaskList.tsx';
 import { TaskForm } from './pages/TaskForm.tsx';
 import { TaskDetailPage } from './pages/TaskDetail.tsx';
 import { ProblemsPage } from './pages/Problems.tsx';
+import { InboxPage } from './pages/Inbox.tsx';
 import type { Kind } from '../../server/domain/types.ts';
 import { useScrollRestoration } from './scroll.ts';
 import { setNeedsYouCount } from './title.ts';
@@ -32,6 +33,8 @@ function parse(hash: string): Route {
 }
 
 export const href = {
+  /** The inbox: what needs the user, in every project. */
+  home: '#/',
   project: (p: string) => `#/p/${encodeURIComponent(p)}`,
   newTask: (p: string, kind: Kind) => `#/p/${encodeURIComponent(p)}/new/${kind}`,
   task: (id: number) => `#/t/${id}`,
@@ -100,14 +103,6 @@ export function App() {
     if (current) rememberProject(current);
   }, [current]);
 
-  // Home: jump to the last project used, or the first one.
-  useEffect(() => {
-    if (route.page !== 'home' || !projects?.length) return;
-    const last = lastProject();
-    const target = projects.find((p) => p.name === last) ?? projects[0];
-    window.location.replace(href.project(target.name));
-  }, [route, projects]);
-
   // The live-update stream is down: say so once it has been a moment, not on every blip.
   const connected = useConnected();
   const [reconnecting, setReconnecting] = useState(false);
@@ -133,8 +128,7 @@ export function App() {
     if (!projects) return;
     setFavicon(totalNeedsYou > 0);
     if (shouldNotify(lastCount.current, totalNeedsYou, document.hidden, notifyOn)) {
-      const first = projects.find((p) => p.needs_you > 0);
-      showNotification(needsYouText(projects), () => first && go(href.project(first.name)));
+      showNotification(needsYouText(projects), () => go(href.home));
     }
     lastCount.current = totalNeedsYou;
   }, [projects, totalNeedsYou, notifyOn]);
@@ -155,9 +149,20 @@ export function App() {
   return (
     <div className="shell">
       <header className="topbar">
-        <a className="brand" href="#/">
+        <a className="brand" href={href.home}>
           Plan desk
         </a>
+        {projects && projects.length > 0 && (
+          <a
+            href={href.home}
+            className={route.page === 'home' ? 'project inbox-link active' : 'project inbox-link'}
+            aria-current={route.page === 'home' ? 'page' : undefined}
+            title="Every task that waits for you, in all projects"
+          >
+            Needs you
+            {totalNeedsYou > 0 && <span className="count">{totalNeedsYou}</span>}
+          </a>
+        )}
         {projects && projects.length > 0 && (
           <nav className="projects" aria-label="Projects">
             {projects.map((p) => (
@@ -212,7 +217,7 @@ export function App() {
       </header>
       <main className="main">
         <ProjectsContext.Provider value={projects}>
-        {route.page === 'home' && projects && projects.length === 0 && <Welcome config={config} />}
+        {route.page === 'home' && projects && (projects.length === 0 ? <Welcome config={config} /> : <InboxPage />)}
         {/* Keyed: each project has its own filters and search. */}
         {route.page === 'project' && <TaskList key={route.project} project={route.project} />}
         {/* Keyed: a project's half-written task belongs to that project's form. */}

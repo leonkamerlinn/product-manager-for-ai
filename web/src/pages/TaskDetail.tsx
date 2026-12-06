@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { api, fileUrl, useLoad } from '../api.ts';
 import { go, href } from '../App.tsx';
 import { ByClaudeTag, KindTag, PriorityPicker, PriorityTag, StatusBadge } from '../components/Status.tsx';
@@ -20,6 +20,8 @@ import { reveal } from '../scroll.ts';
 import { usePageTitle } from '../title.ts';
 import { nextNeedsYou, turn, type Turn } from '../turn.ts';
 import { canReopen, justReopened, reopenEffect } from '../reopen.ts';
+import { elsewhereLine } from '../inbox.ts';
+import { ProjectsContext } from '../projects.ts';
 import type { ClaudeView, MessageKind, Priority, RelatedTask, RevisionDetail, Status, Tag, TaskDetail, TaskPage } from '../../../server/domain/types.ts';
 
 function explain(d: TaskDetail): string {
@@ -450,6 +452,7 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
   const replyPanel = useRef<HTMLElement>(null);
   // The project's other tasks: how many are with Claude, and which one needs you next.
   const { data: siblings } = useLoad(() => api.tasks(d.project.name), [d.project.name], 'tasks', `tasks:${d.project.name}`);
+  const projects = useContext(ProjectsContext);
   // While there are steps to test, they come right after the description: they are what the page asks of you.
   const testing = task.status === 'needs_review' && currentSteps(d).length > 0;
   const reply = useReply(d, {
@@ -749,7 +752,11 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
           typed={!!comment.text.trim()}
           hidden={comment.hidden}
           reply={reply}
-          next={siblings ? { project: d.project.name, task: nextNeedsYou(siblings, task.id) } : undefined}
+          next={
+            siblings
+              ? { project: d.project.name, task: nextNeedsYou(siblings, task.id), elsewhere: elsewhereLine(d.project.name, projects) }
+              : undefined
+          }
         />
         {commentBox && <Comments draft={comment} comments={d.comments} images={d.reply_images} {...commentBox} />}
         {d.messages.length > 0 && (

@@ -144,6 +144,11 @@ export function apiRouter(domain: Domain, helper: HelperRunner, problems: Proble
     res.json(domain.listProjects().map((p) => ({ ...p, claude_last_call_at: problems.lastCallAt(p.name) })));
   });
 
+  /** The home page: what waits for the user, in every project. */
+  r.get('/needs-you', (_req, res) => {
+    res.json(domain.needsYou());
+  });
+
   r.get('/projects/:name/tasks', (req, res) => {
     res.json(domain.listTasks(String(req.params.name)));
   });

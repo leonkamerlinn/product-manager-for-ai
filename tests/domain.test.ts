@@ -1345,3 +1345,49 @@ test('each answer option is scanned on its own', () => {
   d.submitPlan(b.id, { plan: 'p', questions: [{ text: 'How?', options: ['Keep the `old flag', `Fold into #${a.id}`, 'Use `x` instead'] }] });
   assert.ok(d.relatedTasks(b.id).some((r) => r.id === a.id));
 });
+
+// ---------- the inbox: what needs the user, over all projects ----------
+
+test('needsYou lists the tasks waiting for the user in every project, newest first', () => {
+  const d = setup();
+  d.registerProject('other');
+  const plan = waitingTask(d);
+  queuedTask(d, 'With Claude');
+  d.createTask({ project: 'demo', kind: 'issue', title: 'My draft', body: '' });
+  const tested = testedTask(d);
+  const elsewhere = d.createTask({ project: 'other', kind: 'feature', title: 'Elsewhere', body: '', released: true, priority: 'high' });
+  d.claimTask(elsewhere.id);
+  d.submitPlan(elsewhere.id, { plan: 'p' });
+
+  const inbox = d.needsYou();
+  assert.deepEqual(
+    inbox.map((t) => [t.project, t.id, t.status]),
+    [
+      ['other', elsewhere.id, 'waiting_for_me'],
+      ['demo', tested.id, 'needs_review'],
+      ['demo', plan.id, 'waiting_for_me'],
+    ],
+  );
+  assert.equal(inbox[0].priority, 'high');
+  assert.equal(inbox[1].test_step_count, STEPS.length);
+  assert.equal(inbox[2].revision_count, 1);
+  assert.equal(
+    inbox.length,
+    d.listProjects().reduce((n, p) => n + p.needs_you, 0),
+    'the same tasks the project counts add up',
+  );
+});
+
+test('needsYou leaves out a task Claude is checking, and a done or closed one', () => {
+  const d = setup();
+  const checking = testedTask(d);
+  const closed = waitingTask(d);
+  sendCheck(d, checking.id);
+  d.closeTask(closed.id);
+  assert.deepEqual(d.needsYou(), []);
+  d.claudeGetTask(checking.id);
+  d.finishCheck(checking.id, false, 'Step 2 looks off.');
+  assert.deepEqual(d.needsYou().map((t) => t.id), [checking.id], 'back with the user after the answer');
+  d.reopenTask(closed.id);
+  assert.deepEqual(d.needsYou().map((t) => t.id), [closed.id, checking.id]);
+});
