@@ -593,7 +593,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     }
   }
 
-  /** The user's priority, in any status. It orders Claude's work within a stage and never changes the flow. */
+  /** The priority, in any status. It orders Claude's work within a stage and never changes the flow. */
   function setPriority(taskId: number, raw: unknown): Priority {
     const task = getTask(taskId);
     const priority = normalizePriority(raw);
@@ -1303,6 +1303,12 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     return setTags(taskId, raw);
   }
 
+  /** Claude re-prioritizes a task it can see (never the user's own unsent drafts), in any status. */
+  function claudeSetPriority(taskId: number, raw: unknown): Priority {
+    visibleToClaude(getTask(taskId));
+    return setPriority(taskId, raw);
+  }
+
   function claimTask(taskId: number): Task {
     const task = getTask(taskId);
     visibleToClaude(task);
@@ -1576,6 +1582,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     claudeReadMessages,
     claudeCreateTask,
     claudeSetTags,
+    claudeSetPriority,
     claimTask,
     submitPlan,
     startImplementation,

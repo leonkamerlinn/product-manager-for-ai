@@ -1233,6 +1233,27 @@ test('priority: normal by default, set and cleared, unknown refused', () => {
   assert.equal(d.setPriority(low.id, 'high'), 'high', 'a closed task can still be re-prioritized');
 });
 
+test("claude sets the priority of a task it can see, not of the user's unsent draft", () => {
+  const d = setup();
+  const sent = queuedTask(d, 'Sent to Claude');
+  assert.equal(d.claudeSetPriority(sent.id, 'high'), 'high');
+  assert.equal(d.getTaskDetail(sent.id).priority, 'high');
+  assert.equal(d.claudeSetPriority(sent.id, 'normal'), 'normal');
+  assert.equal(d.getTaskDetail(sent.id).priority, 'normal');
+  assert.equal(captureError(() => d.claudeSetPriority(sent.id, 'urgent')), 'Priority must be high, normal or low.');
+
+  // A draft Claude filed itself, which the user has not sent yet.
+  const filed = d.claudeCreateTask({ project: 'demo', kind: 'issue', title: 'Follow-up' });
+  assert.equal(d.claudeSetPriority(filed.id, 'low'), 'low');
+  assert.equal(d.getTaskDetail(filed.id).priority, 'low');
+
+  // The user's unsent draft is not Claude's to see or to change.
+  const mine = d.createTask({ project: 'demo', kind: 'issue', title: 'Mine', priority: 'low' });
+  assert.equal(errorCode(() => d.claudeSetPriority(mine.id, 'high')), 'invalid_state');
+  assert.equal(d.getTaskDetail(mine.id).priority, 'low');
+  assert.equal(errorCode(() => d.claudeSetPriority(9999, 'high')), 'not_found');
+});
+
 test('claude takes higher priority first within a stage, but the stage still comes first', () => {
   const d = setup();
   const a = queuedTask(d, 'Queued normal');

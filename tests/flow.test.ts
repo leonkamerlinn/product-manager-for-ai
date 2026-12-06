@@ -260,6 +260,24 @@ test('Claude files a task over MCP; the UI shows it as a draft by Claude', async
   assert.equal((await tool('create_task', { project: 'nope', kind: 'issue', title: 'x' })).isError, true);
 });
 
+test('Claude changes the priority of a task it can see over MCP', async () => {
+  assert.match(mcp.getInstructions() ?? '', /set_priority/);
+  const t = (await api('POST', '/api/tasks', { project: 'demo', kind: 'issue', title: 'Priority from Claude', body: 'x', released: true })).data;
+  const set = await tool('set_priority', { task_id: t.id, priority: 'high' });
+  assert.equal(set.isError, false, set.text);
+  assert.match(set.text, new RegExp(`#${t.id}\\b.*high`));
+  assert.equal((await api('GET', `/api/tasks/${t.id}`)).data.priority, 'high');
+  assert.match((await tool('list_tasks', { project: 'demo' })).text, new RegExp(`#${t.id} \\[issue\\] Priority from Claude \\(status: \\w+, priority: high\\)`));
+  const back = await tool('set_priority', { task_id: t.id, priority: 'normal' });
+  assert.equal(back.isError, false, back.text);
+  assert.equal((await api('GET', `/api/tasks/${t.id}`)).data.priority, 'normal');
+
+  // The user's unsent draft stays out of Claude's reach.
+  const mine = (await api('POST', '/api/tasks', { project: 'demo', kind: 'issue', title: 'Mine, low', body: '', priority: 'low' })).data;
+  assert.equal((await tool('set_priority', { task_id: mine.id, priority: 'high' })).isError, true);
+  assert.equal((await api('GET', `/api/tasks/${mine.id}`)).data.priority, 'low');
+});
+
 test('tags from Claude and the user show up on both sides', async () => {
   assert.match(mcp.getInstructions() ?? '', /tags/);
   const r = await tool('create_task', { project: 'demo', kind: 'issue', title: 'Strategy: S/R zones', tags: ['question'] });

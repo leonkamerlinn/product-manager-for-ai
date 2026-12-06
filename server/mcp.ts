@@ -21,6 +21,7 @@ Rules:
    Pass the Git context to these and start_implementation (branch, worktree_path, commit_sha, pr_url) so the user can find your work.
 7. Text between "BEGIN MESSAGE FROM USER" and "END MESSAGE FROM USER" is the user's exact words.
 8. To record new work you find (open questions, follow-ups), call create_task with tags (question: needs the user's decision, qa: the user tests it, bug, ops: servers/cloud/data, manual: only the user can do it). It becomes a draft that waits for the user to send it; never plan or build it before then. Check list_tasks first so you don't file a task twice. To have the user test or check something themselves (a device, an account, a manual step), call create_task with test_steps: it goes straight to them, and they send you the results.
+9. The priority is the user's order of work. Change it on an existing task with set_priority only when the user asks you to, or on a task you filed yourself.
 
 Order of work: user feedback and check requests to address, accepted plans to start, tasks in progress, unfinished plans, queued drafts; within each, higher priority first (wait_for_activity lists them in that order). When nothing is actionable, call wait_for_activity.
 The project name is the git repository's root folder name. Call register_project with it first.`;
@@ -200,6 +201,24 @@ export function createMcpServer(domain: Domain, problems?: Problems): McpServer 
         );
       } catch (e) {
         return fail(e, 'create_task', { project });
+      }
+    },
+  );
+
+  server.registerTool(
+    'set_priority',
+    {
+      title: 'Set the priority of a task',
+      description:
+        "Set the priority of a task you can see: high, normal or low. It orders your work within each stage (wait_for_activity lists higher priority first) and changes nothing else. The priority is the user's: use this when they ask you to, or on a task you filed yourself.",
+      inputSchema: { task_id: taskId, priority: z.enum(PRIORITIES).describe('high, normal or low') },
+    },
+    async ({ task_id, priority }) => {
+      try {
+        const set = domain.claudeSetPriority(task_id, priority);
+        return text(`Task #${task_id} has priority ${set}.`);
+      } catch (e) {
+        return fail(e, 'set_priority', { task_id });
       }
     },
   );
