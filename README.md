@@ -250,7 +250,8 @@ Problems live in the app's database, so a deploy doesn't wipe them. The server l
 |---|---|
 | `register_project` | Creates the project for a repository, or finds it if it exists. |
 | `list_tasks` | Lists tasks with the next allowed step for each. |
-| `get_task` | Returns the full task: description, screenshots, every revision, your messages word for word, and progress. |
+| `get_task` | Returns the full task: description, screenshots, every revision, your messages word for word, and progress. It marks your messages as read. |
+| `peek_tasks` | A short view for looking only: it changes nothing and leaves your messages unread. Per task: status and how long it has had it (an edit of the task's text restarts that count), priority, hold, the first 400 characters of the description, the latest plan's revision, state and first 600 characters, the questions waiting for you, Claude's latest note, how many of your messages Claude hasn't read, and the next step. With `task_ids` (at most 50) it shows those; without, every task Claude can see that isn't done or closed, or the ones with `status`. A number it can't show is named on its own line. |
 | `create_task` | Files an issue or feature as a draft, with optional `tags` and `priority`. It waits for you to send it; Claude sees its own drafts, never yours. With `test_steps` it files a test for you instead, which goes straight to **Needs you**. |
 | `tag_task` | Replaces the tags on a task Claude can see. |
 | `set_priority` | Sets the priority of a task Claude can see: `high`, `normal` or `low`. Claude is told to use it only when you ask, or on a task it filed. |

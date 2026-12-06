@@ -649,3 +649,32 @@ test('a hold set over MCP stops start_implementation until the user clears it', 
   // Clearing over MCP says so.
   assert.match((await tool('set_hold', { task_id: other.id })).text, new RegExp(`Task #${other.id} has no hold`));
 });
+
+test('peek_tasks shows tasks in short over MCP and leaves the user\'s reply unread', async () => {
+  await tool('register_project', { name: 'peek' });
+  const t = (await api('POST', '/api/tasks', { project: 'peek', kind: 'issue', title: 'Waiting plan', body: 'Fix the footer.', released: true })).data;
+  await tool('claim_task', { task_id: t.id });
+  await tool('submit_plan', { task_id: t.id, plan: 'Move the footer.', questions: [{ text: 'Sticky or not?' }] });
+
+  const all = await tool('peek_tasks', { project: 'peek' });
+  assert.equal(all.isError, false, all.text);
+  for (const part of [`## #${t.id} [issue] Waiting plan`, 'Status: waiting_for_me for ', 'Description: Fix the footer.', 'Move the footer.', 'Q1. Sticky or not?']) {
+    assert.ok(all.text.includes(part), `${part}\n--- in ---\n${all.text}`);
+  }
+
+  // The user asks for changes: the reply is unread before and after a look.
+  await api('POST', `/api/tasks/${t.id}/comments`, { body: 'Make it sticky.' });
+  const preview = (await api('GET', `/api/tasks/${t.id}/preview?kind=revise`)).data;
+  assert.equal((await api('POST', `/api/tasks/${t.id}/send`, { kind: 'revise', hash: preview.hash })).status, 200);
+  const one = await tool('peek_tasks', { project: 'peek', task_ids: [t.id, 999999], status: 'planning' });
+  assert.ok(one.text.includes("Messages from the user you haven't read: 1"), one.text);
+  assert.ok(one.text.includes('- #999999: no such task.'), one.text);
+  assert.ok(!one.text.includes('Make it sticky.'), 'the message itself is for get_task');
+  assert.equal((await api('GET', `/api/tasks/${t.id}`)).data.messages.at(-1).delivered_at, null);
+  assert.equal((await tool('peek_tasks', { project: 'peek', status: 'done' })).text, 'No tasks.');
+  assert.equal((await tool('peek_tasks', { project: 'no-such-project' })).isError, true);
+
+  const tools = (await mcp.listTools()).tools;
+  assert.equal(tools.find((x) => x.name === 'peek_tasks')?.annotations?.readOnlyHint, true);
+  assert.match(tools.find((x) => x.name === 'get_task')?.description ?? '', /peek_tasks/);
+});

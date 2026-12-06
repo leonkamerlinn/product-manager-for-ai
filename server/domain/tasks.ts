@@ -12,6 +12,7 @@ import {
   nextStepFor,
   renderBrief,
   renderClaudeView,
+  renderPeek,
   renderMessage,
   replyImageLabel,
   type MessageParts,
@@ -198,6 +199,8 @@ export function normalizePriority(raw: unknown): Priority {
 /** A hold stops the start of building, so it can be set only in these. */
 const HOLDABLE: Status[] = ['draft', 'planning', 'waiting_for_me', 'plan_accepted'];
 const MAX_WAITS = 20;
+/** The most tasks one peek shows. */
+const MAX_PEEK = 50;
 
 /** A hold's day: `YYYY-MM-DD` and a real date. Nothing (null, '') is no day. */
 export function normalizeDay(raw: unknown): string | null {
@@ -1409,6 +1412,52 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     return rows.filter(isVisibleToClaude).map(actionItem);
   }
 
+  /**
+   * Tasks in short, for looking only: it writes nothing, emits nothing and leaves the user's messages unread.
+   * With numbers: those tasks, and a line for each one it cannot show. Without: every task Claude can see that
+   * is not done or closed, or the ones with `status`.
+   */
+  function claudePeekTasks(project: string, opts: { taskIds?: number[]; status?: Status } = {}, nowMs = Date.now()): string {
+    const p = getProject(project);
+    const notShown: string[] = [];
+    let tasks: Task[] = [];
+    let total = 0;
+    if (opts.taskIds?.length) {
+      const ids = [...new Set(opts.taskIds)];
+      if (ids.length > MAX_PEEK) throw new DomainError('invalid_input', `At most ${MAX_PEEK} task numbers at once.`);
+      for (const id of ids) {
+        const t = one<Task>('SELECT * FROM tasks WHERE id = ?', id);
+        if (!t) notShown.push(`- #${id}: no such task.`);
+        else if (t.project_id !== p.id) notShown.push(`- #${id}: in another project.`);
+        else if (!isVisibleToClaude(t)) notShown.push(`- #${id}: not released to you.`);
+        else if (opts.status && t.status !== opts.status) notShown.push(`- #${id}: its status is ${t.status}, not ${opts.status}.`);
+        else tasks.push(t);
+      }
+      total = tasks.length;
+    } else {
+      const rows = opts.status
+        ? all<Task>('SELECT * FROM tasks WHERE project_id = ? AND status = ? ORDER BY id', p.id, opts.status)
+        : all<Task>("SELECT * FROM tasks WHERE project_id = ? AND status NOT IN ('done', 'closed') ORDER BY id", p.id);
+      const visible = rows.filter(isVisibleToClaude);
+      total = visible.length;
+      tasks = visible.slice(0, MAX_PEEK);
+    }
+    const parts: string[] = [];
+    if (!tasks.length) {
+      parts.push('No tasks.');
+    } else {
+      const n = tasks.length;
+      parts.push(
+        total > n
+          ? `${n} of ${total} tasks in project "${p.name}" (the first ${n} by number; pass task_ids or a status to see the others):`
+          : `${n} task${n === 1 ? '' : 's'} in project "${p.name}":`,
+      );
+      for (const t of tasks) parts.push(renderPeek(getTaskDetail(t.id), nextStep(t), unreadCount(t.id), nowMs));
+    }
+    if (notShown.length) parts.push(`Not shown:\n${notShown.join('\n')}`);
+    return parts.join('\n\n');
+  }
+
   /** A task as Claude's lists show it. */
   function actionItem(t: Task): ActionItem {
     return {
@@ -1802,6 +1851,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     // claude
     claudeListTasks,
     claudeGetTask,
+    claudePeekTasks,
     claudeReadMessages,
     claudeCreateTask,
     claudeSetTags,

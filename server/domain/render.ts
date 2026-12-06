@@ -228,6 +228,64 @@ const REVISION_STATE_LABEL: Record<string, string> = {
   superseded: 'superseded',
 };
 
+/** The first `max` characters of a text; when there was more, it says how long the whole was. */
+export function cutText(text: string, max: number): string {
+  const t = text.trim();
+  if (t.length <= max) return t;
+  // Never end on half of a character that takes two code units.
+  const code = t.charCodeAt(max - 1);
+  const end = code >= 0xd800 && code <= 0xdbff ? max - 1 : max;
+  return `${t.slice(0, end)}… (cut; ${t.length} characters in all)`;
+}
+
+/** How long ago `fromIso` was, in the largest unit that fits: "under a minute", "5 min", "3 h", "3 days". */
+export function waited(fromIso: string, nowMs: number): string {
+  const min = Math.floor((nowMs - Date.parse(fromIso)) / 60_000);
+  if (!(min >= 1)) return 'under a minute';
+  if (min < 60) return `${min} min`;
+  const hours = Math.floor(min / 60);
+  return hours < 48 ? `${hours} h` : `${Math.floor(hours / 24)} days`;
+}
+
+const PEEK_DESCRIPTION = 400;
+const PEEK_PLAN = 600;
+const PEEK_QUESTION = 300;
+const PEEK_NOTE = 400;
+const LATEST_NOTE_LABEL: Record<string, string> = {
+  note: 'Your latest progress note',
+  review_summary: 'Your review summary',
+  task_note: 'Your latest note on the task',
+};
+
+/**
+ * A task in short, for looking only. It holds nothing the user hasn't sent: no draft answers or comments,
+ * and of their messages only how many are unread.
+ */
+export function renderPeek(detail: TaskDetail, nextStep: string, unread: number, nowMs: number): string {
+  const { task } = detail;
+  const out = [`## #${task.id} [${task.kind}]${detail.tags.map((t) => ` [${t}]`).join('')} ${task.title}`];
+  out.push(`Status: ${task.status} for ${waited(task.updated_at, nowMs)}`);
+  out.push(`Priority: ${detail.priority}`);
+  if (detail.hold?.active) out.push(`On hold: ${holdText(detail.hold)}`);
+  if (detail.blocks.length) out.push(`Tasks that wait for this one: ${detail.blocks.map((b) => `#${b.id}`).join(', ')}`);
+  if (detail.closed) out.push(detail.closed.reason ? `Closed by the user: ${detail.closed.reason}` : 'Closed by the user.');
+  out.push(`Description: ${cutText(task.body, PEEK_DESCRIPTION) || '(none)'}`);
+  const rev = detail.revisions.at(-1);
+  if (!rev) {
+    out.push('Plan: none yet');
+  } else {
+    out.push(`Plan: revision ${rev.number}, ${REVISION_STATE_LABEL[rev.state]}\n${cutText(rev.plan, PEEK_PLAN)}`);
+    if (rev.state === 'open' && rev.questions.length) {
+      out.push(`Questions waiting for the user:\n${rev.questions.map((q) => `Q${q.idx}. ${cutText(q.text, PEEK_QUESTION)}`).join('\n')}`);
+    }
+  }
+  const note = detail.progress.at(-1);
+  if (note) out.push(`${LATEST_NOTE_LABEL[note.kind]}, ${note.created_at}:\n${cutText(note.text, PEEK_NOTE)}`);
+  if (unread > 0) out.push(`Messages from the user you haven't read: ${unread} (get_task shows them)`);
+  out.push(`Next: ${nextStep}`);
+  return out.join('\n');
+}
+
 function renderQuestions(rev: RevisionDetail): string {
   if (!rev.questions.length) return '(no questions)';
   return rev.questions

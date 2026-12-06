@@ -24,6 +24,7 @@ Rules:
 9. The priority is the user's order of work. Change it on an existing task with set_priority only when the user asks you to, or on a task you filed yourself.
 10. To tell the user something about a task outside this flow (its text is out of date, it can start now, it belongs with another task: write that one as #12), call add_note. It works in any status and changes nothing else. It is not a way to ask for a decision: questions go in a plan, and new work in create_task.
 11. A hold (set_hold) says a task must not be built before a day, or before other tasks are done. Set one when the user asks, or when the task or its accepted plan says it must wait; never to put work off on your own. A task on hold is still planned as usual; only start_implementation is refused until the hold is over.
+12. To look at tasks without acting on them (to answer the user, to compare tasks, to check what a task waits for), call peek_tasks: it is short and leaves the user's messages unread. get_task is for the task you are about to work on.
 
 Order of work: user feedback and check requests to address, accepted plans to start, tasks in progress, unfinished plans, queued drafts; within each, higher priority first (wait_for_activity lists them in that order). When nothing is actionable, call wait_for_activity.
 The project name is the git repository's root folder name. Call register_project with it first.`;
@@ -171,6 +172,28 @@ export function createMcpServer(domain: Domain, problems?: Problems): McpServer 
   );
 
   server.registerTool(
+    'peek_tasks',
+    {
+      title: 'Peek at tasks',
+      description:
+        "A short view of tasks, for looking only: it changes nothing and leaves the user's messages unread. Per task: status and how long it has had it (an edit of the task's text restarts that count), priority, hold, the start of the description and of the latest plan, the questions waiting for the user, your latest note, how many messages from the user you haven't read, and the next step. Without task_ids it shows every task you can see that is not done or closed. Call get_task for a task you will work on, and to read the user's messages.",
+      inputSchema: {
+        project,
+        task_ids: z.array(taskId).max(50).optional().describe('Only these tasks (at most 50). One it cannot show is named on its own line.'),
+        status: z.enum(STATUSES).optional().describe('Only tasks with this status (done and closed too)'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ project, task_ids, status }) => {
+      try {
+        return text(domain.claudePeekTasks(project, { taskIds: task_ids, status }));
+      } catch (e) {
+        return fail(e, 'peek_tasks', { project });
+      }
+    },
+  );
+
+  server.registerTool(
     'create_task',
     {
       title: 'File a task',
@@ -295,7 +318,7 @@ export function createMcpServer(domain: Domain, problems?: Problems): McpServer 
     {
       title: 'Get task',
       description:
-        "Full context of a task: description, screenshots, every plan revision with its questions, every message the user sent (verbatim), your progress notes, and the next step. Marks the user's messages as read.",
+        "Full context of a task: description, screenshots, every plan revision with its questions, every message the user sent (verbatim), your progress notes, and the next step. Marks the user's messages as read. To only look at tasks, call peek_tasks: it is short and marks nothing read.",
       inputSchema: { task_id: taskId },
     },
     async ({ task_id }) => {
