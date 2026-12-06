@@ -100,6 +100,7 @@ export interface TaskSummary extends Task {
   tags: Tag[];
   revision_count: number;
   attachment_count: number;
+  /** The user's messages Claude should have read by now. While an accepted plan is on hold, its acceptance doesn't count: the brief delivers it. */
   unread_by_claude: number;
   branch: string | null;
   pr_url: string | null;
@@ -213,6 +214,19 @@ export function normalizeDay(raw: unknown): string | null {
   return raw as string;
 }
 
+/** The two fields of a hold. Any other is refused: a misspelled field must not read as "no hold" and clear one. */
+function holdInput(raw: unknown): { not_before?: unknown; waits_for?: unknown } {
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new DomainError('invalid_input', 'A hold is given as not_before (a day) and waits_for (task numbers).');
+  }
+  const extra = Object.keys(raw).filter((k) => k !== 'not_before' && k !== 'waits_for');
+  if (extra.length) {
+    throw new DomainError('invalid_input', `A hold has only not_before and waits_for; ${extra.map((k) => `"${k}"`).join(', ')} is not one of them.`);
+  }
+  return raw;
+}
+
 /** The task numbers a hold waits for, each once. Nothing (null) is none. */
 export function normalizeWaits(raw: unknown): number[] {
   if (raw === undefined || raw === null) return [];
@@ -322,12 +336,12 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     return one<{ n: number }>('SELECT COUNT(*) AS n FROM messages WHERE task_id = ? AND delivered_at IS NULL', taskId)!.n;
   }
 
-  /** The user's check request Claude hasn't answered: the task's latest message, when it is a check. */
   /** Messages the user sent while Claude works on the task (not the acceptance) that Claude hasn't read. */
   function unreadNotes(taskId: number): number {
     return one<{ c: number }>("SELECT COUNT(*) AS c FROM messages WHERE task_id = ? AND kind = 'note' AND delivered_at IS NULL", taskId)!.c;
   }
 
+  /** The user's check request Claude hasn't answered: the task's latest message, when it is a check. */
   function pendingCheck(taskId: number): Message | null {
     const m = one<Message>('SELECT * FROM messages WHERE task_id = ? ORDER BY id DESC LIMIT 1', taskId);
     if (!m || !CHECK_KINDS.includes(m.kind)) return null;
@@ -701,16 +715,23 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
    * first. With neither, the hold is cleared, which works in any status. `allowed` checks each task
    * it is to wait for.
    */
-  function writeHold(task: Task, raw: unknown, allowed?: (other: Task) => void): Hold | null {
-    const input = (raw ?? {}) as { not_before?: unknown; waits_for?: unknown };
+  /**
+   * Replaces a task's hold with the one given, and says in words what that took out of the old one.
+   * `byClaude`: Claude names only tasks it can see. A wait on a task it can't see was set by the user:
+   * Claude may keep it by naming it again, and can't take it out.
+   */
+  function writeHold(task: Task, raw: unknown, byClaude = false): { hold: Hold | null; removed: string | null } {
+    const input = holdInput(raw);
     const day = normalizeDay(input.not_before);
     const ids = normalizeWaits(input.waits_for);
+    const before = holdOf(task);
+    const had = before?.waits_for.map((w) => w.id) ?? [];
     if (ids.includes(task.id)) throw new DomainError('invalid_input', `Task ${task.id} can't wait for itself.`);
     for (const other of ids.map(getTask)) {
       if (other.project_id !== task.project_id) {
         throw new DomainError('invalid_input', `Task ${other.id} is in another project. A task can wait only for tasks in its own project.`);
       }
-      allowed?.(other);
+      if (byClaude && !had.includes(other.id)) visibleToClaude(other);
       // This task's own "waits for" rows are being replaced, and no path to it runs through them.
       const path = waitPath(other.id, task.id);
       if (path) {
@@ -718,6 +739,16 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
         throw new DomainError(
           'invalid_input',
           `Task ${task.id} can't wait for #${other.id}: #${other.id} already waits for it${through.length ? ` (through ${through.join(', ')})` : ''}, so that would be a circle.`,
+        );
+      }
+    }
+    const dropped = had.filter((id) => !ids.includes(id));
+    if (byClaude) {
+      const theirs = dropped.filter((id) => !isVisibleToClaude(getTask(id)));
+      if (theirs.length) {
+        throw new DomainError(
+          'invalid_state',
+          `Task ${task.id} waits for ${theirs.map((id) => `#${id}`).join(', ')}: the user set that, on a task you can't see. Only the user can take it out of the hold. Include ${theirs.join(', ')} in waits_for.`,
         );
       }
     }
@@ -731,7 +762,11 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
       for (const id of ids) run('INSERT INTO task_waits_for (task_id, other_id, set_at) VALUES (?, ?, ?)', task.id, id, at);
     });
     emit(task);
-    return holdOf(task);
+    const gone = [
+      ...(before?.not_before && before.not_before !== day ? [`not before ${before.not_before}`] : []),
+      ...(dropped.length ? [`waits for ${dropped.map((id) => `#${id}`).join(', ')}`] : []),
+    ];
+    return { hold: holdOf(task), removed: gone.length ? gone.join('; ') : null };
   }
 
   function clearHold(taskId: number): void {
@@ -741,7 +776,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
 
   /** The user's hold on a task: it may wait for any task of the project, their own drafts included. */
   function setHold(taskId: number, raw: unknown): Hold | null {
-    return writeHold(getTask(taskId), raw);
+    return writeHold(getTask(taskId), raw).hold;
   }
 
   /** Tags are labels only: they can change in any status and never change the flow. */
@@ -1310,6 +1345,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
         tags: string | null;
         checking: number;
         new_note: number;
+        unread_notes: number;
         hold_day: string | null;
         hold_waits: string | null;
       }
@@ -1318,6 +1354,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
         (SELECT COUNT(*) FROM revisions r WHERE r.task_id = t.id) AS revision_count,
         (SELECT COUNT(*) FROM attachments a WHERE a.task_id = t.id) AS attachment_count,
         (SELECT COUNT(*) FROM messages m WHERE m.task_id = t.id AND m.delivered_at IS NULL) AS unread_by_claude,
+        (SELECT COUNT(*) FROM messages m WHERE m.task_id = t.id AND m.kind = 'note' AND m.delivered_at IS NULL) AS unread_notes,
         g.branch AS branch, g.pr_url AS pr_url,
         EXISTS(SELECT 1 FROM tasks_by_claude c WHERE c.task_id = t.id) AS by_claude,
         (SELECT GROUP_CONCAT(tg.tag) FROM task_tags tg WHERE tg.task_id = t.id) AS tags,
@@ -1335,13 +1372,15 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
       ...params,
     );
     const day = today();
-    return rows.map(({ hold_day, hold_waits, ...r }) => {
+    return rows.map(({ hold_day, hold_waits, unread_notes, ...r }) => {
       const set = r.tags ? r.tags.split(',') : [];
       // Only what still blocks, and only while the task hasn't started.
       const not_before = hold_day && day < hold_day ? hold_day : null;
       const waits_for = hold_waits ? hold_waits.split(',').map(Number).sort((a, b) => a - b) : [];
       const hold = HOLDABLE.includes(r.status) && (not_before || waits_for.length) ? { not_before, waits_for } : null;
-      return { ...r, tags: TAGS.filter((t) => set.includes(t)), checking: !!r.checking, new_note: !!r.new_note, hold };
+      // The acceptance of a plan on hold is read with the brief, when the hold is over: until then only what the user wrote since counts.
+      const unread_by_claude = r.status === 'plan_accepted' && hold ? unread_notes : r.unread_by_claude;
+      return { ...r, unread_by_claude, tags: TAGS.filter((t) => set.includes(t)), checking: !!r.checking, new_note: !!r.new_note, hold };
     });
   }
 
@@ -1358,8 +1397,13 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
    * Everything Claude reads about a task. Images: the screenshots of the newest message first, then
    * the task's own images, then older screenshots, so the inline cap keeps the freshest feedback.
    */
+  /** A task's detail as Claude may see it: without the user's unsent drafts that wait for it. */
+  function forClaude(detail: TaskDetail): TaskDetail {
+    return { ...detail, blocks: detail.blocks.filter((b) => isVisibleToClaude(getTask(b.id))) };
+  }
+
   function claudeView(taskId: number): ClaudeView {
-    const detail = getTaskDetail(taskId);
+    const detail = forClaude(getTaskDetail(taskId));
     const sent = detail.reply_images.filter((i) => i.sent_message_id !== null);
     const newestMessage = Math.max(0, ...sent.map((i) => i.sent_message_id!));
     const newest = sent.filter((i) => i.sent_message_id === newestMessage);
@@ -1452,7 +1496,11 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
           ? `${n} of ${total} tasks in project "${p.name}" (the first ${n} by number; pass task_ids or a status to see the others):`
           : `${n} task${n === 1 ? '' : 's'} in project "${p.name}":`,
       );
-      for (const t of tasks) parts.push(renderPeek(getTaskDetail(t.id), nextStep(t), unreadCount(t.id), nowMs));
+      for (const t of tasks) {
+        // An accepted plan's acceptance comes with the brief: only what the user wrote since is unread.
+        const unread = t.status === 'plan_accepted' ? unreadNotes(t.id) : unreadCount(t.id);
+        parts.push(renderPeek(forClaude(getTaskDetail(t.id)), nextStep(t), unread, nowMs));
+      }
     }
     if (notShown.length) parts.push(`Not shown:\n${notShown.join('\n')}`);
     return parts.join('\n\n');
@@ -1542,10 +1590,10 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
   }
 
   /** Claude's hold on a task it can see; every task it is to wait for must be one Claude can see too. */
-  function claudeSetHold(taskId: number, raw: unknown): Hold | null {
+  function claudeSetHold(taskId: number, raw: unknown): { hold: Hold | null; removed: string | null } {
     const task = getTask(taskId);
     visibleToClaude(task);
-    return writeHold(task, raw, visibleToClaude);
+    return writeHold(task, raw, true);
   }
 
   /**

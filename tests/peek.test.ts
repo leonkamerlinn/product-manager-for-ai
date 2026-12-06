@@ -165,3 +165,18 @@ test('a number whose task has another status is named, and more than 50 numbers 
   // The same number given twice counts once.
   assert.match(d.claudePeekTasks('demo', { taskIds: [...many.slice(0, 50), open.id] }), /^1 task in project "demo":\n/);
 });
+
+test('an accepted plan that has not started shows no unread message: the brief delivers the acceptance', () => {
+  const d = setup();
+  const t = queued(d, 'Accepted');
+  d.claimTask(t.id);
+  d.submitPlan(t.id, { plan: 'p' });
+  accept(d, t.id);
+  const text = d.claudePeekTasks('demo', { taskIds: [t.id] });
+  assert.doesNotMatch(text, /Messages from the user/);
+  assert.ok(text.includes('Next: Plan revision 1 was accepted. Call start_implementation'), text);
+  // What the user writes on it does show.
+  d.addComment(t.id, 'One more thing');
+  d.sendMessage(t.id, 'note', d.previewMessage(t.id, 'note').hash);
+  assert.ok(d.claudePeekTasks('demo', { taskIds: [t.id] }).includes("Messages from the user you haven't read: 1 (get_task shows them)"));
+});

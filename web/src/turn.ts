@@ -22,6 +22,15 @@ export function turn(t: { status: Status; released: number }, checking: boolean)
   }
 }
 
+/**
+ * Whether Claude has something to do on the task now. An accepted plan on hold is with Claude, but
+ * nothing happens on it until the hold is over, unless the user wrote on it.
+ */
+export function waitsForClaude(t: { status: Status; released: number; checking: boolean; hold: unknown; unread_by_claude: number }): boolean {
+  if (turn(t, t.checking) !== 'claude') return false;
+  return !(t.status === 'plan_accepted' && t.hold && t.unread_by_claude === 0);
+}
+
 /** The task to go to after this one: another that needs the user, high priority first, then newest. */
 export function nextNeedsYou<T extends { id: number; status: Status; released: number; checking: boolean; priority: Priority }>(
   tasks: T[],

@@ -38,9 +38,18 @@ test('column counts tell the page when only closed tasks match', () => {
 });
 
 test('a search shows the Closed column without sliding the board to it', () => {
-  assert.deepEqual(closedColumn(false, true, 2), { shown: true, reveal: false }, 'a search that matches closed tasks');
-  assert.deepEqual(closedColumn(true, false, 0), { shown: true, reveal: true }, 'Show closed, pressed by the user');
-  assert.deepEqual(closedColumn(true, true, 2), { shown: true, reveal: true });
-  assert.deepEqual(closedColumn(false, true, 0), { shown: false, reveal: false }, 'a search with no closed match');
-  assert.deepEqual(closedColumn(false, false, 3), { shown: false, reveal: false }, 'closed tasks stay out of the way');
+  assert.deepEqual(closedColumn(false, true, 2), { shown: true, reveal: false, notedOnly: false }, 'a search that matches closed tasks');
+  assert.deepEqual(closedColumn(true, false, 0), { shown: true, reveal: true, notedOnly: false }, 'Show closed, pressed by the user');
+  assert.deepEqual(closedColumn(true, true, 2), { shown: true, reveal: true, notedOnly: false });
+  assert.deepEqual(closedColumn(false, true, 0), { shown: false, reveal: false, notedOnly: false }, 'a search with no closed match');
+  assert.deepEqual(closedColumn(false, false, 3), { shown: false, reveal: false, notedOnly: false }, 'closed tasks stay out of the way');
+});
+
+test('the Closed column shows while a closed task has a note the user has not seen, with only such tasks', () => {
+  assert.deepEqual(closedColumn(false, false, 3, true), { shown: true, reveal: false, notedOnly: true });
+  assert.equal(closedColumn(false, false, 3, false).shown, false);
+  assert.equal(closedColumn(false, false, 3).notedOnly, false);
+  // Asked for, or found by a search, the column shows every closed task.
+  assert.deepEqual(closedColumn(true, false, 3, true), { shown: true, reveal: true, notedOnly: false });
+  assert.deepEqual(closedColumn(false, true, 2, true), { shown: true, reveal: false, notedOnly: false });
 });

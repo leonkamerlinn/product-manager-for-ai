@@ -618,9 +618,25 @@ test('a hold set over MCP stops start_implementation until the user clears it', 
   assert.deepEqual(rows.find((r: { id: number }) => r.id === held.id).hold, { not_before: '2999-01-01', waits_for: [other.id] });
 
   // Never with the user's unsent draft, and a refused call leaves the hold as it was.
-  assert.equal((await tool('set_hold', { task_id: held.id, waits_for: [mine.id] })).isError, true);
-  assert.equal((await tool('set_hold', { task_id: mine.id, not_before: '2999-01-01' })).isError, true);
+  assert.equal((await tool('set_hold', { task_id: held.id, not_before: null, waits_for: [mine.id] })).isError, true);
+  assert.equal((await tool('set_hold', { task_id: mine.id, not_before: '2999-01-01', waits_for: [] })).isError, true);
   assert.equal((await api('GET', `/api/tasks/${held.id}`)).data.hold.not_before, '2999-01-01');
+  // Both fields are required: a call that leaves one out, or misspells it, changes nothing.
+  const heldRow = async () => (await api('GET', '/api/projects/holds/tasks')).data.find((r: { id: number }) => r.id === held.id);
+  for (const args of [{ task_id: held.id, not_before: '2999-02-02' }, { task_id: held.id, waits_for: [] }, { task_id: held.id, notBefore: null, waitsFor: [] }, { task_id: held.id }]) {
+    const refused = await mcp.callTool({ name: 'set_hold', arguments: args }).then((r) => !!r.isError, () => true);
+    assert.equal(refused, true, JSON.stringify(args));
+  }
+  assert.deepEqual((await heldRow()).hold, { not_before: '2999-01-01', waits_for: [other.id] });
+  // A call that takes something out of the hold says what; one that puts it back says nothing of the kind.
+  const less = await tool('set_hold', { task_id: held.id, not_before: '2999-01-01', waits_for: [] });
+  assert.ok(less.text.includes(`This call removed from the hold: waits for #${other.id}.`), less.text);
+  const back = await tool('set_hold', { task_id: held.id, not_before: '2999-01-01', waits_for: [other.id] });
+  assert.equal(back.isError, false, back.text);
+  assert.doesNotMatch(back.text, /removed/);
+  // The app's route takes only the two fields as well.
+  assert.equal((await api('PUT', `/api/tasks/${held.id}/hold`, { notBefore: '2999-03-03' })).status, 400);
+  assert.deepEqual((await heldRow()).hold, { not_before: '2999-01-01', waits_for: [other.id] });
 
   // Planning goes on; the accepted plan may not start.
   await tool('claim_task', { task_id: held.id });
@@ -647,7 +663,8 @@ test('a hold set over MCP stops start_implementation until the user clears it', 
   assert.match((await tool('wait_for_activity', { project: 'holds', timeout_seconds: 1 })).text, /1 task\(s\) need you/);
   assert.equal((await tool('start_implementation', { task_id: held.id })).isError, false);
   // Clearing over MCP says so.
-  assert.match((await tool('set_hold', { task_id: other.id })).text, new RegExp(`Task #${other.id} has no hold`));
+  assert.match((await tool('set_hold', { task_id: other.id, not_before: null, waits_for: [] })).text, new RegExp(`Task #${other.id} has no hold`));
+  assert.match(mcp.getInstructions() ?? '', /Change or clear a hold only when the user asks/);
 });
 
 test('peek_tasks shows tasks in short over MCP and leaves the user\'s reply unread', async () => {

@@ -85,6 +85,8 @@ CREATE TABLE IF NOT EXISTS progress (
   text TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+-- A task's notes and progress are looked up for every row of a list.
+CREATE INDEX IF NOT EXISTS progress_task_kind ON progress (task_id, kind);
 
 -- Claude's notes on a task (progress rows of kind task_note): the newest one the user has seen on
 -- the task's page. A newer note marks the task's row in the lists.

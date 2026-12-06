@@ -11,7 +11,8 @@ import { TaskBoard } from './TaskBoard.tsx';
 import { closedColumn, columnCounts } from '../board.ts';
 import { LoadError, RefreshNotice } from '../components/LoadState.tsx';
 import { usePageTitle } from '../title.ts';
-import { turn } from '../turn.ts';
+import { turn, waitsForClaude } from '../turn.ts';
+import { keepNoted } from '../notes.ts';
 import { ClaudePresence } from '../components/Presence.tsx';
 import { QuickCapture } from '../components/QuickCapture.tsx';
 import { SendAllInfo } from '../components/Explanations.tsx';
@@ -132,10 +133,11 @@ export function TaskList({ project }: { project: string }) {
   // Inside each group and column: high priority first, then newest. Done is ordered where it is shown.
   visible.sort(byPriority);
   const closedCount = columnCounts(visible).closed;
-  const closedCol = closedColumn(showClosed, searching, closedCount);
+  // A closed task with a note you haven't seen brings the Closed column with it.
+  const closedCol = closedColumn(showClosed, searching, closedCount, visible.some((t) => t.status === 'closed' && t.new_note));
   const closedShown = closedCol.shown;
-  // Every task that is with Claude, whatever the filters show.
-  const withClaude = tasks.filter((t) => turn(t, t.checking) === 'claude').length;
+  // Every task Claude has something to do on, whatever the filters show.
+  const withClaude = tasks.filter(waitsForClaude).length;
 
   async function sendAll(rows: TaskSummary[]) {
     const n = rows.length;
@@ -262,6 +264,7 @@ export function TaskList({ project }: { project: string }) {
         <TaskBoard
           tasks={visible}
           showClosed={closedShown}
+          closedNotedOnly={closedCol.notedOnly}
           revealClosed={closedCol.reveal}
           allDone={open.done || searching}
           onAllDone={searching ? undefined : (all) => unfold({ done: all })}
@@ -278,7 +281,8 @@ export function TaskList({ project }: { project: string }) {
         // Finished work: the latest first, and only the latest few until asked for more.
         if (done) all.sort(recentFirst);
         const capped = done && !searching && all.length > DONE_SHOWN;
-        const rows = closed && !searching && !open.closed ? [] : capped && !open.done ? all.slice(0, DONE_SHOWN) : all;
+        // A task with a note you haven't seen shows even where its group is folded or cut short.
+        const rows = closed && !searching && !open.closed ? keepNoted(all, 0) : capped && !open.done ? keepNoted(all, DONE_SHOWN) : all;
         return (
           <div key={g.title} className={`group ${g.title === 'Needs you' ? 'group-you' : ''}`}>
             <div className={closed ? 'group-head group-head-fold' : 'group-head'}>

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { taskNotes, unseenNote } from '../web/src/notes.ts';
+import { keepNoted, taskNotes, unseenNote } from '../web/src/notes.ts';
 
 const p = (id: number, kind: 'note' | 'review_summary' | 'task_note') => ({ id, task_id: 1, kind, text: `text ${id}`, created_at: '2026-12-06T10:00:00.000Z' });
 
@@ -18,4 +18,12 @@ test('the newest note, while the user has not seen it', () => {
   // Progress notes are not notes on the task: nothing to see.
   assert.equal(unseenNote([p(1, 'note'), p(3, 'review_summary')], 0), null);
   assert.equal(unseenNote([], 0), null);
+});
+
+test('a folded or capped group still shows a task with a note the user has not seen', () => {
+  const rows = [1, 2, 3, 4].map((id) => ({ id, new_note: id === 4 }));
+  assert.deepEqual(keepNoted(rows, 2).map((r) => r.id), [1, 2, 4], 'the first two, and the one with a note');
+  assert.deepEqual(keepNoted(rows, 0).map((r) => r.id), [4], 'folded');
+  assert.deepEqual(keepNoted(rows, 10).map((r) => r.id), [1, 2, 3, 4]);
+  assert.deepEqual(keepNoted([{ id: 1, new_note: false }], 0), []);
 });

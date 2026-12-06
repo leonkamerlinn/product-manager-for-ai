@@ -1521,3 +1521,11 @@ test("claude's view names its notes on the task apart from its progress notes", 
   assert.match(text, /### Your progress note, [^\n]+\n\nHalf way/);
   assert.match(text, /### Your note on the task, [^\n]+\n\nE2 is done\./);
 });
+
+test("a task's notes are found through an index, not by reading every progress row", () => {
+  const db = openDb(':memory:');
+  const plan = db
+    .prepare("EXPLAIN QUERY PLAN SELECT EXISTS(SELECT 1 FROM progress n WHERE n.task_id = 1 AND n.kind = 'task_note' AND n.id > 0)")
+    .all() as { detail: string }[];
+  assert.ok(plan.some((r) => /INDEX progress_task_kind/.test(r.detail)), JSON.stringify(plan));
+});

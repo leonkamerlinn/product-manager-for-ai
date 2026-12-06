@@ -11,3 +11,11 @@ export function unseenNote(progress: Pick<Progress, 'id' | 'kind'>[], seenId: nu
   const newest = Math.max(0, ...taskNotes(progress).map((p) => p.id));
   return newest > seenId ? newest : null;
 }
+
+/**
+ * The rows a folded or capped group still shows: the first `cap`, and every task with a note the user
+ * hasn't seen. A note doesn't move a task, so without this the mark could sit on a row nobody sees.
+ */
+export function keepNoted<T extends { new_note: boolean }>(all: T[], cap: number): T[] {
+  return all.filter((t, i) => i < cap || t.new_note);
+}

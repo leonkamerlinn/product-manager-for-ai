@@ -2311,6 +2311,7 @@ html:has(dialog.viewer[open]) {
   .q-use,
   .helper .linkish,
   .tag-editor .linkish,
+  .hold-editor .linkish,
   .close-link,
   .comment-deleted .linkish,
   .step .linkish,

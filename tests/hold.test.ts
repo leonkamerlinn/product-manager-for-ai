@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { openDb } from '../server/db.ts';
 import { createDomain, DomainError } from '../server/domain/tasks.ts';
 import { blockingOf, closedBlockers, dayLabel, holdLabel, parseTaskNumbers, startsWhen } from '../web/src/hold.ts';
+import { waitsForClaude } from '../web/src/turn.ts';
 
 /** A domain whose "today" the test sets. */
 function setup(day = '2026-12-06') {
@@ -225,9 +226,9 @@ test("claude sets a hold on tasks it can see, never with the user's unsent draft
   assert.equal(failure(() => d.claudeSetHold(a.id, { waits_for: [mine.id] })).code, 'invalid_state');
   assert.equal(d.getTaskDetail(a.id).hold, null);
   assert.equal(failure(() => d.claudeSetHold(9999, {})).code, 'not_found');
-  assert.deepEqual(d.claudeSetHold(a.id, { not_before: '2026-12-09', waits_for: [b.id, filed.id] })!.waits_for.map((w) => w.id), [b.id, filed.id]);
-  assert.equal(d.claudeSetHold(filed.id, { waits_for: [b.id] })!.active, true);
-  assert.equal(d.claudeSetHold(a.id, {}), null);
+  assert.deepEqual(d.claudeSetHold(a.id, { not_before: '2026-12-09', waits_for: [b.id, filed.id] }).hold!.waits_for.map((w) => w.id), [b.id, filed.id]);
+  assert.equal(d.claudeSetHold(filed.id, { waits_for: [b.id] }).hold!.active, true);
+  assert.deepEqual(d.claudeSetHold(a.id, {}), { hold: null, removed: `not before 2026-12-09; waits for #${b.id}, #${filed.id}` });
   // The user may make a task wait for their own draft.
   assert.equal(d.setHold(a.id, { waits_for: [mine.id] })!.active, true);
 });
@@ -348,4 +349,88 @@ test('when Claude starts a task on hold', () => {
   assert.equal(startsWhen({ not_before: '2026-12-09', waits_for: [] }, now, 'en-GB'), 'from 9 Dec');
   assert.equal(startsWhen({ not_before: null, waits_for: [6] }, now, 'en-GB'), 'once #6 is done');
   assert.equal(startsWhen({ not_before: '2026-12-09', waits_for: [6, 12] }, now, 'en-GB'), 'from 9 Dec, once #6 and #12 are done');
+});
+
+test('a hold takes only not_before and waits_for', () => {
+  const { d } = setup();
+  const a = queued(d, 'A');
+  d.setHold(a.id, { not_before: '2026-12-09' });
+  // A misspelled field would otherwise read as "no hold" and clear it.
+  for (const bad of [{ notBefore: '2026-12-20' }, { not_before: '2026-12-20', waitsFor: [1] }, 'tomorrow', ['2026-12-20'], 7]) {
+    assert.equal(failure(() => d.setHold(a.id, bad)).code, 'invalid_input', JSON.stringify(bad));
+    assert.equal(failure(() => d.claudeSetHold(a.id, bad)).code, 'invalid_input', JSON.stringify(bad));
+  }
+  assert.match(failure(() => d.setHold(a.id, { notBefore: '2026-12-20' })).message!, /"notBefore"/);
+  assert.equal(d.getTaskDetail(a.id).hold!.not_before, '2026-12-09', 'a refused call leaves the hold');
+  assert.equal(d.setHold(a.id, {}), null, 'an empty hold clears it');
+});
+
+test("claude cannot take the user's own draft out of a hold, and hears what its call removed", () => {
+  const { d } = setup();
+  const a = queued(d, 'A');
+  const b = queued(d, 'B');
+  const c = queued(d, 'C');
+  const mine = d.createTask({ project: 'demo', kind: 'issue', title: 'Mine', body: '' });
+  d.setHold(a.id, { not_before: '2026-12-09', waits_for: [b.id, mine.id] });
+
+  // Leaving the user's draft out, or clearing the hold, is refused and changes nothing.
+  const refused = failure(() => d.claudeSetHold(a.id, { not_before: '2026-12-20', waits_for: [b.id] }));
+  assert.equal(refused.code, 'invalid_state');
+  assert.match(refused.message!, new RegExp(`#${mine.id}\\b`));
+  assert.doesNotMatch(refused.message!, /Mine/);
+  assert.equal(failure(() => d.claudeSetHold(a.id, {})).code, 'invalid_state');
+  assert.deepEqual(d.getTaskDetail(a.id).hold!.waits_for.map((w) => w.id), [b.id, mine.id]);
+  assert.equal(d.getTaskDetail(a.id).hold!.not_before, '2026-12-09');
+
+  // Naming it again is allowed though Claude can't see it; what the call took out comes back in words.
+  const kept = d.claudeSetHold(a.id, { not_before: '2026-12-20', waits_for: [c.id, mine.id] });
+  assert.deepEqual(kept.hold!.waits_for.map((w) => w.id), [c.id, mine.id]);
+  assert.equal(kept.removed, `not before 2026-12-09; waits for #${b.id}`);
+  // It still can't make another task wait for that draft.
+  assert.equal(failure(() => d.claudeSetHold(c.id, { waits_for: [mine.id] })).code, 'invalid_state');
+  // A call that only adds removes nothing.
+  assert.equal(d.claudeSetHold(a.id, { not_before: '2026-12-20', waits_for: [b.id, c.id, mine.id] }).removed, null);
+  // The user takes out what they like.
+  assert.equal(d.setHold(a.id, {}), null);
+});
+
+test("claude is not shown the user's unsent drafts that wait for a task", () => {
+  const { d } = setup();
+  const a = queued(d, 'A');
+  const mine = d.createTask({ project: 'demo', kind: 'issue', title: 'Mine', body: '' });
+  const open = queued(d, 'Open');
+  d.setHold(mine.id, { waits_for: [a.id] });
+  d.setHold(open.id, { waits_for: [a.id] });
+  for (const text of [d.claudeView(a.id).text, d.claudePeekTasks('demo', { taskIds: [a.id] })]) {
+    assert.ok(text.includes(`Tasks that wait for this one: #${open.id}`), text);
+    assert.ok(!text.includes(`#${mine.id}`), text);
+  }
+  // The user's own page names both.
+  assert.deepEqual(d.getTaskDetail(a.id).blocks.map((b) => b.id), [mine.id, open.id]);
+  d.setHold(open.id, {});
+  assert.doesNotMatch(d.claudeView(a.id).text, /Tasks that wait for this one/);
+  assert.doesNotMatch(d.claudePeekTasks('demo', { taskIds: [a.id] }), /Tasks that wait for this one/);
+});
+
+test('an accepted plan on hold is not counted as unread, or as waiting for Claude', () => {
+  const { d } = setup();
+  const free = accepted(d, 'Free');
+  const held = accepted(d, 'Held');
+  d.setHold(held.id, { not_before: '2026-12-09' });
+  const row = (id: number) => d.listTasks('demo').find((r) => r.id === id)!;
+  // The acceptance is read with the brief. On hold nothing is late; off hold Claude has not picked it up.
+  assert.equal(row(free.id).unread_by_claude, 1);
+  assert.equal(row(held.id).unread_by_claude, 0);
+  assert.equal(waitsForClaude(row(free.id)), true);
+  assert.equal(waitsForClaude(row(held.id)), false);
+  // What the user writes on it is Claude's to read.
+  d.addComment(held.id, 'Also do the footer');
+  d.sendMessage(held.id, 'note', d.previewMessage(held.id, 'note').hash);
+  assert.equal(row(held.id).unread_by_claude, 1);
+  assert.equal(waitsForClaude(row(held.id)), true);
+  d.claudeGetTask(held.id);
+  assert.equal(waitsForClaude(row(held.id)), false);
+  // The hold over: it waits for Claude again.
+  d.setHold(held.id, {});
+  assert.equal(waitsForClaude(row(held.id)), true);
 });

@@ -19,7 +19,7 @@ import { GitLine } from '../components/Git.tsx';
 import { LoadError, RefreshNotice } from '../components/LoadState.tsx';
 import { reveal } from '../scroll.ts';
 import { usePageTitle } from '../title.ts';
-import { nextNeedsYou, turn, type Turn } from '../turn.ts';
+import { nextNeedsYou, turn, waitsForClaude, type Turn } from '../turn.ts';
 import { canReopen, justReopened, reopenEffect } from '../reopen.ts';
 import { elsewhereLine } from '../inbox.ts';
 import { taskNotes, unseenNote } from '../notes.ts';
@@ -631,7 +631,7 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
   const summaryOnTop = task.status === 'needs_review' || task.status === 'done' ? reviewSummary : undefined;
   const who = turn(task, !!pendingCheck(d));
   // Until the project's tasks have loaded, this task is the one known to be with Claude.
-  const withClaude = siblings ? siblings.filter((t) => turn(t, t.checking) === 'claude').length : 1;
+  const withClaude = siblings ? siblings.filter(waitsForClaude).length : 1;
   const planOpen = planToggle?.status === task.status ? planToggle.open : task.status === 'planning' || task.status === 'waiting_for_me';
   // Questions of the plan that waits for you, without an answer yet (counting what is typed but not saved).
   const openQuestions =

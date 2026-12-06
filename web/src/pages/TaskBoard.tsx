@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import type { TaskSummary } from '../api.ts';
 import { href } from '../App.tsx';
 import { BOARD_COLUMNS, boardColumn } from '../board.ts';
+import { keepNoted } from '../notes.ts';
 import { recentFirst } from '../listFilters.ts';
 import { ByClaudeTag, HoldTag, KindTag, NoteMark, PriorityTag, StatusBadge } from '../components/Status.tsx';
 import { TagList } from '../components/Tags.tsx';
@@ -12,6 +13,8 @@ interface Props {
   /** The tasks after the page's filters, high priority first, then newest. */
   tasks: TaskSummary[];
   showClosed: boolean;
+  /** Closed shows only for a note the user hasn't seen: it holds just the tasks with one. */
+  closedNotedOnly?: boolean;
   /** The user switched Closed on (not a search that shows it): the board slides to it. */
   revealClosed: boolean;
   /** Done shows every task, not only the latest few. */
@@ -26,7 +29,7 @@ interface Props {
 const DONE_SHOWN = 10;
 
 /** The project's tasks as stage columns, left to right in the order a task moves. */
-export function TaskBoard({ tasks, showClosed, revealClosed, allDone, onAllDone, sending, onSendAll }: Props) {
+export function TaskBoard({ tasks, showClosed, closedNotedOnly, revealClosed, allDone, onAllDone, sending, onSendAll }: Props) {
   const columns = BOARD_COLUMNS.filter((c) => c.key !== 'closed' || showClosed);
   const boardRef = useRef<HTMLDivElement>(null);
   const revealed = useRef(revealClosed);
@@ -46,7 +49,8 @@ export function TaskBoard({ tasks, showClosed, revealClosed, allDone, onAllDone,
         // Finished work: the latest first, and only the latest few until asked for more.
         if (c.key === 'done') all.sort(recentFirst);
         const capped = c.key === 'done' && all.length > DONE_SHOWN;
-        const rows = capped && !allDone ? all.slice(0, DONE_SHOWN) : all;
+        // A task with a note you haven't seen shows even where its column is cut short or not asked for.
+        const rows = c.key === 'closed' && closedNotedOnly ? keepNoted(all, 0) : capped && !allDone ? keepNoted(all, DONE_SHOWN) : all;
         return (
           <section key={c.key} className={`board-col${c.you ? ' board-col-you' : ''}`} aria-label={c.title}>
             <div className="board-col-head">
