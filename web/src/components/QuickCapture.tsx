@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { api } from '../api.ts';
 import { href } from '../App.tsx';
 import { afterCapture, capturedLine, captureKind, captureTitle } from '../capture.ts';
+import { CaptureInfo } from './Explanations.tsx';
 import type { Kind } from '../../../server/domain/types.ts';
 
 interface Props {
@@ -59,6 +60,7 @@ export function QuickCapture({ project, filterKind, onAdded }: Props) {
         <button type="submit" className="button" disabled={busy || !captureTitle(text)}>
           Add
         </button>
+        <CaptureInfo />
       </div>
       {error && <p className="error">{error}</p>}
       {added !== null && !error && (

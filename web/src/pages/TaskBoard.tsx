@@ -6,6 +6,7 @@ import { recentFirst } from '../listFilters.ts';
 import { ByClaudeTag, KindTag, PriorityTag, StatusBadge } from '../components/Status.tsx';
 import { TagList } from '../components/Tags.tsx';
 import { PrLink } from '../components/Git.tsx';
+import { SendAllInfo } from '../components/Explanations.tsx';
 
 interface Props {
   /** The tasks after the page's filters, high priority first, then newest. */
@@ -52,6 +53,8 @@ export function TaskBoard({ tasks, showClosed, revealClosed, allDone, onAllDone,
               <h2>
                 {c.title} <span className="muted">{all.length}</span>
               </h2>
+              {/* A column is too narrow for the button and the icon side by side: the icon ends the title's line. */}
+              {c.key === 'draft' && rows.length > 0 && <SendAllInfo above />}
               {c.key === 'draft' && rows.length > 0 && (
                 <button type="button" className="button small" disabled={sending} onClick={() => onSendAll(rows)}>
                   {rows.length === 1 ? 'Send it to Claude' : `Send all ${rows.length} to Claude`}

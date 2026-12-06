@@ -69,7 +69,7 @@ export function showInstallHint(nav: { standalone?: boolean }, available: Channe
   return nav.standalone === false && available !== 'push';
 }
 
-/** What the switch does in this browser, for its tooltip. */
+/** What the switch does in this browser, for the info icon beside it. */
 export function switchHelp(available: Channel): string {
   return available === 'push'
     ? 'A notification on this device when a task needs you, even when Plan desk is closed'

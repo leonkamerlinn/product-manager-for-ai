@@ -2,6 +2,7 @@ import { useEffect, useState, type Ref } from 'react';
 import { api, ApiError, type Preview } from '../api.ts';
 import { href } from '../App.tsx';
 import { pendingCheck } from '../checks.ts';
+import { AutoDoneInfo, CheckDoneInfo, ReplyInfo } from './Explanations.tsx';
 import type { Message, MessageKind, TaskDetail } from '../../../server/domain/types.ts';
 
 const KIND_LABEL: Record<MessageKind, string> = {
@@ -226,14 +227,20 @@ export function ReplyPanel({ detail, testing = false, typed, hidden, reply, next
               <button type="button" className="button primary" disabled={busy} onClick={() => open('accept')}>
                 Accept plan
               </button>
-              <button type="button" className="button" disabled={busy} onClick={() => open('revise')}>
-                Request changes
-              </button>
+              <span className="with-info">
+                <button type="button" className="button" disabled={busy} onClick={() => open('revise')}>
+                  Request changes
+                </button>
+                <ReplyInfo stage="plan" testing={testing} />
+              </span>
             </>
           ) : working ? (
-            <button type="button" className="button primary" disabled={busy || !hasMessage} onClick={() => open('note')}>
-              Send to Claude
-            </button>
+            <span className="with-info">
+              <button type="button" className="button primary" disabled={busy || !hasMessage} onClick={() => open('note')}>
+                Send to Claude
+              </button>
+              <ReplyInfo stage="working" testing={testing} />
+            </span>
           ) : (
             <>
               <button type="button" className="button primary" disabled={busy} onClick={markDone}>
@@ -242,9 +249,12 @@ export function ReplyPanel({ detail, testing = false, typed, hidden, reply, next
               <button type="button" className="button" disabled={busy || checking} onClick={() => open('check')}>
                 Ask Claude to check
               </button>
-              <button type="button" className="button" disabled={busy} onClick={() => open('review_changes')}>
-                {testing ? 'Send results to Claude' : 'Request changes'}
-              </button>
+              <span className="with-info">
+                <button type="button" className="button" disabled={busy} onClick={() => open('review_changes')}>
+                  {testing ? 'Send results to Claude' : 'Request changes'}
+                </button>
+                <ReplyInfo stage="review" testing={testing} />
+              </span>
             </>
           )}
           <p className="muted small">
@@ -265,22 +275,28 @@ export function ReplyPanel({ detail, testing = false, typed, hidden, reply, next
           </div>
           {notice && <p className="notice">{notice}</p>}
           {isCheck && (
-            <label className="check-allow">
-              <input
-                type="checkbox"
-                checked={kind === 'check_done'}
-                disabled={busy}
-                onChange={(e) => open(e.target.checked ? 'check_done' : 'check')}
-              />
-              Claude may mark it done if everything looks right
-            </label>
+            <div className="with-info">
+              <label className="check-allow">
+                <input
+                  type="checkbox"
+                  checked={kind === 'check_done'}
+                  disabled={busy}
+                  onChange={(e) => open(e.target.checked ? 'check_done' : 'check')}
+                />
+                Claude may mark it done if everything looks right
+              </label>
+              <CheckDoneInfo />
+            </div>
           )}
           {kind === 'accept' && (
             <>
-              <label className="check-allow">
-                <input type="checkbox" checked={autoDone} disabled={busy} onChange={(e) => setAutoDone(e.target.checked)} />
-                Claude may mark it done when it finishes
-              </label>
+              <div className="with-info">
+                <label className="check-allow">
+                  <input type="checkbox" checked={autoDone} disabled={busy} onChange={(e) => setAutoDone(e.target.checked)} />
+                  Claude may mark it done when it finishes
+                </label>
+                <AutoDoneInfo />
+              </div>
               {autoDone && (
                 <p className="muted small">You won't need to review it, unless Claude gives you test steps. You can untick this until Claude finishes.</p>
               )}

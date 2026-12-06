@@ -129,6 +129,8 @@ Run the server's own `work` prompt; it sends the same text. Its name comes from 
    - Claude can't submit a plan or hand in its work until it has read the message.
 6. **Review.** When Claude submits its work, **What Claude did** shows its summary right under the description, and the accepted plan is folded (one click opens it). Test it, then **Mark done** or **Request changes**. Claude usually adds test steps: see [Testing with a checklist](#testing-with-a-checklist).
 
+**What a button does.** An ⓘ beside a button or a tick box says what it does before you press it. Point at it with the mouse, or click or tap it to keep the explanation open; Esc, or a press anywhere else, closes it. It stands beside the Reply panel's buttons, the two **Claude may mark it done** boxes, **Priority**, a draft's own buttons, **Answer … with Claude's recommendations**, the form's save buttons and **Add another after saving**, the list's **Add** and **Send all to Claude**, and **Notify me**.
+
 **Whose turn it is.**
 - **Needs you** is the home page (the **Plan desk** name and **Needs you** in the top bar open it): every task that waits for you, from all projects, in one list. Each project is a group, the one with the most urgent task first; inside a group, high priority comes first, then the newest. Each row says what the task wants (**Read the plan**, **Read plan revision 3**, **Test 4 steps**, **Review the work**) and how long it has waited. A task leaves the list when you answer it, and a new one appears without a reload. With nothing waiting, the page links the project you used last.
 - **Away from the page**: the count is in the tab title, and the tab's icon gets an amber dot. Switch on **Notify me** (in the top bar on a computer, on the home page on a phone) and the browser shows a notification when a task starts to need you, even when Plan desk is closed. See [Notifications and the phone app](#notifications-and-the-phone-app).
@@ -155,7 +157,7 @@ What to expect:
 - **Each browser has its own switch.** The 20 browsers switched on last are kept. Switch it off in a browser and that browser is forgotten.
 - **Signing out** (public mode) stops the notifications in that browser first. They come back when you sign in there again, if the switch was on.
 - **Your own moves don't notify**, and neither does what was already waiting when you switched it on.
-- **Without push** (an older browser, or a browser cut off from its push service), a computer still shows a notification while a Plan desk tab is open and in the background. The switch says when that is the case.
+- **Without push** (an older browser, or a browser cut off from its push service), a computer still shows a notification while a Plan desk tab is open and in the background. The ⓘ beside the switch says when that is the case.
 
 How it travels: the server sends each notification to the push service of the browser's maker (Google for Chrome, Mozilla for Firefox, Apple for Safari), which wakes the browser. The text is encrypted so that only your browser can read it. The push service sees the app's address as the sender's contact (see `PM_PUSH_CONTACT` under [Public mode](#public-mode-a-server)). Nothing is sent to a push service until a browser switches **Notify me** on. Push needs `https` (or `localhost`).
 
@@ -314,7 +316,7 @@ Layout:
 - `server/api.ts`: the REST API for the UI.
 - `server/push.ts`: notifications by Web Push, on Node's own crypto: the message encryption, the sender's signature, the subscribed browsers, and when a push goes out.
 - `server/publicPost.ts`: the request to a push service: a POST that only ever connects to a public address.
-- `web/src/`: the React UI.
+- `web/src/`: the React UI. The text behind every info icon is in `components/Explanations.tsx`; `components/Info.tsx` is the icon itself.
 - `web/public/`: what makes the UI installable: the service worker (`sw.js`), the manifest and the icons.
 - `docs/design.md`: the rules in more detail.
 

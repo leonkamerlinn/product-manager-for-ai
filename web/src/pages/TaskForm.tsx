@@ -3,6 +3,8 @@ import { api, fileUrl } from '../api.ts';
 import { go, href } from '../App.tsx';
 import { TagPicker, toggleTag } from '../components/Tags.tsx';
 import { PriorityPicker } from '../components/Status.tsx';
+import { AddAnotherInfo, PriorityInfo, SaveInfo } from '../components/Explanations.tsx';
+import { draftState, type DraftState } from '../draftState.ts';
 import type { Attachment, Kind, Priority, Tag } from '../../../server/domain/types.ts';
 import { usePageTitle } from '../title.ts';
 import { clearDraft, loadDraft, nextBlank, saveDraft, savedLine, type FormDraft } from '../formDraft.ts';
@@ -32,7 +34,8 @@ export function TaskForm(props: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
-  const [byClaude, setByClaude] = useState(false);
+  // What the draft being edited is to Claude. A new task is mine until it is sent.
+  const [draft, setDraft] = useState<DraftState>('mine');
   // "Add another": the form stays open after a save, for the next task of a batch.
   const [another, setAnother] = useState(false);
   const [added, setAdded] = useState<{ id: number; sent: boolean } | null>(null);
@@ -81,7 +84,7 @@ export function TaskForm(props: Props) {
       setTags(d.tags);
       setPriority(d.priority);
       setExisting(d.attachments);
-      setByClaude(d.by_claude);
+      setDraft(draftState(d.task, d.by_claude));
     });
   }, [editing, props.taskId]);
 
@@ -210,7 +213,11 @@ export function TaskForm(props: Props) {
 
       <div className="field">
         <span>Priority</span>
-        <PriorityPicker value={priority} onChange={setPriority} />
+        {/* The icon after the picker: its explanation opens under it, clear of the picker. */}
+        <div className="with-info">
+          <PriorityPicker value={priority} onChange={setPriority} />
+          <PriorityInfo />
+        </div>
       </div>
 
       <div className="field">
@@ -255,20 +262,28 @@ export function TaskForm(props: Props) {
         <button type="button" className="button primary" disabled={busy} onClick={(e) => submit(e, true)}>
           Save and send to Claude
         </button>
-        <button type="submit" className="button" disabled={busy}>
-          Save as draft
-        </button>
+        <span className="with-info">
+          <button type="submit" className="button" disabled={busy}>
+            Save as draft
+          </button>
+          <SaveInfo draft={draft} />
+        </span>
         {!editing && (
-          <label className="check-allow add-another">
-            <input type="checkbox" checked={another} disabled={busy} onChange={(e) => setAnother(e.target.checked)} />
-            Add another after saving
-          </label>
+          <span className="with-info">
+            <label className="check-allow add-another">
+              <input type="checkbox" checked={another} disabled={busy} onChange={(e) => setAnother(e.target.checked)} />
+              Add another after saving
+            </label>
+            <AddAnotherInfo />
+          </span>
         )}
       </div>
       <p className="muted small">
-        {byClaude
-          ? "Claude filed this draft and can read it, including your changes and images. It won't work on it until you send it."
-          : "Drafts stay private until you send them. Claude can't see them."}
+        {draft === 'queued'
+          ? "This task is in Claude's queue, and saving keeps it there. To take it out, use Hold back on its page."
+          : draft === 'claude'
+            ? "Claude filed this draft and can read it, including your changes and images. It won't work on it until you send it."
+            : "Drafts stay private until you send them. Claude can't see them."}
       </p>
     </form>
   );

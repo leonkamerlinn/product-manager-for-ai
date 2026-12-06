@@ -223,8 +223,15 @@ pre {
   font-size: 0.8rem;
   white-space: nowrap;
 }
+/* The switch with its info icon. */
+.notify {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
 /* The home page's own switch and its notes: for touch devices only. */
-.inbox .notify-switch,
+.inbox .notify,
 .inbox-note {
   display: none;
 }
@@ -774,6 +781,10 @@ textarea:focus {
 .board-col-head h2 {
   margin: 0;
   font-size: 0.95rem;
+}
+/* The info icon for the column's button: at the end of the title's line, or beside the button when both fit. */
+.board-col-head > .info {
+  margin-left: auto;
 }
 .board-col-you {
   border-color: var(--you);
@@ -1622,8 +1633,10 @@ html:has(dialog.viewer[open]) {
   font-size: 0.88rem;
   white-space: nowrap;
 }
-.questions > .button {
+.questions > .with-info {
   justify-self: start;
+}
+.questions > .with-info .button {
   white-space: normal;
   text-align: left;
 }
@@ -1955,7 +1968,7 @@ html:has(dialog.viewer[open]) {
     order: 3;
   }
   /* A narrow desktop window: the switch goes after the projects. (Phones have it on the home page.) */
-  .notify-switch,
+  .notify,
   .notify-note {
     order: 3;
   }
@@ -2105,6 +2118,79 @@ html:has(dialog.viewer[open]) {
   }
 }
 
+/* ---------- info icons ---------- */
+/* An "i" beside a control. Its explanation opens over the page, by the icon (components/Info.tsx). */
+.info {
+  display: inline-flex;
+  flex: none;
+  align-self: center;
+  vertical-align: middle;
+}
+.info-icon {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.info-icon[aria-expanded='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+@media (hover: hover) and (pointer: fine) {
+  .info-icon:hover {
+    color: var(--accent);
+  }
+}
+/* Placed by the script (left and top). The text is its own, whatever line it stands in. */
+.info-bubble {
+  position: fixed;
+  inset: auto;
+  z-index: 30;
+  width: max-content;
+  max-width: min(340px, calc(100vw - 16px));
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 0 0 3px var(--bg);
+  font: 400 0.86rem/1.45 var(--sans);
+  letter-spacing: normal;
+  text-align: left;
+  text-transform: none;
+  white-space: normal;
+  overflow-wrap: break-word;
+  cursor: default;
+  animation: info-in 0.12s ease-out;
+}
+@keyframes info-in {
+  from {
+    opacity: 0;
+  }
+}
+.info-item {
+  display: block;
+}
+.info-item + .info-item {
+  margin-top: 8px;
+}
+/* A control and its info icon stay together when the row wraps. */
+.with-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 /* ---------- phones and touch ---------- */
 /* iOS zooms the page when a field under 16px takes focus, and doesn't zoom back. This is a floor
    that no other rule may undercut, so it is !important. */
@@ -2136,12 +2222,14 @@ html:has(dialog.viewer[open]) {
 /* A finger needs 44px. Mouse users keep the compact controls. */
 @media (pointer: coarse) {
   /* Notify me moves from the top bar, which scrolls sideways on a phone, to the home page. */
-  .topbar .notify-switch,
+  .topbar .notify,
   .topbar .notify-note {
     display: none;
   }
+  .inbox .notify {
+    display: inline-flex;
+  }
   .inbox .notify-switch {
-    display: inline-block;
     min-height: 44px;
     color: var(--ink);
     font-size: 0.95rem;
@@ -2189,6 +2277,22 @@ html:has(dialog.viewer[open]) {
   .capture-kind {
     min-height: 44px;
   }
+  /* The icon grows a little; the area a finger can hit is 44px. */
+  .info-icon {
+    width: 28px;
+    height: 28px;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  .info-icon svg {
+    width: 18px;
+    height: 18px;
+  }
+  .info-icon::after {
+    content: '';
+    position: absolute;
+    inset: -8px;
+  }
   .row-actions,
   .q-tools {
     gap: 4px 10px;
@@ -2223,5 +2327,8 @@ html:has(dialog.viewer[open]) {
 @media (prefers-reduced-motion: reduce) {
   * {
     scroll-behavior: auto !important;
+  }
+  .info-bubble {
+    animation: none;
   }
 }

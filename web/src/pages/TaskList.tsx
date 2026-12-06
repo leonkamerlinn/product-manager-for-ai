@@ -14,6 +14,7 @@ import { usePageTitle } from '../title.ts';
 import { turn } from '../turn.ts';
 import { ClaudePresence } from '../components/Presence.tsx';
 import { QuickCapture } from '../components/QuickCapture.tsx';
+import { SendAllInfo } from '../components/Explanations.tsx';
 import { DEFAULT_FILTERS, hasQuery, matchesQuery, parseFilters, recentFirst, type ListFilters } from '../listFilters.ts';
 
 type View = 'list' | 'board';
@@ -285,9 +286,12 @@ export function TaskList({ project }: { project: string }) {
                 {g.title} <span className="muted">{all.length}</span>
               </h2>
               {g.title === 'Drafts' && (
-                <button type="button" className="button small" disabled={sending} onClick={() => sendAll(all)}>
-                  {all.length === 1 ? 'Send it to Claude' : `Send all ${all.length} to Claude`}
-                </button>
+                <span className="with-info">
+                  <button type="button" className="button small" disabled={sending} onClick={() => sendAll(all)}>
+                    {all.length === 1 ? 'Send it to Claude' : `Send all ${all.length} to Claude`}
+                  </button>
+                  <SendAllInfo />
+                </span>
               )}
               {g.title === 'With Claude' && <ClaudePresence project={project} waiting={withClaude} />}
               {closed && !searching && (

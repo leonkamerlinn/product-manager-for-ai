@@ -9,6 +9,7 @@ import { SectionHelper } from '../components/HelperPanel.tsx';
 import { pendingCheck, ReplyPanel, useReply } from '../components/ReplyPanel.tsx';
 import { ReplyBar } from '../components/ReplyBar.tsx';
 import { ClaudePresence } from '../components/Presence.tsx';
+import { AutoDoneInfo, DraftInfo, FillAnswersInfo, PriorityInfo } from '../components/Explanations.tsx';
 import { Comments, useCommentDraft } from '../components/Comments.tsx';
 import { ImageStrip } from '../components/ImageStrip.tsx';
 import { useImageViewer } from '../components/ImageViewer.tsx';
@@ -225,6 +226,7 @@ function PriorityEditor({ taskId, priority }: { taskId: number; priority: Priori
       {/* One save at a time (the busy guard), so a quick second click can't leave the page showing the
           wrong one. Not disabled meanwhile, so keyboard focus stays on the switch. */}
       <PriorityPicker value={value} onChange={change} />
+      <PriorityInfo />
       {error && <p className="error">{error}</p>}
     </div>
   );
@@ -283,10 +285,13 @@ function AutoDoneToggle({ taskId, on }: { taskId: number; on: boolean }) {
 
   return (
     <>
-      <label className="check-allow">
-        <input type="checkbox" checked={value} disabled={busy} onChange={(e) => change(e.target.checked)} />
-        Claude may mark it done when it finishes
-      </label>
+      <div className="with-info">
+        <label className="check-allow">
+          <input type="checkbox" checked={value} disabled={busy} onChange={(e) => change(e.target.checked)} />
+          Claude may mark it done when it finishes
+        </label>
+        <AutoDoneInfo />
+      </div>
       {error && <p className="error">{error}</p>}
     </>
   );
@@ -326,20 +331,23 @@ function DraftActions({ detail: d }: { detail: TaskDetail }) {
       <a className="button" href={href.edit(task.id)}>
         Edit
       </a>
-      <button
-        type="button"
-        className="button danger"
-        disabled={busy}
-        onClick={() => {
-          if (!window.confirm('Delete this draft?')) return;
-          void run(async () => {
-            await api.deleteTask(task.id);
-            go(href.project(d.project.name));
-          });
-        }}
-      >
-        Delete
-      </button>
+      <span className="with-info">
+        <button
+          type="button"
+          className="button danger"
+          disabled={busy}
+          onClick={() => {
+            if (!window.confirm('Delete this draft?')) return;
+            void run(async () => {
+              await api.deleteTask(task.id);
+              go(href.project(d.project.name));
+            });
+          }}
+        >
+          Delete
+        </button>
+        <DraftInfo queued={!!task.released} byClaude={!!d.by_claude} />
+      </span>
       {error && <p className="error">{error}</p>}
     </div>
   );
@@ -678,15 +686,18 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
               <div className="questions">
                 <h3>Questions from Claude</h3>
                 {editable && recommended.length >= 2 && (
-                  <button
-                    type="button"
-                    className="button small"
-                    onClick={() => recommended.forEach((q) => answers.change(q.id, q.recommendation!))}
-                  >
-                    {recommended.length === openQuestions.length
-                      ? `Answer the ${recommended.length} open questions with Claude's recommendations`
-                      : `Answer ${recommended.length} of the ${openQuestions.length} open questions with Claude's recommendations`}
-                  </button>
+                  <span className="with-info">
+                    <button
+                      type="button"
+                      className="button small"
+                      onClick={() => recommended.forEach((q) => answers.change(q.id, q.recommendation!))}
+                    >
+                      {recommended.length === openQuestions.length
+                        ? `Answer the ${recommended.length} open questions with Claude's recommendations`
+                        : `Answer ${recommended.length} of the ${openQuestions.length} open questions with Claude's recommendations`}
+                    </button>
+                    <FillAnswersInfo />
+                  </span>
                 )}
                 {rev.questions.map((q) => (
                   <QuestionCard
