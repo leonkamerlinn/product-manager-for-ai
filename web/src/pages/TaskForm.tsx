@@ -5,7 +5,7 @@ import { TagPicker, toggleTag } from '../components/Tags.tsx';
 import { PriorityPicker } from '../components/Status.tsx';
 import type { Attachment, Kind, Priority, Tag } from '../../../server/domain/types.ts';
 import { usePageTitle } from '../title.ts';
-import { clearDraft, loadDraft, saveDraft, type FormDraft } from '../formDraft.ts';
+import { clearDraft, loadDraft, nextBlank, saveDraft, savedLine, type FormDraft } from '../formDraft.ts';
 
 const ACCEPTED = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 
@@ -33,7 +33,11 @@ export function TaskForm(props: Props) {
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [byClaude, setByClaude] = useState(false);
+  // "Add another": the form stays open after a save, for the next task of a batch.
+  const [another, setAnother] = useState(false);
+  const [added, setAdded] = useState<{ id: number; sent: boolean } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const titleRef = useRef<HTMLInputElement>(null);
   usePageTitle(editing ? 'Edit draft' : 'New task');
 
   // Keep what is written: shortly after each change, and at once when the page or the form goes away.
@@ -120,9 +124,22 @@ export function TaskForm(props: Props) {
       }
       for (const f of files) await api.upload(id, f.file);
       if (release) await api.release(id, true);
+      if (!editing && project) clearDraft(project);
+      if (another && !editing) {
+        // Stay for the next one: the words go, the rest is kept.
+        const blank = nextBlank(latest.current);
+        setTitle(blank.title);
+        setBody(blank.body);
+        for (const f of files) URL.revokeObjectURL(f.url);
+        setFiles([]);
+        setShowRestored(false);
+        setAdded({ id, sent: release });
+        setBusy(false);
+        titleRef.current?.focus();
+        return;
+      }
       // Saved: nothing left to restore.
       saved.current = true;
-      if (!editing && project) clearDraft(project);
       go(href.task(id));
     } catch (err) {
       setError((err as Error).message);
@@ -154,6 +171,11 @@ export function TaskForm(props: Props) {
         {editing ? 'Back to task' : project}
       </a>
       <h1>{editing ? 'Edit draft' : kind === 'issue' ? 'New issue' : 'New feature'}</h1>
+      {added && (
+        <p className="notice saved" role="status">
+          {savedLine(added.id, added.sent)} <a href={href.task(added.id)}>Open it</a>
+        </p>
+      )}
       {showRestored && (
         <p className="notice restored" role="status">
           Restored what you were writing.{' '}
@@ -173,7 +195,7 @@ export function TaskForm(props: Props) {
 
       <label className="field">
         <span>Title</span>
-        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Login button does nothing on Safari" autoFocus />
+        <input ref={titleRef} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Login button does nothing on Safari" autoFocus />
       </label>
 
       <label className="field">
@@ -236,6 +258,12 @@ export function TaskForm(props: Props) {
         <button type="submit" className="button" disabled={busy}>
           Save as draft
         </button>
+        {!editing && (
+          <label className="check-allow add-another">
+            <input type="checkbox" checked={another} disabled={busy} onChange={(e) => setAnother(e.target.checked)} />
+            Add another after saving
+          </label>
+        )}
       </div>
       <p className="muted small">
         {byClaude

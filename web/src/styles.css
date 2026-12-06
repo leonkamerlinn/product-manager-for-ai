@@ -864,8 +864,17 @@ textarea:focus {
   gap: 16px;
 }
 /* A half-written new task came back after a reload. */
-.task-form .restored {
+.task-form .restored,
+.task-form .saved {
   margin: 0;
+}
+/* Good news, not a warning: the task that was just saved while the form stays open. */
+.notice.saved {
+  background: var(--go-soft);
+  color: var(--go);
+}
+.notice.saved a {
+  color: inherit;
 }
 .back {
   font-size: 0.9rem;
@@ -953,6 +962,10 @@ textarea:focus {
   display: flex;
   gap: 10px;
   flex-wrap: wrap;
+  align-items: center;
+}
+.form-actions .add-another {
+  margin: 0 0 0 6px;
 }
 
 /* ---------- task page ---------- */

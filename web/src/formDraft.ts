@@ -57,3 +57,13 @@ export function clearDraft(project: string): void {
     // nothing was kept
   }
 }
+
+/** The form after "add another": the words are cleared; the kind, tags and priority usually repeat. */
+export function nextBlank(written: FormDraft): FormDraft {
+  return { ...written, title: '', body: '' };
+}
+
+/** What the form says about the task it just saved, when it stays open for the next one. */
+export function savedLine(id: number, sent: boolean): string {
+  return sent ? `Sent #${id} to Claude.` : `Saved #${id} as a draft.`;
+}

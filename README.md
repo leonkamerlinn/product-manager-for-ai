@@ -105,6 +105,8 @@ Run the server's own `work` prompt; it sends the same text. Its name comes from 
    - **Save as draft**: only you can see it.
    - **Save and send to Claude**: Claude can pick it up.
 
+   Tick **Add another after saving** to file several in a row: the form stays open, says what it saved (**Sent #31 to Claude. Open it**), and keeps the kind, priority and tags for the next one.
+
    A new task you haven't saved is kept in this browser, per project. After a reload or a closed tab, the form opens with it and says **Restored what you were writing**; **Discard** empties it. Screenshots are not kept.
 
    Claude can file tasks too (`create_task`), for open questions or follow-ups it finds. They arrive as drafts marked **by Claude**; send, edit or delete them like your own. Claude can read the drafts it filed but can't plan them until you send them, and it never sees yours.
