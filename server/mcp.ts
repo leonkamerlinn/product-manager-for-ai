@@ -111,6 +111,15 @@ function taskContent(view: { text: string; images: { filename: string; mime: str
 export function createMcpServer(domain: Domain, problems?: Problems): McpServer {
   const server = new McpServer({ name: 'pm', version: '0.1.0' }, { instructions: INSTRUCTIONS });
 
+  // Every tool's name, kept as it registers. register_project lists them, so a session whose
+  // connection is older than the server sees which tools it lacks.
+  const toolNames: string[] = [];
+  const registerTool = server.registerTool.bind(server);
+  server.registerTool = (name, config, handler) => {
+    toolNames.push(name);
+    return registerTool(name, config, handler);
+  };
+
   /** A refusal goes back to Claude as a tool error and onto the Problems page as a warning; anything else is an error and is rethrown (the SDK answers it). */
   function fail(e: unknown, tool: string, args: { project?: string; task_id?: number }) {
     const context = { project: args.project, task: args.task_id };
@@ -146,7 +155,10 @@ export function createMcpServer(domain: Domain, problems?: Problems): McpServer 
     async ({ name }) => {
       try {
         const p = domain.registerProject(name);
-        return text(`Project "${p.name}" is registered. Use this name for list_tasks and wait_for_activity.`);
+        return text(
+          `Project "${p.name}" is registered. Use this name for list_tasks and wait_for_activity.\n\n` +
+            `This server's tools (${toolNames.length}): ${toolNames.join(', ')}. If one is missing from your own tool list, your connection is older than the server: tell the user to reconnect this MCP server (in Claude Code: /mcp).`,
+        );
       } catch (e) {
         return fail(e, 'register_project', { project: name });
       }

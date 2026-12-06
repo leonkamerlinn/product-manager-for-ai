@@ -248,7 +248,7 @@ Problems live in the app's database, so a deploy doesn't wipe them. The server l
 
 | Tool | What it does |
 |---|---|
-| `register_project` | Creates the project for a repository, or finds it if it exists. |
+| `register_project` | Creates the project for a repository, or finds it if it exists. Its reply names every tool of the server (see **New tools** below). |
 | `list_tasks` | Lists tasks with the next allowed step for each. |
 | `get_task` | Returns the full task: description, screenshots, every revision, your messages word for word, and progress. It marks your messages as read. |
 | `peek_tasks` | A short view for looking only: it changes nothing and leaves your messages unread. Per task: status and how long it has had it (an edit of the task's text restarts that count), priority, hold, the first 400 characters of the description, the latest plan's revision, state and first 600 characters, the questions waiting for you, Claude's latest note, how many of your messages Claude hasn't read, and the next step. With `task_ids` (at most 50) it shows those; without, every task Claude can see that isn't done or closed, or the ones with `status`. A number it can't show is named on its own line. |
@@ -264,6 +264,8 @@ Problems live in the app's database, so a deploy doesn't wipe them. The server l
 | `submit_for_review` | Hands finished work to you for testing, with optional `test_steps` for your checklist. If you ticked **Claude may mark it done when it finishes** and there are no test steps, it marks the task done instead. Takes Git context. |
 | `finish_check` | Answers your **Ask Claude to check**: `ok` and a `note`. With your tick and `ok: true`, it marks the task done. Refused until Claude has read your results with `get_task`. |
 | `wait_for_activity` | Returns the next work, or waits for some (`timeout_seconds`, default 100, at most 110). Use a lower value if a client cuts long calls short. |
+
+**New tools.** A Claude session reads the tool list once, when it connects. After the server gets a new tool, a session that was already connected doesn't have it. `register_project` therefore answers with the names of all the server's tools and tells Claude to ask you to reconnect if one is missing from its own list. In Claude Code, run `/mcp`, pick the server and reconnect.
 
 **Git context.** `start_implementation`, `report_progress` and `submit_for_review` take optional `branch`, `worktree_path`, `pr_url` and `commit_sha`. Each call updates the fields it passes; the others keep their value. The task page shows the branch, a link to the pull request, the commit (linked to GitHub when the PR is there) and the worktree; the task list shows the branch and the PR link. `pr_url` must be an http(s) URL, `commit_sha` 7 to 64 hex characters.
 

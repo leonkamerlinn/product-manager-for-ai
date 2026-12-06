@@ -678,3 +678,17 @@ test('peek_tasks shows tasks in short over MCP and leaves the user\'s reply unre
   assert.equal(tools.find((x) => x.name === 'peek_tasks')?.annotations?.readOnlyHint, true);
   assert.match(tools.find((x) => x.name === 'get_task')?.description ?? '', /peek_tasks/);
 });
+
+test('register_project names every tool of the server, so an old connection shows', async () => {
+  const r = await tool('register_project', { name: 'tools' });
+  assert.equal(r.isError, false, r.text);
+  assert.ok(r.text.startsWith('Project "tools" is registered. Use this name for list_tasks and wait_for_activity.'), r.text);
+  const listed = (await mcp.listTools()).tools.map((t) => t.name);
+  const m = r.text.match(/\n\nThis server's tools \((\d+)\): ([a-z_, ]+)\. If one is missing from your own tool list, your connection is older than the server: tell the user to reconnect this MCP server \(in Claude Code: \/mcp\)\.$/);
+  assert.ok(m, r.text);
+  assert.equal(Number(m[1]), listed.length);
+  assert.deepEqual(m[2].split(', ').sort(), [...listed].sort());
+  for (const name of ['add_note', 'set_hold', 'peek_tasks', 'register_project']) assert.ok(listed.includes(name), name);
+  // A project that exists gets the same list.
+  assert.equal((await tool('register_project', { name: 'tools' })).text, r.text);
+});
