@@ -6,6 +6,7 @@ import type {
   Attachment,
   ClaudeView,
   Comment,
+  Hold,
   Kind,
   Message,
   MessageKind,
@@ -105,6 +106,8 @@ export const api = {
     call<Task>('POST', '/tasks', t),
   setTags: (id: number, tags: Tag[]) => call<{ tags: Tag[] }>('PUT', `/tasks/${id}/tags`, { tags }),
   setPriority: (id: number, priority: Priority) => call<{ priority: Priority }>('PUT', `/tasks/${id}/priority`, { priority }),
+  /** States the task's whole hold; with no day and no tasks it is cleared. */
+  setHold: (id: number, hold: { not_before: string | null; waits_for: number[] }) => call<{ hold: Hold | null }>('PUT', `/tasks/${id}/hold`, hold),
   /** The task page shows Claude's notes up to this one, so the mark on the task's row goes. */
   seeNotes: (id: number, noteId: number) => call<void>('POST', `/tasks/${id}/notes/seen`, { note_id: noteId }),
   releaseMany: (ids: number[]) => call<{ released: number }>('POST', '/tasks/release', { ids }),

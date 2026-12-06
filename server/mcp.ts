@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { DomainError, type Domain } from './domain/tasks.ts';
-import { wrapMessage } from './domain/render.ts';
+import { holdText, wrapMessage } from './domain/render.ts';
 import type { Problems } from './problems.ts';
 import { PRIORITIES, STATUSES, TAGS, type ActionItem, type GitInput } from './domain/types.ts';
 
@@ -23,6 +23,7 @@ Rules:
 8. To record new work you find (open questions, follow-ups), call create_task with tags (question: needs the user's decision, qa: the user tests it, bug, ops: servers/cloud/data, manual: only the user can do it). It becomes a draft that waits for the user to send it; never plan or build it before then. Check list_tasks first so you don't file a task twice. To have the user test or check something themselves (a device, an account, a manual step), call create_task with test_steps: it goes straight to them, and they send you the results.
 9. The priority is the user's order of work. Change it on an existing task with set_priority only when the user asks you to, or on a task you filed yourself.
 10. To tell the user something about a task outside this flow (its text is out of date, it can start now, it belongs with another task: write that one as #12), call add_note. It works in any status and changes nothing else. It is not a way to ask for a decision: questions go in a plan, and new work in create_task.
+11. A hold (set_hold) says a task must not be built before a day, or before other tasks are done. Set one when the user asks, or when the task or its accepted plan says it must wait; never to put work off on your own. A task on hold is still planned as usual; only start_implementation is refused until the hold is over.
 
 Order of work: user feedback and check requests to address, accepted plans to start, tasks in progress, unfinished plans, queued drafts; within each, higher priority first (wait_for_activity lists them in that order). When nothing is actionable, call wait_for_activity.
 The project name is the git repository's root folder name. Call register_project with it first.`;
@@ -74,7 +75,7 @@ function formatItems(items: ActionItem[]): string {
       (i) =>
         `- #${i.task_id} [${i.kind}]${i.tags.length ? ` [${i.tags.join(', ')}]` : ''} ${i.title} (status: ${i.status}${
           i.priority === 'normal' ? '' : `, priority: ${i.priority}`
-        })\n  Next: ${i.next_step}`,
+        }${i.hold ? `, on hold: ${i.hold}` : ''})\n  Next: ${i.next_step}`,
     )
     .join('\n');
 }
@@ -255,6 +256,36 @@ export function createMcpServer(domain: Domain, problems?: Problems): McpServer 
         return text(`Noted on task #${task_id}. The user sees it on the task's page; nothing else changed.`);
       } catch (e) {
         return fail(e, 'add_note', { task_id });
+      }
+    },
+  );
+
+  server.registerTool(
+    'set_hold',
+    {
+      title: 'Put a task on hold',
+      description:
+        "Say when building a task may start: not before a day, and/or only after other tasks are done. The call states the whole hold; with neither field it clears the hold. A hold stops only start_implementation: planning and the user's review go on. It can be set on a task you can see that hasn't started building, and cleared at any time.",
+      inputSchema: {
+        task_id: taskId,
+        not_before: z.string().optional().describe('The first day building may start, as YYYY-MM-DD (the day begins at 00:00 UTC)'),
+        waits_for: z
+          .array(z.number().int().positive())
+          .optional()
+          .describe('Numbers of tasks in the same project that must be done first (at most 20)'),
+      },
+    },
+    async ({ task_id, not_before, waits_for }) => {
+      try {
+        const hold = domain.claudeSetHold(task_id, { not_before, waits_for });
+        if (!hold) return text(`Task #${task_id} has no hold.`);
+        return text(
+          hold.active
+            ? `Task #${task_id} is on hold: ${holdText(hold)}. This stops only the start of building.`
+            : `The hold on task #${task_id} is saved, but nothing in it blocks now: the day has come and the tasks it waits for are done.`,
+        );
+      } catch (e) {
+        return fail(e, 'set_hold', { task_id });
       }
     },
   );
@@ -452,8 +483,11 @@ export function createMcpServer(domain: Domain, problems?: Problems): McpServer 
         const waiting = domain
           .claudeListTasks(project)
           .filter((t) => t.status === 'waiting_for_me' || t.status === 'needs_review').length;
+        const held = domain.onHold(project).map((i) => `#${i.task_id} (${i.hold})`);
         return text(
-          `Nothing to do yet (waited ${timeout_seconds}s). ${waiting} task(s) are with the user. Call wait_for_activity again.`,
+          `Nothing to do yet (waited ${timeout_seconds}s). ${waiting} task(s) are with the user.${
+            held.length ? ` On hold: ${held.join(', ')}.` : ''
+          } Call wait_for_activity again.`,
         );
       } catch (e) {
         return fail(e, 'wait_for_activity', { project });

@@ -593,3 +593,59 @@ test('Claude adds a note to a waiting task over MCP; its row is marked until the
   assert.equal((await tool('add_note', { task_id: mine.id, note: 'x' })).isError, true);
   assert.deepEqual((await api('GET', `/api/tasks/${mine.id}`)).data.progress, []);
 });
+
+test('a hold set over MCP stops start_implementation until the user clears it', async () => {
+  assert.match(mcp.getInstructions() ?? '', /set_hold/);
+  await tool('register_project', { name: 'holds' });
+  const file = async (title: string, released = true) =>
+    (await api('POST', '/api/tasks', { project: 'holds', kind: 'feature', title, body: 'x', released })).data;
+  const other = await file('Other');
+  const held = await file('Held');
+  const mine = await file('Mine', false);
+  // The other task goes to the user with a plan, so nothing but the held task is left for Claude.
+  await tool('claim_task', { task_id: other.id });
+  await tool('submit_plan', { task_id: other.id, plan: 'p' });
+
+  const set = await tool('set_hold', { task_id: held.id, not_before: '2999-01-01', waits_for: [other.id] });
+  assert.equal(set.isError, false, set.text);
+  const reason = `not before 2999-01-01; waits for #${other.id} (waiting_for_me)`;
+  assert.ok(set.text.includes(`Task #${held.id} is on hold: ${reason}.`), set.text);
+  const page = (await api('GET', `/api/tasks/${held.id}`)).data;
+  assert.equal(page.hold.active, true);
+  assert.equal(page.hold.not_before, '2999-01-01');
+  assert.deepEqual((await api('GET', `/api/tasks/${other.id}`)).data.blocks.map((b: { id: number }) => b.id), [held.id]);
+  const rows = (await api('GET', '/api/projects/holds/tasks')).data;
+  assert.deepEqual(rows.find((r: { id: number }) => r.id === held.id).hold, { not_before: '2999-01-01', waits_for: [other.id] });
+
+  // Never with the user's unsent draft, and a refused call leaves the hold as it was.
+  assert.equal((await tool('set_hold', { task_id: held.id, waits_for: [mine.id] })).isError, true);
+  assert.equal((await tool('set_hold', { task_id: mine.id, not_before: '2999-01-01' })).isError, true);
+  assert.equal((await api('GET', `/api/tasks/${held.id}`)).data.hold.not_before, '2999-01-01');
+
+  // Planning goes on; the accepted plan may not start.
+  await tool('claim_task', { task_id: held.id });
+  await tool('submit_plan', { task_id: held.id, plan: 'Build it.' });
+  const accept = (await api('GET', `/api/tasks/${held.id}/preview?kind=accept`)).data;
+  assert.equal((await api('POST', `/api/tasks/${held.id}/send`, { kind: 'accept', hash: accept.hash })).status, 200);
+  const start = await tool('start_implementation', { task_id: held.id });
+  assert.equal(start.isError, true);
+  assert.ok(start.text.includes(`Task ${held.id} is on hold: ${reason}.`), start.text);
+  const list = (await tool('list_tasks', { project: 'holds' })).text;
+  assert.ok(list.includes(`Held (status: plan_accepted, on hold: ${reason})`), list);
+  const idle = (await tool('wait_for_activity', { project: 'holds', timeout_seconds: 1 })).text;
+  assert.ok(idle.includes(`1 task(s) are with the user. On hold: #${held.id} (${reason}).`), idle);
+  assert.match((await tool('get_task', { task_id: held.id })).text, /\nOn hold: not before 2999-01-01/);
+
+  // The user changes it in the app, then clears it: now Claude may start.
+  const changed = await api('PUT', `/api/tasks/${held.id}/hold`, { not_before: null, waits_for: [other.id] });
+  assert.equal(changed.status, 200);
+  assert.equal(changed.data.hold.not_before, null);
+  assert.equal(changed.data.hold.active, true);
+  assert.equal((await api('PUT', `/api/tasks/${held.id}/hold`, { not_before: 'soon' })).status, 400);
+  assert.equal((await api('PUT', `/api/tasks/${held.id}/hold`, { waits_for: [held.id] })).status, 400);
+  assert.deepEqual((await api('PUT', `/api/tasks/${held.id}/hold`, {})).data, { hold: null });
+  assert.match((await tool('wait_for_activity', { project: 'holds', timeout_seconds: 1 })).text, /1 task\(s\) need you/);
+  assert.equal((await tool('start_implementation', { task_id: held.id })).isError, false);
+  // Clearing over MCP says so.
+  assert.match((await tool('set_hold', { task_id: other.id })).text, new RegExp(`Task #${other.id} has no hold`));
+});

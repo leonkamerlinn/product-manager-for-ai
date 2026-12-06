@@ -1,7 +1,7 @@
 // Builds every text Claude receives. The UI previews use these same functions,
 // so what the user sees is byte-for-byte what MCP returns.
 import { createHash } from 'node:crypto';
-import type { GitContext, Message, MessageKind, ReplyImage, RevisionDetail, Status, TaskDetail, TestOutcome } from './types.ts';
+import type { GitContext, Hold, Message, MessageKind, ReplyImage, RevisionDetail, Status, TaskDetail, TestOutcome } from './types.ts';
 
 export const BEGIN_MSG = '----- BEGIN MESSAGE FROM USER -----';
 export const END_MSG = '----- END MESSAGE FROM USER -----';
@@ -149,6 +149,19 @@ export interface NextStepInput {
   check?: 'check' | 'check_done' | null;
   /** The user lets Claude mark the task done when it finishes. */
   autoDone?: boolean;
+  /** What keeps Claude from starting to build the task now (holdText), if anything. */
+  hold?: string | null;
+  /** On an accepted plan: the user sent a message after accepting, and Claude hasn't read it. */
+  unreadNote?: boolean;
+}
+
+/** What still blocks the start of building, for Claude: "not before 2026-12-09; waits for #6 (in_progress)". */
+export function holdText(hold: Hold): string {
+  const parts: string[] = [];
+  if (hold.too_early) parts.push(`not before ${hold.not_before}`);
+  const blocking = hold.waits_for.filter((w) => w.blocking);
+  if (blocking.length) parts.push(`waits for ${blocking.map((w) => `#${w.id} (${w.status})`).join(', ')}`);
+  return parts.join('; ');
 }
 
 /** For Claude, while the user lets it mark the task done when it finishes. */
@@ -178,6 +191,11 @@ export function nextStepFor(s: NextStepInput): string {
     case 'waiting_for_me':
       return `Plan revision ${rev} is waiting for the user. Do not change it and do not implement it. Work on another task meanwhile.`;
     case 'plan_accepted':
+      if (s.hold) {
+        return s.unreadNote
+          ? `The task is on hold (${s.hold}): do not start it. The user sent a message on it: call get_task to read it.`
+          : `Plan revision ${rev} was accepted, but the task is on hold: ${s.hold}. Do not start it; work on another task. wait_for_activity hands it to you when the hold is over.`;
+      }
       return `Plan revision ${rev} was accepted. Call start_implementation to get the brief and begin.`;
     case 'in_progress':
       if (s.hasUnreadMessages) {
@@ -263,7 +281,9 @@ export function renderClaudeView(
   const out: string[] = [];
   out.push(`# Task #${task.id} [${task.kind}] ${task.title}`);
   out.push(
-    `Project: ${project.name}\nStatus: ${task.status}\nPriority: ${detail.priority}${detail.tags.length ? `\nTags: ${detail.tags.join(', ')}` : ''}`,
+    `Project: ${project.name}\nStatus: ${task.status}\nPriority: ${detail.priority}${detail.tags.length ? `\nTags: ${detail.tags.join(', ')}` : ''}` +
+      (detail.hold?.active ? `\nOn hold: ${holdText(detail.hold)}. This stops only the start of building.` : '') +
+      (detail.blocks.length ? `\nTasks that wait for this one: ${detail.blocks.map((b) => `#${b.id}`).join(', ')}` : ''),
   );
   if (detail.closed) out.push(detail.closed.reason ? `Closed by the user: ${detail.closed.reason}` : 'Closed by the user.');
   // Said while the task is open again: Claude may have been told to stop, or that it was finished.

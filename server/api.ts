@@ -191,6 +191,11 @@ export function apiRouter(domain: Domain, helper: HelperRunner, problems: Proble
     res.status(204).end();
   });
 
+  // The whole hold: { not_before, waits_for }. With neither, it is cleared.
+  r.put('/tasks/:id/hold', (req, res) => {
+    res.json({ hold: domain.setHold(id(req), req.body) });
+  });
+
   r.put('/tasks/:id/tags', (req, res) => {
     res.json({ tags: domain.setTags(id(req), req.body?.tags) });
   });

@@ -411,6 +411,23 @@ textarea:focus {
   color: var(--claude);
   white-space: nowrap;
 }
+/* Claude won't start building the task yet. Quiet: nothing is asked of anyone. A long reason is cut;
+   the whole of it is in the title and on the task's page. */
+.hold-tag {
+  display: inline-block;
+  max-width: 100%;
+  padding: 1px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+}
 /* On a row: Claude added a note you haven't read on the task's page yet. */
 .note-mark {
   padding: 1px 7px;
@@ -1145,6 +1162,25 @@ textarea:focus {
 }
 .task-meta .reopen-link:hover {
   color: var(--accent);
+}
+/* The hold: its tag and the link that opens the form, in the meta row; the form takes a line of its own. */
+.hold-editor {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.hold-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 280px));
+  gap: 12px;
+}
+.hold-lines p {
+  margin: 0;
+}
+.hold-lines p + p {
+  margin-top: 2px;
 }
 .draft-actions {
   display: flex;

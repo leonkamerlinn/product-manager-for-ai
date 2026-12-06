@@ -7,6 +7,7 @@ import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   hashText,
+  holdText,
   imageRef,
   nextStepFor,
   renderBrief,
@@ -26,6 +27,7 @@ import type {
   GitContext,
   GitField,
   GitInput,
+  Hold,
   Kind,
   Message,
   MessageKind,
@@ -109,6 +111,8 @@ export interface TaskSummary extends Task {
   priority: Priority;
   /** Claude added a note to the task that the user hasn't seen on its page yet. */
   new_note: boolean;
+  /** What still keeps Claude from starting to build it: the day if it hasn't come, the tasks that aren't done. */
+  hold: { not_before: string | null; waits_for: number[] } | null;
 }
 
 export interface ProjectSummary extends Project {
@@ -191,6 +195,32 @@ export function normalizePriority(raw: unknown): Priority {
   return raw as Priority;
 }
 
+/** A hold stops the start of building, so it can be set only in these. */
+const HOLDABLE: Status[] = ['draft', 'planning', 'waiting_for_me', 'plan_accepted'];
+const MAX_WAITS = 20;
+
+/** A hold's day: `YYYY-MM-DD` and a real date. Nothing (null, '') is no day. */
+export function normalizeDay(raw: unknown): string | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const ms = typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw) ? Date.parse(`${raw}T00:00:00Z`) : NaN;
+  // 2026-02-30 parses as 2 March: only a date that reads back the same is real.
+  if (Number.isNaN(ms) || new Date(ms).toISOString().slice(0, 10) !== raw) {
+    throw new DomainError('invalid_input', 'not_before must be a date like 2026-12-09.');
+  }
+  return raw as string;
+}
+
+/** The task numbers a hold waits for, each once. Nothing (null) is none. */
+export function normalizeWaits(raw: unknown): number[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw) || raw.some((id) => typeof id !== 'number' || !Number.isInteger(id) || id < 1)) {
+    throw new DomainError('invalid_input', 'waits_for must be a list of task numbers.');
+  }
+  const ids = [...new Set(raw as number[])];
+  if (ids.length > MAX_WAITS) throw new DomainError('invalid_input', `A task can wait for at most ${MAX_WAITS} tasks.`);
+  return ids;
+}
+
 /** Sort weight: high first. */
 const PRIORITY_RANK: Record<Priority, number> = { high: 0, normal: 1, low: 2 };
 
@@ -217,7 +247,9 @@ function hasSteps(raw: unknown): boolean {
   return raw !== undefined && !(Array.isArray(raw) && raw.length === 0);
 }
 
-export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
+/** `today`: the current day as `YYYY-MM-DD` in UTC, which holds are measured against (tests set it). */
+export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today?: () => string }) {
+  const today = opts.today ?? (() => new Date().toISOString().slice(0, 10));
   const uploadsDir = resolve(opts.uploadsDir);
   mkdirSync(uploadsDir, { recursive: true });
   const events = new EventEmitter();
@@ -288,6 +320,11 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
   }
 
   /** The user's check request Claude hasn't answered: the task's latest message, when it is a check. */
+  /** Messages the user sent while Claude works on the task (not the acceptance) that Claude hasn't read. */
+  function unreadNotes(taskId: number): number {
+    return one<{ c: number }>("SELECT COUNT(*) AS c FROM messages WHERE task_id = ? AND kind = 'note' AND delivered_at IS NULL", taskId)!.c;
+  }
+
   function pendingCheck(taskId: number): Message | null {
     const m = one<Message>('SELECT * FROM messages WHERE task_id = ? ORDER BY id DESC LIMIT 1', taskId);
     if (!m || !CHECK_KINDS.includes(m.kind)) return null;
@@ -350,6 +387,12 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       ).map((x) => x.id),
       auto_done: autoDoneOf(id),
       priority: priorityOf(id),
+      hold: holdOf(task),
+      blocks: all<{ id: number; title: string; status: Status }>(
+        `SELECT t.id, t.title, t.status FROM task_waits_for w JOIN tasks t ON t.id = w.task_id
+         WHERE w.other_id = ? AND t.status IN (${HOLDABLE.map((s) => `'${s}'`).join(', ')}) ORDER BY t.id`,
+        id,
+      ).map((b) => ({ ...b })),
     };
   }
 
@@ -411,6 +454,44 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
   /** The newest note on the task that the user has seen (its progress id); 0 when none. */
   function notesSeen(taskId: number): number {
     return one<{ note_id: number }>('SELECT note_id FROM task_notes_seen WHERE task_id = ?', taskId)?.note_id ?? 0;
+  }
+
+  /** The task's hold as stored, with what it blocks today; null when none was set. */
+  function holdOf(task: Task): Hold | null {
+    const day = one<{ day: string }>('SELECT day FROM task_not_before WHERE task_id = ?', task.id)?.day ?? null;
+    const others = all<{ id: number; title: string; status: Status }>(
+      'SELECT o.id, o.title, o.status FROM task_waits_for w JOIN tasks o ON o.id = w.other_id WHERE w.task_id = ? ORDER BY o.id',
+      task.id,
+    );
+    if (!day && !others.length) return null;
+    const too_early = day !== null && today() < day;
+    const waits_for = others.map((o) => ({ ...o, blocking: o.status !== 'done' }));
+    return { not_before: day, too_early, waits_for, active: HOLDABLE.includes(task.status) && (too_early || waits_for.some((w) => w.blocking)) };
+  }
+
+  /** In words, what keeps Claude from starting to build the task now; null when nothing does. */
+  function activeHold(task: Task): string | null {
+    const hold = holdOf(task);
+    return hold?.active ? holdText(hold) : null;
+  }
+
+  /** The tasks from `from` to `to` along "waits for", when `from` waits for `to` directly or through others. */
+  function waitPath(from: number, to: number): number[] | null {
+    const cameFrom = new Map<number, number | null>([[from, null]]);
+    const queue = [from];
+    for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
+      for (const { other_id } of all<{ other_id: number }>('SELECT other_id FROM task_waits_for WHERE task_id = ?', id)) {
+        if (cameFrom.has(other_id)) continue;
+        cameFrom.set(other_id, id);
+        if (other_id === to) {
+          const path: number[] = [];
+          for (let at: number | null = to; at !== null; at = cameFrom.get(at) ?? null) path.unshift(at);
+          return path;
+        }
+        queue.push(other_id);
+      }
+    }
+    return null;
   }
 
   function autoDoneOf(taskId: number): TaskDetail['auto_done'] {
@@ -504,6 +585,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       nextQuestionNumber: lastQuestionNumber(task.id) + 1,
       check: task.status === 'needs_review' ? ((pendingCheck(task.id)?.kind as 'check' | 'check_done' | undefined) ?? null) : null,
       autoDone: !!autoDoneOf(task.id),
+      hold: task.status === 'plan_accepted' ? activeHold(task) : null,
+      unreadNote: !inView && task.status === 'plan_accepted' && unreadNotes(task.id) > 0,
     });
   }
 
@@ -608,6 +691,54 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     writePriority(taskId, priority);
     emit(task);
     return priority;
+  }
+
+  /**
+   * States the task's whole hold: the first day building may start and the tasks that must be done
+   * first. With neither, the hold is cleared, which works in any status. `allowed` checks each task
+   * it is to wait for.
+   */
+  function writeHold(task: Task, raw: unknown, allowed?: (other: Task) => void): Hold | null {
+    const input = (raw ?? {}) as { not_before?: unknown; waits_for?: unknown };
+    const day = normalizeDay(input.not_before);
+    const ids = normalizeWaits(input.waits_for);
+    if (ids.includes(task.id)) throw new DomainError('invalid_input', `Task ${task.id} can't wait for itself.`);
+    for (const other of ids.map(getTask)) {
+      if (other.project_id !== task.project_id) {
+        throw new DomainError('invalid_input', `Task ${other.id} is in another project. A task can wait only for tasks in its own project.`);
+      }
+      allowed?.(other);
+      // This task's own "waits for" rows are being replaced, and no path to it runs through them.
+      const path = waitPath(other.id, task.id);
+      if (path) {
+        const through = path.slice(1, -1).map((id) => `#${id}`);
+        throw new DomainError(
+          'invalid_input',
+          `Task ${task.id} can't wait for #${other.id}: #${other.id} already waits for it${through.length ? ` (through ${through.join(', ')})` : ''}, so that would be a circle.`,
+        );
+      }
+    }
+    if ((day || ids.length) && !HOLDABLE.includes(task.status)) {
+      throw new DomainError('invalid_state', `A hold stops the start of building, and task ${task.id} is already "${task.status}".`);
+    }
+    tx(() => {
+      clearHold(task.id);
+      const at = now();
+      if (day) run('INSERT INTO task_not_before (task_id, day, set_at) VALUES (?, ?, ?)', task.id, day, at);
+      for (const id of ids) run('INSERT INTO task_waits_for (task_id, other_id, set_at) VALUES (?, ?, ?)', task.id, id, at);
+    });
+    emit(task);
+    return holdOf(task);
+  }
+
+  function clearHold(taskId: number): void {
+    run('DELETE FROM task_not_before WHERE task_id = ?', taskId);
+    run('DELETE FROM task_waits_for WHERE task_id = ?', taskId);
+  }
+
+  /** The user's hold on a task: it may wait for any task of the project, their own drafts included. */
+  function setHold(taskId: number, raw: unknown): Hold | null {
+    return writeHold(getTask(taskId), raw);
   }
 
   /** Tags are labels only: they can change in any status and never change the flow. */
@@ -1171,7 +1302,15 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
   // ---------- views ----------
   /** The rows of the user's lists: each task with its project's name and what the lists show about it. */
   function summaries(where: string, ...params: SQLInputValue[]): TaskSummary[] {
-    const rows = all<Omit<TaskSummary, 'tags' | 'checking' | 'new_note'> & { tags: string | null; checking: number; new_note: number }>(
+    const rows = all<
+      Omit<TaskSummary, 'tags' | 'checking' | 'new_note' | 'hold'> & {
+        tags: string | null;
+        checking: number;
+        new_note: number;
+        hold_day: string | null;
+        hold_waits: string | null;
+      }
+    >(
       `SELECT t.*, p.name AS project,
         (SELECT COUNT(*) FROM revisions r WHERE r.task_id = t.id) AS revision_count,
         (SELECT COUNT(*) FROM attachments a WHERE a.task_id = t.id) AS attachment_count,
@@ -1184,14 +1323,22 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
         (t.status = 'needs_review' AND ${PENDING_CHECK_SQL}) AS checking,
         COALESCE((SELECT pr.priority FROM task_priority pr WHERE pr.task_id = t.id), 'normal') AS priority,
         EXISTS(SELECT 1 FROM progress n WHERE n.task_id = t.id AND n.kind = 'task_note'
-          AND n.id > COALESCE((SELECT ns.note_id FROM task_notes_seen ns WHERE ns.task_id = t.id), 0)) AS new_note
+          AND n.id > COALESCE((SELECT ns.note_id FROM task_notes_seen ns WHERE ns.task_id = t.id), 0)) AS new_note,
+        (SELECT nb.day FROM task_not_before nb WHERE nb.task_id = t.id) AS hold_day,
+        (SELECT GROUP_CONCAT(w.other_id) FROM task_waits_for w JOIN tasks o ON o.id = w.other_id
+           WHERE w.task_id = t.id AND o.status != 'done') AS hold_waits
        FROM tasks t JOIN projects p ON p.id = t.project_id LEFT JOIN task_git g ON g.task_id = t.id
        WHERE ${where} ORDER BY t.id DESC`,
       ...params,
     );
-    return rows.map((r) => {
+    const day = today();
+    return rows.map(({ hold_day, hold_waits, ...r }) => {
       const set = r.tags ? r.tags.split(',') : [];
-      return { ...r, tags: TAGS.filter((t) => set.includes(t)), checking: !!r.checking, new_note: !!r.new_note };
+      // Only what still blocks, and only while the task hasn't started.
+      const not_before = hold_day && day < hold_day ? hold_day : null;
+      const waits_for = hold_waits ? hold_waits.split(',').map(Number).sort((a, b) => a - b) : [];
+      const hold = HOLDABLE.includes(r.status) && (not_before || waits_for.length) ? { not_before, waits_for } : null;
+      return { ...r, tags: TAGS.filter((t) => set.includes(t)), checking: !!r.checking, new_note: !!r.new_note, hold };
     });
   }
 
@@ -1259,17 +1406,21 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     const rows = status
       ? all<Task>('SELECT * FROM tasks WHERE project_id = ? AND status = ? ORDER BY id', p.id, status)
       : all<Task>('SELECT * FROM tasks WHERE project_id = ? ORDER BY id', p.id);
-    return rows
-      .filter(isVisibleToClaude)
-      .map((t) => ({
-        task_id: t.id,
-        title: t.title,
-        kind: t.kind,
-        tags: tagsOf(t.id),
-        priority: priorityOf(t.id),
-        status: t.status,
-        next_step: nextStep(t),
-      }));
+    return rows.filter(isVisibleToClaude).map(actionItem);
+  }
+
+  /** A task as Claude's lists show it. */
+  function actionItem(t: Task): ActionItem {
+    return {
+      task_id: t.id,
+      title: t.title,
+      kind: t.kind,
+      tags: tagsOf(t.id),
+      priority: priorityOf(t.id),
+      status: t.status,
+      next_step: nextStep(t),
+      hold: activeHold(t),
+    };
   }
 
   function claudeGetTask(taskId: number): ClaudeView {
@@ -1339,6 +1490,13 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
   function claudeSetPriority(taskId: number, raw: unknown): Priority {
     visibleToClaude(getTask(taskId));
     return setPriority(taskId, raw);
+  }
+
+  /** Claude's hold on a task it can see; every task it is to wait for must be one Claude can see too. */
+  function claudeSetHold(taskId: number, raw: unknown): Hold | null {
+    const task = getTask(taskId);
+    visibleToClaude(task);
+    return writeHold(task, raw, visibleToClaude);
   }
 
   /**
@@ -1438,6 +1596,14 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       throw new DomainError('invalid_state', `The plan for task ${taskId} is waiting for the user's review and answers. You cannot start yet; work on another task.`);
     }
     requireStatus(task, ['plan_accepted', 'in_progress'], 'Implementation can only start after the user accepts the plan');
+    // A hold stops the start, not the re-reading of the brief of a task already being built.
+    const held = task.status === 'plan_accepted' ? activeHold(task) : null;
+    if (held) {
+      throw new DomainError(
+        'invalid_state',
+        `Task ${taskId} is on hold: ${held}. Don't start it yet; work on another task. wait_for_activity hands it to you when the hold is over.`,
+      );
+    }
     const detail = getTaskDetail(taskId);
     const accepted = detail.revisions.filter((r) => r.state === 'accepted').at(-1);
     if (!accepted) throw new DomainError('invalid_state', `Task ${taskId} has no accepted plan.`);
@@ -1451,7 +1617,11 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       saveGit(taskId, g);
       // The brief carries the acceptance message verbatim, so Claude has now read it.
       run('UPDATE messages SET delivered_at = ? WHERE task_id = ? AND delivered_at IS NULL', now(), taskId);
-      if (task.status === 'plan_accepted') setStatus(task, 'in_progress');
+      if (task.status === 'plan_accepted') {
+        setStatus(task, 'in_progress');
+        // Building has started: the hold has done its work, and a later plan doesn't inherit it.
+        clearHold(taskId);
+      }
     });
     emit(task);
     return renderBrief({ ...detail, git: gitOf(taskId) }, accepted, acceptMessage);
@@ -1542,16 +1712,13 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     for (const t of tasks) {
       let rank = 0;
       if (t.status === 'planning') rank = unreadCount(t.id) > 0 ? 1 : 4;
-      else if (t.status === 'plan_accepted') rank = 2;
+      // An accepted plan on hold is not handed out, except to read a message the user sent on it.
+      // The acceptance itself is unread until the brief carries it, so only a later message counts.
+      else if (t.status === 'plan_accepted') rank = !activeHold(t) ? 2 : unreadNotes(t.id) > 0 ? 1 : 0;
       else if (t.status === 'in_progress') rank = unreadCount(t.id) > 0 ? 1 : 3;
       else if (t.status === 'draft' && t.released) rank = 5;
       else if (t.status === 'needs_review' && pendingCheck(t.id)) rank = 1;
-      if (rank) {
-        ranked.push({
-          rank,
-          item: { task_id: t.id, title: t.title, kind: t.kind, tags: tagsOf(t.id), priority: priorityOf(t.id), status: t.status, next_step: nextStep(t) },
-        });
-      }
+      if (rank) ranked.push({ rank, item: actionItem(t) });
     }
     return ranked
       .sort(
@@ -1559,6 +1726,14 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
           a.rank - b.rank || PRIORITY_RANK[a.item.priority] - PRIORITY_RANK[b.item.priority] || a.item.task_id - b.item.task_id,
       )
       .map((r) => r.item);
+  }
+
+  /** Accepted plans that a hold keeps Claude from starting, so it can say what it is waiting for. */
+  function onHold(project: string): ActionItem[] {
+    const p = getProject(project);
+    return all<Task>("SELECT * FROM tasks WHERE project_id = ? AND status = 'plan_accepted' ORDER BY id", p.id)
+      .map(actionItem)
+      .filter((i) => i.hold);
   }
 
   async function waitForActivity(project: string, timeoutMs: number, signal?: AbortSignal): Promise<ActionItem[]> {
@@ -1617,6 +1792,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     markDone,
     setAutoDone,
     setPriority,
+    setHold,
     seeNotes,
     relatedTasks,
     listTasks,
@@ -1631,6 +1807,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     claudeSetTags,
     claudeSetPriority,
     claudeAddNote,
+    claudeSetHold,
     claimTask,
     submitPlan,
     startImplementation,
@@ -1638,6 +1815,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     submitForReview,
     finishCheck,
     actionable,
+    onHold,
     waitForActivity,
   };
 }

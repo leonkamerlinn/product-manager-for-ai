@@ -85,6 +85,16 @@ export function PriorityInfo() {
   );
 }
 
+export function HoldInfo() {
+  return (
+    <Info about="Hold">
+      Keeps Claude from starting to build this task before a day, or before other tasks are done. Claude still writes the plan, and you still
+      review it. The hold ends by itself on that day (it begins at 00:00 UTC) once every task it waits for is done. A closed task is never
+      done: take it out of the hold, or reopen it. Claude can set a hold too, when you ask or when the plan says the task must wait.
+    </Info>
+  );
+}
+
 export function FillAnswersInfo() {
   return (
     <Info about="Answer with Claude's recommendations">

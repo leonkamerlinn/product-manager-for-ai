@@ -1,7 +1,7 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { api, fileUrl, useLoad } from '../api.ts';
 import { go, href } from '../App.tsx';
-import { ByClaudeTag, KindTag, PriorityPicker, PriorityTag, StatusBadge } from '../components/Status.tsx';
+import { ByClaudeTag, HoldTag, KindTag, PriorityPicker, PriorityTag, StatusBadge } from '../components/Status.tsx';
 import { TagList, TagPicker, toggleTag } from '../components/Tags.tsx';
 import { Markdown, when } from '../components/Markdown.tsx';
 import { QuestionCard } from '../components/QuestionCard.tsx';
@@ -9,7 +9,7 @@ import { SectionHelper } from '../components/HelperPanel.tsx';
 import { pendingCheck, ReplyPanel, useReply } from '../components/ReplyPanel.tsx';
 import { ReplyBar } from '../components/ReplyBar.tsx';
 import { ClaudePresence } from '../components/Presence.tsx';
-import { AutoDoneInfo, DraftInfo, FillAnswersInfo, PriorityInfo } from '../components/Explanations.tsx';
+import { AutoDoneInfo, DraftInfo, FillAnswersInfo, HoldInfo, PriorityInfo } from '../components/Explanations.tsx';
 import { Comments, useCommentDraft } from '../components/Comments.tsx';
 import { ImageStrip } from '../components/ImageStrip.tsx';
 import { useImageViewer } from '../components/ImageViewer.tsx';
@@ -23,8 +23,9 @@ import { nextNeedsYou, turn, type Turn } from '../turn.ts';
 import { canReopen, justReopened, reopenEffect } from '../reopen.ts';
 import { elsewhereLine } from '../inbox.ts';
 import { taskNotes, unseenNote } from '../notes.ts';
+import { blockingOf, closedBlockers, parseTaskNumbers, startsWhen } from '../hold.ts';
 import { ProjectsContext } from '../projects.ts';
-import type { ClaudeView, MessageKind, Priority, RelatedTask, RevisionDetail, Status, Tag, TaskDetail, TaskPage } from '../../../server/domain/types.ts';
+import type { ClaudeView, Hold, MessageKind, Priority, RelatedTask, RevisionDetail, Status, Tag, TaskDetail, TaskPage } from '../../../server/domain/types.ts';
 
 function explain(d: TaskDetail): string {
   // A closed task that was just reopened is back where it was; say that it is back.
@@ -54,8 +55,14 @@ function explainStatus(d: TaskDetail): string {
       return latest!.questions.length
         ? `Plan revision ${latest!.number} is ready. ${answered} of ${latest!.questions.length} questions answered.`
         : `Plan revision ${latest!.number} is ready. No questions this time.`;
-    case 'plan_accepted':
-      return 'You accepted the plan. Claude starts implementing when it picks this up.';
+    case 'plan_accepted': {
+      if (!d.hold?.active) return 'You accepted the plan. Claude starts implementing when it picks this up.';
+      const closed = closedBlockers(d.hold).map((id) => `#${id}`);
+      const stuck = closed.length
+        ? ` ${closed.join(', ')} ${closed.length > 1 ? 'are' : 'is'} closed and will not be done: change the hold, or reopen ${closed.length > 1 ? 'them' : 'it'}.`
+        : '';
+      return `You accepted the plan. It is on hold: Claude starts ${startsWhen(blockingOf(d.hold))}.${stuck}${notRead}`;
+    }
     case 'in_progress':
       return `Claude is implementing the accepted plan.${notRead}`;
     case 'needs_review': {
@@ -229,6 +236,145 @@ function PriorityEditor({ taskId, priority }: { taskId: number; priority: Priori
       <PriorityPicker value={value} onChange={change} />
       <PriorityInfo />
       {error && <p className="error">{error}</p>}
+    </div>
+  );
+}
+
+/** A hold stops the start of building, so it can be set until then. */
+const HOLDABLE: Status[] = ['draft', 'planning', 'waiting_for_me', 'plan_accepted'];
+
+/** "Not before" a day and "waits for" other tasks: Claude doesn't start building the task until then. */
+function HoldEditor({ taskId, hold }: { taskId: number; hold: Hold | null }) {
+  const [open, setOpen] = useState(false);
+  const [day, setDay] = useState('');
+  const [waits, setWaits] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  function show() {
+    setDay(hold?.not_before ?? '');
+    setWaits(hold?.waits_for.map((w) => `#${w.id}`).join(', ') ?? '');
+    setError(null);
+    setOpen(true);
+  }
+
+  async function save(next: { not_before: string | null; waits_for: number[] }) {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.setHold(taskId, next);
+      setOpen(false);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function submit(e: React.FormEvent) {
+    e.preventDefault();
+    const ids = parseTaskNumbers(waits);
+    if (!ids) setError('Write the task numbers like #6, #12.');
+    else void save({ not_before: day || null, waits_for: ids });
+  }
+
+  return (
+    <>
+      <div className="hold-editor">
+        {hold?.active ? <HoldTag hold={blockingOf(hold)} /> : hold ? <span className="muted small">The hold is over</span> : null}
+        <span className="with-info">
+          <button type="button" className="linkish small" aria-expanded={open} onClick={() => (open ? setOpen(false) : show())}>
+            {hold ? 'Change hold' : 'Put on hold…'}
+          </button>
+          <HoldInfo />
+        </span>
+      </div>
+      {open && (
+        <form className="close-form hold-form" onSubmit={submit}>
+          <div className="hold-fields">
+            <label className="field">
+              <span>Not before</span>
+              <input type="date" value={day} onChange={(e) => setDay(e.target.value)} />
+            </label>
+            <label className="field">
+              <span>Waits for tasks</span>
+              <input
+                type="text"
+                value={waits}
+                onChange={(e) => setWaits(e.target.value)}
+                placeholder="#6, #12"
+                autoCapitalize="none"
+                autoCorrect="off"
+                enterKeyHint="done"
+              />
+            </label>
+          </div>
+          <p className="muted small">Claude still plans the task. It starts building from that day, once those tasks are done.</p>
+          <div className="draft-actions">
+            <button type="submit" className="button primary" disabled={busy}>
+              Save hold
+            </button>
+            {hold && (
+              <button type="button" className="button" disabled={busy} onClick={() => void save({ not_before: null, waits_for: [] })}>
+                Clear hold
+              </button>
+            )}
+            <button type="button" className="button" disabled={busy} onClick={() => setOpen(false)}>
+              Cancel
+            </button>
+          </div>
+          {error && <p className="error">{error}</p>}
+        </form>
+      )}
+    </>
+  );
+}
+
+const HOLD_STATUS: Record<Status, string> = {
+  draft: 'not started',
+  planning: 'being planned',
+  waiting_for_me: 'its plan waits for you',
+  plan_accepted: 'plan accepted',
+  in_progress: 'in progress',
+  needs_review: 'in your review',
+  done: 'done',
+  closed: 'closed',
+};
+
+/** Under the meta row: the tasks this one waits for, with where each stands, and the tasks that wait for it. */
+function HoldLines({ hold, blocks }: { hold: Hold | null; blocks: TaskDetail['blocks'] }) {
+  const waits = hold?.waits_for ?? [];
+  if (!waits.length && !blocks.length) return null;
+  return (
+    <div className="hold-lines muted small">
+      {waits.length > 0 && (
+        <p>
+          Waits for{' '}
+          {waits.map((w, i) => (
+            <span key={w.id}>
+              {i > 0 && ', '}
+              <a href={href.task(w.id)} title={w.title}>
+                #{w.id}
+              </a>{' '}
+              ({HOLD_STATUS[w.status]})
+            </span>
+          ))}
+          .
+        </p>
+      )}
+      {blocks.length > 0 && (
+        <p>
+          {blocks.map((b, i) => (
+            <span key={b.id}>
+              {i > 0 && ', '}
+              <a href={href.task(b.id)} title={b.title}>
+                #{b.id}
+              </a>
+            </span>
+          ))}{' '}
+          {blocks.length > 1 ? 'wait' : 'waits'} for this task.
+        </p>
+      )}
     </div>
   );
 }
@@ -573,10 +719,13 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
           <div className="task-meta">
             <TagEditor taskId={task.id} tags={d.tags} />
             <PriorityEditor taskId={task.id} priority={d.priority} />
+            {HOLDABLE.includes(task.status) && <HoldEditor taskId={task.id} hold={d.hold} />}
             {/* Closing Claude's draft (rather than deleting it) keeps it in Claude's list, so it isn't filed again. */}
             {canClose && <CloseTask taskId={task.id} />}
             {canReopen(task.status) && <ReopenTask key={task.status} taskId={task.id} status={task.status as 'done' | 'closed'} />}
           </div>
+          {/* What it waits for matters until it starts; what waits for it, in any status. */}
+          <HoldLines hold={HOLDABLE.includes(task.status) ? d.hold : null} blocks={d.blocks} />
           {(task.status === 'plan_accepted' || task.status === 'in_progress') && (
             <AutoDoneToggle taskId={task.id} on={!!d.auto_done} />
           )}

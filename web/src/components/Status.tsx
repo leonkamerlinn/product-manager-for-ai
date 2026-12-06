@@ -1,4 +1,5 @@
 import { PRIORITIES, type Priority, type Status } from '../../../server/domain/types.ts';
+import { holdLabel, startsWhen, type RowHold } from '../hold.ts';
 
 interface StatusInfo {
   label: string;
@@ -46,6 +47,15 @@ export function NoteMark() {
   return (
     <span className="note-mark" title="Claude added a note to this task. Open the task to read it.">
       Note
+    </span>
+  );
+}
+
+/** Claude won't start building the task yet: until a day, or until other tasks are done. */
+export function HoldTag({ hold }: { hold: RowHold }) {
+  return (
+    <span className="hold-tag" title={`Claude starts building it ${startsWhen(hold)}. Until then it still plans it.`}>
+      On hold {holdLabel(hold)}
     </span>
   );
 }

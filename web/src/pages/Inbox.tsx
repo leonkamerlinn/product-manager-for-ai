@@ -1,7 +1,7 @@
 import { useContext } from 'react';
 import { api, useLoad } from '../api.ts';
 import { href, lastProject } from '../App.tsx';
-import { ByClaudeTag, KindTag, NoteMark, PriorityTag } from '../components/Status.tsx';
+import { ByClaudeTag, HoldTag, KindTag, NoteMark, PriorityTag } from '../components/Status.tsx';
 import { TagList } from '../components/Tags.tsx';
 import { LoadError, RefreshNotice } from '../components/LoadState.tsx';
 import { NotifyNote, NotifySwitch } from '../components/NotifySwitch.tsx';
@@ -72,6 +72,7 @@ export function InboxPage() {
                     <PriorityTag priority={t.priority} />
                     <TagList tags={t.tags} />
                     {t.by_claude ? <ByClaudeTag /> : null}
+                    {t.hold && <HoldTag hold={t.hold} />}
                     {t.new_note && <NoteMark />}
                     <span title={`Waiting since ${when(t.updated_at)}`}>{ago(t.updated_at)}</span>
                   </span>

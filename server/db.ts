@@ -94,6 +94,22 @@ CREATE TABLE IF NOT EXISTS task_notes_seen (
   seen_at TEXT NOT NULL
 );
 
+-- A hold: the first day Claude may start building the task (YYYY-MM-DD; the day begins at 00:00 UTC).
+CREATE TABLE IF NOT EXISTS task_not_before (
+  task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+  day TEXT NOT NULL,
+  set_at TEXT NOT NULL
+);
+
+-- A hold: the tasks that must be done before Claude may start building this one.
+CREATE TABLE IF NOT EXISTS task_waits_for (
+  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  other_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  set_at TEXT NOT NULL,
+  PRIMARY KEY (task_id, other_id)
+);
+CREATE INDEX IF NOT EXISTS task_waits_for_other ON task_waits_for (other_id);
+
 -- Git context Claude reports while implementing. Latest values win; a field Claude
 -- leaves out keeps its value. A separate table, so existing databases need no migration.
 CREATE TABLE IF NOT EXISTS task_git (

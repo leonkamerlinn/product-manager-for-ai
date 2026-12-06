@@ -226,6 +226,22 @@ export interface TaskDetail {
   priority: Priority;
   /** Set when the user lets Claude mark the task done when it finishes; used_at once Claude did. */
   auto_done: { set_at: string; used_at: string | null } | null;
+  /** What keeps Claude from starting to build the task, if anything was set. */
+  hold: Hold | null;
+  /** Tasks that haven't started and wait for this one to be done. */
+  blocks: { id: number; title: string; status: Status }[];
+}
+
+/** A hold: Claude may not start building the task before a day, or before other tasks are done. */
+export interface Hold {
+  /** The first day building may start, as `YYYY-MM-DD` (the day begins at 00:00 UTC), or null. */
+  not_before: string | null;
+  /** That day hasn't come yet. */
+  too_early: boolean;
+  /** The tasks that must be done first. `blocking`: not done yet; a closed one keeps blocking. */
+  waits_for: { id: number; title: string; status: Status; blocking: boolean }[];
+  /** It stops the start of building now: the task hasn't started, and it is too early or a task it waits for blocks. */
+  active: boolean;
 }
 
 /** `mentions`: this task mentions it; `mentioned_by`: it mentions this task. */
@@ -253,6 +269,8 @@ export interface ActionItem {
   priority: Priority;
   status: Status;
   next_step: string;
+  /** What keeps Claude from starting to build it now, in words; null when nothing does. */
+  hold: string | null;
 }
 
 export interface ClaudeView {
