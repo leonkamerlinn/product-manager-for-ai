@@ -100,6 +100,7 @@ export const api = {
   setPriority: (id: number, priority: Priority) => call<{ priority: Priority }>('PUT', `/tasks/${id}/priority`, { priority }),
   releaseMany: (ids: number[]) => call<{ released: number }>('POST', '/tasks/release', { ids }),
   close: (id: number, reason: string) => call<Task>('POST', `/tasks/${id}/close`, { reason }),
+  reopen: (id: number) => call<Task>('POST', `/tasks/${id}/reopen`),
   updateTask: (id: number, patch: { title?: string; body?: string; kind?: Kind }) => call<Task>('PATCH', `/tasks/${id}`, patch),
   release: (id: number, released: boolean) => call<Task>('POST', `/tasks/${id}/release`, { released }),
   deleteTask: (id: number) => call<void>('DELETE', `/tasks/${id}`),

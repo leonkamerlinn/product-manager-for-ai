@@ -1,6 +1,7 @@
 import { useEffect, useState, type Ref } from 'react';
 import { api, ApiError, type Preview } from '../api.ts';
 import { href } from '../App.tsx';
+import { pendingCheck } from '../checks.ts';
 import type { Message, MessageKind, TaskDetail } from '../../../server/domain/types.ts';
 
 const KIND_LABEL: Record<MessageKind, string> = {
@@ -12,12 +13,7 @@ const KIND_LABEL: Record<MessageKind, string> = {
   check_done: 'Ask Claude to check',
 };
 
-/** The user's check request Claude hasn't answered yet: the latest message, when it is a check. */
-export function pendingCheck(d: TaskDetail): Message | null {
-  const last = d.messages.at(-1);
-  if (d.task.status !== 'needs_review' || !last || (last.kind !== 'check' && last.kind !== 'check_done')) return null;
-  return d.checks.some((c) => c.message_id === last.id) ? null : last;
-}
+export { pendingCheck };
 
 /** The reply being prepared. The panel and the phone's reply bar both drive it. */
 export interface Reply {

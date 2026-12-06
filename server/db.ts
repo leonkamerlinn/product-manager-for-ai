@@ -126,6 +126,27 @@ CREATE TABLE IF NOT EXISTS task_closed (
   closed_at TEXT NOT NULL
 );
 
+-- The status a task had when the user closed it, so reopening puts it back there. A task closed
+-- before this table existed has no row; its status is then worked out from its plan.
+CREATE TABLE IF NOT EXISTS task_closed_from (
+  task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+  status TEXT NOT NULL
+);
+
+-- The last time the user reopened a done or closed task, and which of the two it was.
+CREATE TABLE IF NOT EXISTS task_reopened (
+  task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+  from_status TEXT NOT NULL,
+  reopened_at TEXT NOT NULL
+);
+
+-- A check request that no longer waits for Claude: the user marked the task done themselves before
+-- Claude answered, and reopened it later.
+CREATE TABLE IF NOT EXISTS check_dropped (
+  message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  dropped_at TEXT NOT NULL
+);
+
 -- The user's "Claude may mark it done when it finishes" (ticked when accepting a plan, changeable
 -- until Claude finishes). used_at: when submit_for_review marked the task done because of it.
 CREATE TABLE IF NOT EXISTS task_auto_done (

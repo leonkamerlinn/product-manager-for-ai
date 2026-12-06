@@ -266,6 +266,13 @@ export function renderClaudeView(
     `Project: ${project.name}\nStatus: ${task.status}\nPriority: ${detail.priority}${detail.tags.length ? `\nTags: ${detail.tags.join(', ')}` : ''}`,
   );
   if (detail.closed) out.push(detail.closed.reason ? `Closed by the user: ${detail.closed.reason}` : 'Closed by the user.');
+  // Said while the task is open again: Claude may have been told to stop, or that it was finished.
+  if (detail.reopened && task.status !== 'closed' && task.status !== 'done') {
+    const was = `The user reopened this task (it was ${detail.reopened.from}), ${detail.reopened.reopened_at}.`;
+    if (detail.reopened.from === 'closed') out.push(`${was} You may work on it again.`);
+    // Back in the user's review: what is wrong comes in their next message.
+    else out.push(task.status === 'needs_review' ? `${was} They will say what is wrong; wait for their message.` : was);
+  }
   if (detail.auto_done?.used_at) out.push('You marked this task done when you finished, as the user allowed.');
   out.push(`## Description\n\n${task.body.trim() || '(no description)'}`);
   const git = renderGit(detail.git);

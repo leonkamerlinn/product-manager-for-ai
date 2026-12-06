@@ -188,6 +188,10 @@ export function apiRouter(domain: Domain, helper: HelperRunner, problems: Proble
     res.json(domain.closeTask(id(req), req.body?.reason === undefined ? undefined : String(req.body.reason)));
   });
 
+  r.post('/tasks/:id/reopen', (req, res) => {
+    res.json(domain.reopenTask(id(req)));
+  });
+
   r.delete('/tasks/:id', (req, res) => {
     domain.deleteTask(id(req));
     res.status(204).end();

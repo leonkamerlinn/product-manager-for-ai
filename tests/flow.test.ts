@@ -304,6 +304,35 @@ test('the user sends all drafts and closes a task; Claude is told to stop', asyn
   assert.equal((await api('GET', `/api/tasks/${first}`)).data.closed.reason, 'Not needed');
 });
 
+test('the user reopens a closed task and a done one; Claude may work again', async () => {
+  await tool('register_project', { name: 'again' });
+  const id = (await api('POST', '/api/tasks', { project: 'again', kind: 'issue', title: 'Back again', body: '', released: true })).data.id;
+  await tool('claim_task', { task_id: id });
+  assert.equal((await api('POST', `/api/tasks/${id}/reopen`)).status, 409, 'an open task has nothing to reopen');
+  await api('POST', `/api/tasks/${id}/close`, { reason: 'Later' });
+  assert.equal((await tool('submit_plan', { task_id: id, plan: 'p' })).isError, true);
+
+  const reopened = await api('POST', `/api/tasks/${id}/reopen`);
+  assert.equal(reopened.status, 200);
+  assert.equal(reopened.data.status, 'planning');
+  const detail = (await api('GET', `/api/tasks/${id}`)).data;
+  assert.equal(detail.closed, null);
+  assert.equal(detail.reopened.from, 'closed');
+  assert.match((await tool('get_task', { task_id: id })).text, /The user reopened this task \(it was closed\)/);
+  assert.match((await tool('wait_for_activity', { project: 'again', timeout_seconds: 1 })).text, /Back again/, 'it is in Claude\'s work again');
+
+  // Through to done, then "it broke again".
+  assert.equal((await tool('submit_plan', { task_id: id, plan: 'p' })).isError, false);
+  const preview = (await api('GET', `/api/tasks/${id}/preview?kind=accept`)).data;
+  await api('POST', `/api/tasks/${id}/send`, { kind: 'accept', hash: preview.hash });
+  await tool('start_implementation', { task_id: id });
+  await tool('submit_for_review', { task_id: id, summary: 'Done.' });
+  assert.equal((await api('POST', `/api/tasks/${id}/done`)).data.status, 'done');
+  assert.equal((await api('POST', `/api/tasks/${id}/reopen`)).data.status, 'needs_review');
+  assert.equal((await api('GET', `/api/tasks/${id}`)).data.reopened.from, 'done');
+  assert.equal((await api('POST', '/api/tasks/99999/reopen')).status, 404);
+});
+
 test('Claude asks the user to test; failed steps come back with notes and the screenshot inline', async () => {
   assert.match(mcp.getInstructions() ?? '', /test_steps/);
   await tool('register_project', { name: 'qa' });

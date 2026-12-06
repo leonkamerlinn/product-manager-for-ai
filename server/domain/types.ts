@@ -207,12 +207,16 @@ export interface TaskDetail {
   tags: Tag[];
   /** Set when the user closed the task ("won't do"). */
   closed: { reason: string; closed_at: string } | null;
+  /** The last time the user reopened the task, and whether it was done or closed then. */
+  reopened: { from: 'done' | 'closed'; reopened_at: string } | null;
   /** Every test round, oldest first, with the user's result for each step. */
   tests: (TestStep & { result: TestResult | null })[];
   /** Screenshots on test steps and comments, sent or not. */
   reply_images: ReplyImage[];
   /** Claude's answers to the user's check requests, oldest first. */
   checks: CheckAnswer[];
+  /** Ids of check requests (messages) that a reopening dropped: nothing waits for Claude there. */
+  dropped_checks: number[];
   priority: Priority;
   /** Set when the user lets Claude mark the task done when it finishes; used_at once Claude did. */
   auto_done: { set_at: string; used_at: string | null } | null;

@@ -1105,6 +1105,9 @@ textarea:focus {
 .task-meta .close-link:hover {
   color: var(--danger);
 }
+.task-meta .reopen-link:hover {
+  color: var(--accent);
+}
 .draft-actions {
   display: flex;
   gap: 8px;

@@ -19,9 +19,15 @@ import { LoadError, RefreshNotice } from '../components/LoadState.tsx';
 import { reveal } from '../scroll.ts';
 import { usePageTitle } from '../title.ts';
 import { nextNeedsYou, turn, type Turn } from '../turn.ts';
+import { canReopen, justReopened, reopenEffect } from '../reopen.ts';
 import type { ClaudeView, MessageKind, Priority, RelatedTask, RevisionDetail, Status, Tag, TaskDetail, TaskPage } from '../../../server/domain/types.ts';
 
 function explain(d: TaskDetail): string {
+  // A closed task that was just reopened is back where it was; say that it is back.
+  return justReopened(d) === 'closed' ? `Reopened. ${explainStatus(d)}` : explainStatus(d);
+}
+
+function explainStatus(d: TaskDetail): string {
   const { task } = d;
   const latest = d.revisions.at(-1);
   const answered = latest?.questions.filter((q) => q.answer?.text.trim()).length ?? 0;
@@ -52,6 +58,9 @@ function explain(d: TaskDetail): string {
       const check = pendingCheck(d);
       if (check) {
         return check.delivered_at ? 'Claude is checking your results.' : "You asked Claude to check your results. It hasn't read them yet.";
+      }
+      if (justReopened(d) === 'done') {
+        return 'You reopened this task. Write what is wrong as a comment and press Request changes, or mark it done again.';
       }
       // Claude's answer to the latest message, if that was a check.
       const answer = d.checks.find((c) => c.message_id === d.messages.at(-1)?.id);
@@ -366,10 +375,50 @@ function CloseTask({ taskId }: { taskId: number }) {
         <span>Why close it? (optional, Claude sees this)</span>
         <textarea value={reason} rows={2} onChange={(e) => setReason(e.target.value)} placeholder="Not needed anymore" autoFocus />
       </label>
-      <p className="muted small">Claude stops working on a closed task. You can't reopen it.</p>
+      <p className="muted small">Claude stops working on a closed task. You can reopen it later.</p>
       <div className="draft-actions">
         <button type="button" className="button danger" disabled={busy} onClick={close}>
           Close task
+        </button>
+        <button type="button" className="button" disabled={busy} onClick={() => setOpen(false)}>
+          Cancel
+        </button>
+      </div>
+      {error && <p className="error">{error}</p>}
+    </div>
+  );
+}
+
+/** For a done or closed task: "it broke again", or "I do want this". Says what will happen before it does. */
+function ReopenTask({ taskId, status }: { taskId: number; status: 'done' | 'closed' }) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function reopen() {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.reopen(taskId);
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(false);
+    }
+  }
+
+  if (!open) {
+    return (
+      <button type="button" className="linkish small close-link reopen-link" onClick={() => setOpen(true)}>
+        Reopen task…
+      </button>
+    );
+  }
+  return (
+    <div className="close-form">
+      <p>{reopenEffect(status)}</p>
+      <div className="draft-actions">
+        <button type="button" className="button" disabled={busy} onClick={reopen} autoFocus>
+          Reopen task
         </button>
         <button type="button" className="button" disabled={busy} onClick={() => setOpen(false)}>
           Cancel
@@ -500,6 +549,7 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
             <PriorityEditor taskId={task.id} priority={d.priority} />
             {/* Closing Claude's draft (rather than deleting it) keeps it in Claude's list, so it isn't filed again. */}
             {canClose && <CloseTask taskId={task.id} />}
+            {canReopen(task.status) && <ReopenTask key={task.status} taskId={task.id} status={task.status as 'done' | 'closed'} />}
           </div>
           {(task.status === 'plan_accepted' || task.status === 'in_progress') && (
             <AutoDoneToggle taskId={task.id} on={!!d.auto_done} />

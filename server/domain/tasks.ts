@@ -47,7 +47,7 @@ import type {
   TestStep,
   TestStepInput,
 } from './types.ts';
-import { CHECK_KINDS, GIT_FIELDS, PRIORITIES, TAGS, TEST_OUTCOMES } from './types.ts';
+import { CHECK_KINDS, GIT_FIELDS, PRIORITIES, STATUSES, TAGS, TEST_OUTCOMES } from './types.ts';
 import { taskRefs } from './refs.ts';
 
 export type ErrorCode = 'not_found' | 'invalid_state' | 'invalid_input' | 'conflict';
@@ -80,11 +80,15 @@ const MAX_IMAGES_PER_ITEM = 10;
 /** While Claude plans or builds a task, the user can send it a message (`note`). */
 const WORKING: Status[] = ['planning', 'plan_accepted', 'in_progress'];
 
-/** SQL, for a task aliased t: the user's check request Claude hasn't answered (the latest message is a check with no answer). */
+/**
+ * SQL, for a task aliased t: the user's check request Claude hasn't answered (the latest message is
+ * a check with no answer, and a reopening didn't drop it).
+ */
 const PENDING_CHECK_SQL = `EXISTS (
   SELECT 1 FROM messages m WHERE m.id = (SELECT MAX(id) FROM messages m2 WHERE m2.task_id = t.id)
     AND m.kind IN ('check', 'check_done')
-    AND NOT EXISTS (SELECT 1 FROM check_answers c WHERE c.message_id = m.id))`;
+    AND NOT EXISTS (SELECT 1 FROM check_answers c WHERE c.message_id = m.id)
+    AND NOT EXISTS (SELECT 1 FROM check_dropped x WHERE x.message_id = m.id))`;
 
 export interface TaskSummary extends Task {
   project: string;
@@ -283,6 +287,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
   function pendingCheck(taskId: number): Message | null {
     const m = one<Message>('SELECT * FROM messages WHERE task_id = ? ORDER BY id DESC LIMIT 1', taskId);
     if (!m || !CHECK_KINDS.includes(m.kind)) return null;
+    if (one('SELECT 1 AS x FROM check_dropped WHERE message_id = ?', m.id)) return null;
     return one('SELECT 1 AS x FROM check_answers WHERE message_id = ?', m.id) ? null : m;
   }
 
@@ -328,9 +333,16 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
       by_claude: filedByClaude(id),
       tags: tagsOf(id),
       closed: one<{ reason: string; closed_at: string }>('SELECT reason, closed_at FROM task_closed WHERE task_id = ?', id) ?? null,
+      reopened:
+        one<{ from: 'done' | 'closed'; reopened_at: string }>('SELECT from_status AS "from", reopened_at FROM task_reopened WHERE task_id = ?', id) ??
+        null,
       tests: stepsOf(id),
       reply_images: all<ReplyImage>('SELECT * FROM reply_images WHERE task_id = ? ORDER BY id', id),
       checks: all<CheckAnswer>('SELECT * FROM check_answers WHERE task_id = ? ORDER BY message_id', id),
+      dropped_checks: all<{ id: number }>(
+        'SELECT x.message_id AS id FROM check_dropped x JOIN messages m ON m.id = x.message_id WHERE m.task_id = ? ORDER BY x.message_id',
+        id,
+      ).map((x) => x.id),
       auto_done: autoDoneOf(id),
       priority: priorityOf(id),
     };
@@ -652,9 +664,72 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     if (why.length > 2000) throw new DomainError('invalid_input', 'The reason must be at most 2000 characters.');
     tx(() => {
       run('INSERT INTO task_closed (task_id, reason, closed_at) VALUES (?, ?, ?)', id, why, now());
+      // Where it was, for reopening.
+      run('INSERT INTO task_closed_from (task_id, status) VALUES (?, ?) ON CONFLICT(task_id) DO UPDATE SET status = excluded.status', id, task.status);
       // A plan still waiting for the user's review no longer waits.
       run("UPDATE revisions SET state = 'superseded' WHERE task_id = ? AND state = 'open'", id);
       setStatus(task, 'closed');
+    });
+    emit(task);
+    return getTask(id);
+  }
+
+  /**
+   * The status a closed task goes back to. It was kept when the task was closed; for a task closed
+   * before that was kept, the newest plan says where it was: none, waiting for the user (closing
+   * superseded it), accepted, or sent back for changes.
+   */
+  function statusBeforeClose(id: number): Status {
+    const kept = one<{ status: Status }>('SELECT status FROM task_closed_from WHERE task_id = ?', id)?.status;
+    if (kept && kept !== 'closed' && kept !== 'done' && STATUSES.includes(kept)) return kept;
+    const newest = one<{ state: Revision['state'] }>('SELECT state FROM revisions WHERE task_id = ? ORDER BY number DESC LIMIT 1', id);
+    if (!newest) return 'draft';
+    if (newest.state === 'accepted') {
+      // Changes asked for at review, after that plan was accepted: Claude was to plan again.
+      const last = one<{ kind: string }>("SELECT kind FROM messages WHERE task_id = ? AND kind IN ('accept', 'review_changes') ORDER BY id DESC LIMIT 1", id);
+      return last?.kind === 'review_changes' ? 'planning' : 'plan_accepted';
+    }
+    if (newest.state === 'changes_requested') return 'planning';
+    return 'waiting_for_me';
+  }
+
+  /**
+   * "It broke again" and "I do want this": a done task goes back to the user's review, where they can
+   * tell Claude what is wrong; a closed task goes back to where it was, and Claude may work on it again.
+   */
+  function reopenTask(id: number): Task {
+    const task = getTask(id);
+    if (task.status !== 'done' && task.status !== 'closed') {
+      throw new DomainError('invalid_state', `Only a done or closed task can be reopened (task ${id} is "${task.status}").`);
+    }
+    tx(() => {
+      if (task.status === 'done') {
+        // The user reviews it again. "Claude may mark it done" was for the work that is now in doubt.
+        run('DELETE FROM task_auto_done WHERE task_id = ?', id);
+        // So was a check they asked for and didn't wait for: it must not hide the task from them,
+        // nor let Claude's late answer mark it done again.
+        const check = pendingCheck(id);
+        if (check) run('INSERT INTO check_dropped (message_id, dropped_at) VALUES (?, ?) ON CONFLICT(message_id) DO NOTHING', check.id, now());
+        setStatus(task, 'needs_review');
+      } else {
+        const status = statusBeforeClose(id);
+        if (status === 'waiting_for_me') {
+          // Closing superseded the plan that waited for the user; it waits again.
+          run(
+            "UPDATE revisions SET state = 'open' WHERE state = 'superseded' AND id = (SELECT id FROM revisions WHERE task_id = ? ORDER BY number DESC LIMIT 1)",
+            id,
+          );
+        }
+        run('DELETE FROM task_closed WHERE task_id = ?', id);
+        run('DELETE FROM task_closed_from WHERE task_id = ?', id);
+        setStatus(task, status);
+      }
+      run(
+        'INSERT INTO task_reopened (task_id, from_status, reopened_at) VALUES (?, ?, ?) ON CONFLICT(task_id) DO UPDATE SET from_status = excluded.from_status, reopened_at = excluded.reopened_at',
+        id,
+        task.status,
+        now(),
+      );
     });
     emit(task);
     return getTask(id);
@@ -1462,6 +1537,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string }) {
     setReleased,
     releaseMany,
     closeTask,
+    reopenTask,
     deleteTask,
     addAttachment,
     deleteAttachment,
