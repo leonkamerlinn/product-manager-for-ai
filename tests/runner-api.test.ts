@@ -337,13 +337,41 @@ describe('public mode', () => {
 
     const plain = await signIn();
     assert.equal((await mcpCall(plain.access_token)).status, 200, 'a token without the scope still opens /mcp');
+  });
 
-    // The scope survives a refresh, and cannot be added by one.
-    const refreshed = await fetch(`${base}/token`, form({ grant_type: 'refresh_token', client_id: runner.clientId, refresh_token: runner.refresh_token }));
-    assert.equal(((await refreshed.json()) as any).scope, 'runner');
-    const widened = await fetch(`${base}/token`, form({ grant_type: 'refresh_token', client_id: plain.clientId, refresh_token: plain.refresh_token, scope: 'runner' }));
-    const widenedBody = (await widened.json()) as any;
-    assert.ok(widened.status === 400 || widenedBody.scope === undefined, JSON.stringify(widenedBody));
+  test('a refresh cannot change what a token may do', async () => {
+    const refresh = async (clientId: string, refresh_token: string, scope?: string) => {
+      const r = await fetch(`${base}/token`, form({ grant_type: 'refresh_token', client_id: clientId, refresh_token, ...(scope !== undefined ? { scope } : {}) }));
+      return { status: r.status, body: (await r.json()) as any };
+    };
+    const body = hello([{ name: 'alpha', deliver: 'pr' }]);
+
+    // A runner's token asked to "narrow" to another scope would be left with none, and a token
+    // with no scope opens /mcp. So fewer scopes would be more access: refused.
+    const runner = await signIn('runner');
+    const dropped = await refresh(runner.clientId, runner.refresh_token, 'tasks');
+    assert.equal(dropped.status, 400, JSON.stringify(dropped.body));
+    assert.equal(dropped.body.error, 'invalid_scope');
+    assert.equal(dropped.body.access_token, undefined);
+    // The refusal did not use the refresh token up, and the scope survives a refresh.
+    const kept = await refresh(runner.clientId, runner.refresh_token, 'runner');
+    assert.equal(kept.status, 200, JSON.stringify(kept.body));
+    assert.equal(kept.body.scope, 'runner');
+    assert.equal((await mcpCall(kept.body.access_token)).status, 403);
+    assert.equal((await api('PUT', '/runner/hello', body, bearer(kept.body.access_token))).status, 200);
+    const again = await refresh(runner.clientId, kept.body.refresh_token);
+    assert.equal(again.body.scope, 'runner', 'with no scope asked for, it keeps what it has');
+
+    // And a session's token cannot pick the runner scope up by a refresh.
+    const plain = await signIn();
+    const widened = await refresh(plain.clientId, plain.refresh_token, 'runner');
+    assert.equal(widened.status, 400);
+    assert.equal(widened.body.error, 'invalid_scope');
+    const same = await refresh(plain.clientId, plain.refresh_token);
+    assert.equal(same.status, 200);
+    assert.equal(same.body.scope, undefined);
+    assert.equal((await api('PUT', '/runner/hello', body, bearer(same.body.access_token))).status, 403);
+    assert.equal((await mcpCall(same.body.access_token)).status, 200);
   });
 
   test('the metadata does not list the runner scope', async () => {

@@ -204,6 +204,12 @@ test('a refresh token used again within 60 seconds works and cancels the pair th
   assert.equal(await mcpStatus(again.body.access_token), 200);
   assert.equal((await refresh(first.refresh_token)).status, 400, 'the new token is in use: the old one is done');
   assert.equal((await refresh(again.body.refresh_token)).status, 200, 'and the client goes on as usual');
+
+  // A second use is also what a stolen token would look like, so the owner is told.
+  const told = server.problems.list('open').find((x) => /used a second time/.test(x.title));
+  assert.ok(told, JSON.stringify(server.problems.list('open').map((x) => x.title)));
+  assert.equal(told.source, 'sign-in');
+  assert.equal(told.level, 'warning');
 });
 
 test('once the new token was used, the old refresh token is refused', async () => {

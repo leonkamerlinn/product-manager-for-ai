@@ -11,7 +11,7 @@ import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middlew
 import type { OAuthServerProvider, AuthorizationParams } from '@modelcontextprotocol/sdk/server/auth/provider.js';
 import type { OAuthRegisteredClientsStore } from '@modelcontextprotocol/sdk/server/auth/clients.js';
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
-import { InvalidGrantError, InvalidTargetError, InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { InvalidGrantError, InvalidScopeError, InvalidTargetError, InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import type { OAuthClientInformationFull, OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js';
 import type { Problems } from './problems.ts';
 
@@ -291,6 +291,12 @@ export function createAuth({ db, publicUrl, ownerPassword, problems }: AuthOptio
         warn('token', "A connector's refresh token was refused (invalid or expired): it must connect again with /mcp.", { app: clientLabel(client) });
         throw new InvalidGrantError('The refresh token is invalid or expired.');
       }
+      // A refresh never changes what a token may do. Dropping a scope is not a lesser token here:
+      // one without the runner scope opens /mcp. Checked before anything is used up.
+      const granted = row.scopes ? row.scopes.split(' ') : [];
+      if (scopes?.some((s) => !granted.includes(s)) || (scopes?.length && granted.some((s) => !scopes.includes(s)))) {
+        throw new InvalidScopeError('A refresh keeps the scopes the token was granted.');
+      }
       confirmReceived(hash);
       // Rotate, with a minute of grace. An answer lost on the way would otherwise sign the client
       // out for good, and nobody sits at an unattended runner to sign it in again. So the token
@@ -306,10 +312,14 @@ export function createAuth({ db, publicUrl, ownerPassword, problems }: AuthOptio
         warn('token', "A connector's refresh token was refused (invalid or expired): it must connect again with /mcp.", { app: clientLabel(client) });
         throw new InvalidGrantError('The refresh token is invalid or expired.');
       }
-      if (grace) db.prepare('DELETE FROM oauth_tokens WHERE token_hash IN (?, ?)').run(grace.new_access_hash, grace.new_refresh_hash);
-      const granted = row.scopes ? row.scopes.split(' ') : [];
-      const asked = scopes?.length ? scopes.filter((s) => granted.includes(s)) : granted;
-      const tokens = issueTokens(client.client_id, asked);
+      if (grace) {
+        db.prepare('DELETE FROM oauth_tokens WHERE token_hash IN (?, ?)').run(grace.new_access_hash, grace.new_refresh_hash);
+        // A lost answer looks the same as a copied token being tried, so the owner hears of each one.
+        warn('token', "A connector's refresh token was used a second time within a minute. Its first answer was probably lost on the way; if this keeps happening, connect that app again.", {
+          app: clientLabel(client),
+        });
+      }
+      const tokens = issueTokens(client.client_id, granted);
       db.prepare(
         `INSERT INTO oauth_refresh_grace (old_token_hash, new_access_hash, new_refresh_hash, until) VALUES (?, ?, ?, ?)
          ON CONFLICT(old_token_hash) DO UPDATE SET new_access_hash = excluded.new_access_hash, new_refresh_hash = excluded.new_refresh_hash`,
