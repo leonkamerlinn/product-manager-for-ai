@@ -20,11 +20,15 @@ import {
 } from './render.ts';
 import type {
   ActionItem,
+  AgentModel,
+  AgentProfile,
   Answer,
   Attachment,
   CheckAnswer,
   ClaudeView,
   Comment,
+  EffortLevel,
+  ExecutionConfig,
   GitContext,
   GitField,
   GitInput,
@@ -50,7 +54,7 @@ import type {
   TestStep,
   TestStepInput,
 } from './types.ts';
-import { CHECK_KINDS, GIT_FIELDS, PRIORITIES, STATUSES, TAGS, TEST_OUTCOMES } from './types.ts';
+import { AGENT_MODELS, AGENT_PROFILES, CHECK_KINDS, EFFORT_LEVELS, GIT_FIELDS, PRIORITIES, STATUSES, TAGS, TEST_OUTCOMES } from './types.ts';
 import { taskRefs } from './refs.ts';
 
 export type ErrorCode = 'not_found' | 'invalid_state' | 'invalid_input' | 'conflict';
@@ -111,6 +115,7 @@ export interface TaskSummary extends Task {
   /** The user asked Claude to check their results and Claude hasn't answered yet. */
   checking: boolean;
   priority: Priority;
+  execution: ExecutionConfig;
   /** Claude added a note to the task that the user hasn't seen on its page yet. */
   new_note: boolean;
   /** What still keeps Claude from starting to build it: the day if it hasn't come, the tasks that aren't done. */
@@ -195,6 +200,25 @@ export function normalizePriority(raw: unknown): Priority {
     throw new DomainError('invalid_input', 'Priority must be high, normal or low.');
   }
   return raw as Priority;
+}
+
+function oneOf<T extends string>(raw: unknown, list: readonly T[], refusal: string): T | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'string' || !(list as readonly string[]).includes(raw)) throw new DomainError('invalid_input', refusal);
+  return raw as T;
+}
+
+/** Who runs a task. The call states all three; one left out (or null) is the runner's default. */
+export function normalizeExecution(raw: unknown): ExecutionConfig {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new DomainError('invalid_input', 'Who runs a task is given as agent_profile, model and effort_level.');
+  }
+  const { agent_profile, model, effort_level } = raw as Record<string, unknown>;
+  return {
+    agent_profile: oneOf(agent_profile, AGENT_PROFILES, 'Run by must be claude, claude2 or manual.'),
+    model: oneOf(model, AGENT_MODELS, 'Model must be fable, opus, sonnet or haiku.'),
+    effort_level: oneOf(effort_level, EFFORT_LEVELS, 'Effort must be low, medium, high, xhigh or max.'),
+  };
 }
 
 /** A hold stops the start of building, so it can be set only in these. */
@@ -404,6 +428,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
       ).map((x) => x.id),
       auto_done: autoDoneOf(id),
       priority: priorityOf(id),
+      execution: executionOf(id),
       hold: holdOf(task),
       blocks: all<{ id: number; title: string; status: Status }>(
         `SELECT t.id, t.title, t.status FROM task_waits_for w JOIN tasks t ON t.id = w.task_id
@@ -708,6 +733,32 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     writePriority(taskId, priority);
     emit(task);
     return priority;
+  }
+
+  function executionOf(taskId: number): ExecutionConfig {
+    const row = one<ExecutionConfig>('SELECT agent_profile, model, effort_level FROM task_execution_config WHERE task_id = ?', taskId);
+    return { agent_profile: row?.agent_profile ?? null, model: row?.model ?? null, effort_level: row?.effort_level ?? null };
+  }
+
+  /** Who runs the task, in any status. It changes who picks the task up, never the flow. */
+  function setExecution(taskId: number, raw: unknown): ExecutionConfig {
+    const task = getTask(taskId);
+    const e = normalizeExecution(raw);
+    if (!e.agent_profile && !e.model && !e.effort_level) run('DELETE FROM task_execution_config WHERE task_id = ?', taskId);
+    else {
+      run(
+        `INSERT INTO task_execution_config (task_id, agent_profile, model, effort_level, set_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(task_id) DO UPDATE SET agent_profile = excluded.agent_profile, model = excluded.model,
+           effort_level = excluded.effort_level, set_at = excluded.set_at`,
+        taskId,
+        e.agent_profile,
+        e.model,
+        e.effort_level,
+        now(),
+      );
+    }
+    emit(task);
+    return e;
   }
 
   /**
@@ -1341,7 +1392,10 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
   /** The rows of the user's lists: each task with its project's name and what the lists show about it. */
   function summaries(where: string, ...params: SQLInputValue[]): TaskSummary[] {
     const rows = all<
-      Omit<TaskSummary, 'tags' | 'checking' | 'new_note' | 'hold'> & {
+      Omit<TaskSummary, 'tags' | 'checking' | 'new_note' | 'hold' | 'execution'> & {
+        exec_profile: AgentProfile | null;
+        exec_model: AgentModel | null;
+        exec_effort: EffortLevel | null;
         tags: string | null;
         checking: number;
         new_note: number;
@@ -1362,17 +1416,19 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
            AND s.round = (SELECT MAX(round) FROM test_steps s2 WHERE s2.task_id = t.id)) AS test_step_count,
         (t.status = 'needs_review' AND ${PENDING_CHECK_SQL}) AS checking,
         COALESCE((SELECT pr.priority FROM task_priority pr WHERE pr.task_id = t.id), 'normal') AS priority,
+        x.agent_profile AS exec_profile, x.model AS exec_model, x.effort_level AS exec_effort,
         EXISTS(SELECT 1 FROM progress n WHERE n.task_id = t.id AND n.kind = 'task_note'
           AND n.id > COALESCE((SELECT ns.note_id FROM task_notes_seen ns WHERE ns.task_id = t.id), 0)) AS new_note,
         (SELECT nb.day FROM task_not_before nb WHERE nb.task_id = t.id) AS hold_day,
         (SELECT GROUP_CONCAT(w.other_id) FROM task_waits_for w JOIN tasks o ON o.id = w.other_id
            WHERE w.task_id = t.id AND o.status != 'done') AS hold_waits
        FROM tasks t JOIN projects p ON p.id = t.project_id LEFT JOIN task_git g ON g.task_id = t.id
+         LEFT JOIN task_execution_config x ON x.task_id = t.id
        WHERE ${where} ORDER BY t.id DESC`,
       ...params,
     );
     const day = today();
-    return rows.map(({ hold_day, hold_waits, unread_notes, ...r }) => {
+    return rows.map(({ hold_day, hold_waits, unread_notes, exec_profile, exec_model, exec_effort, ...r }) => {
       const set = r.tags ? r.tags.split(',') : [];
       // Only what still blocks, and only while the task hasn't started.
       const not_before = hold_day && day < hold_day ? hold_day : null;
@@ -1380,7 +1436,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
       const hold = HOLDABLE.includes(r.status) && (not_before || waits_for.length) ? { not_before, waits_for } : null;
       // The acceptance of a plan on hold is read with the brief, when the hold is over: until then only what the user wrote since counts.
       const unread_by_claude = r.status === 'plan_accepted' && hold ? unread_notes : r.unread_by_claude;
-      return { ...r, unread_by_claude, tags: TAGS.filter((t) => set.includes(t)), checking: !!r.checking, new_note: !!r.new_note, hold };
+      const execution = { agent_profile: exec_profile, model: exec_model, effort_level: exec_effort };
+      return { ...r, unread_by_claude, tags: TAGS.filter((t) => set.includes(t)), checking: !!r.checking, new_note: !!r.new_note, hold, execution };
     });
   }
 
@@ -1889,6 +1946,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     markDone,
     setAutoDone,
     setPriority,
+    setExecution,
     setHold,
     seeNotes,
     relatedTasks,

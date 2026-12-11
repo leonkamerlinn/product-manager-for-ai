@@ -289,6 +289,16 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
   auth TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+
+-- Who runs a task: the profile, model and effort the user picked. A null column means the runner's
+-- default; with nothing picked there is no row. The domain validates the values, so the lists can grow.
+CREATE TABLE IF NOT EXISTS task_execution_config (
+  task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+  agent_profile TEXT,
+  model TEXT,
+  effort_level TEXT,
+  set_at TEXT NOT NULL
+);
 `;
 
 export function openDb(path: string): DatabaseSync {
