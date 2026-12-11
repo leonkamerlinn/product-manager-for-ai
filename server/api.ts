@@ -185,6 +185,11 @@ export function apiRouter(domain: Domain, helper: HelperRunner, problems: Proble
     res.json({ priority: domain.setPriority(id(req), req.body?.priority) });
   });
 
+  // Who runs the task: { agent_profile, model, effort_level }, each null for the runner's default.
+  r.put('/tasks/:id/execution', (req, res) => {
+    res.json({ execution: domain.setExecution(id(req), req.body) });
+  });
+
   // The task page has shown Claude's notes up to this one: the mark on the task's row goes.
   r.post('/tasks/:id/notes/seen', (req, res) => {
     domain.seeNotes(id(req), req.body?.note_id);

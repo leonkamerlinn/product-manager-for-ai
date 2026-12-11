@@ -25,6 +25,20 @@ export const TAG_INFO: Record<Tag, { label: string; meaning: string }> = {
 /** How soon the task matters. Claude takes higher priority first within each stage of its work. */
 export const PRIORITIES = ['high', 'normal', 'low'] as const;
 export type Priority = (typeof PRIORITIES)[number];
+/** Who runs a task: one of the runner's Claude profiles, or the user themselves in a terminal (`manual`). */
+export const AGENT_PROFILES = ['claude', 'claude2', 'manual'] as const;
+export type AgentProfile = (typeof AGENT_PROFILES)[number];
+export const AGENT_MODELS = ['fable', 'opus', 'sonnet', 'haiku'] as const;
+export type AgentModel = (typeof AGENT_MODELS)[number];
+/** What the Claude CLI accepts for --effort. */
+export const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type EffortLevel = (typeof EFFORT_LEVELS)[number];
+/** What the user picked for a task. Null means the runner's default. */
+export interface ExecutionConfig {
+  agent_profile: AgentProfile | null;
+  model: AgentModel | null;
+  effort_level: EffortLevel | null;
+}
 export type RevisionState = 'open' | 'accepted' | 'changes_requested' | 'superseded';
 /**
  * `note`: a message while Claude plans or builds; it doesn't change the status.
@@ -224,6 +238,8 @@ export interface TaskDetail {
   /** Ids of check requests (messages) that a reopening dropped: nothing waits for Claude there. */
   dropped_checks: number[];
   priority: Priority;
+  /** Who runs the task, with which model and effort; each null for the runner's default. */
+  execution: ExecutionConfig;
   /** Set when the user lets Claude mark the task done when it finishes; used_at once Claude did. */
   auto_done: { set_at: string; used_at: string | null } | null;
   /** What keeps Claude from starting to build the task, if anything was set. */

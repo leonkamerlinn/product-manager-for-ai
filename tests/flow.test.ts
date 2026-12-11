@@ -709,3 +709,21 @@ test('register_project names every tool of the server, so an old connection show
   // A project that exists gets the same list.
   assert.equal((await tool('register_project', { name: 'tools' })).text, r.text);
 });
+
+test('the owner sets who runs a task over REST', async () => {
+  await tool('register_project', { name: 'exec' });
+  const t = (await api('POST', '/api/tasks', { project: 'exec', kind: 'issue', title: 'Run by', body: '' })).data;
+  assert.deepEqual((await api('GET', `/api/tasks/${t.id}`)).data.execution, { agent_profile: null, model: null, effort_level: null });
+
+  const set = await api('PUT', `/api/tasks/${t.id}/execution`, { agent_profile: 'claude2', model: 'sonnet', effort_level: 'high' });
+  assert.equal(set.status, 200);
+  assert.deepEqual(set.data, { execution: { agent_profile: 'claude2', model: 'sonnet', effort_level: 'high' } });
+  assert.deepEqual((await api('GET', `/api/tasks/${t.id}`)).data.execution, set.data.execution);
+  const row = (await api('GET', '/api/projects/exec/tasks')).data.find((x: any) => x.id === t.id);
+  assert.deepEqual(row.execution, set.data.execution);
+
+  const bad = await api('PUT', `/api/tasks/${t.id}/execution`, { agent_profile: 'codex' });
+  assert.equal(bad.status, 400);
+  assert.equal(bad.data.message, 'Run by must be claude, claude2 or manual.');
+  assert.equal((await api('PUT', '/api/tasks/999999/execution', { model: 'opus' })).status, 404);
+});
