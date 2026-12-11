@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { DomainError, type Domain } from './domain/tasks.ts';
-import { holdText, wrapMessage } from './domain/render.ts';
+import { holdText, RUNNER_SERVES_NOTE, wrapMessage } from './domain/render.ts';
 import type { Problems } from './problems.ts';
 import { PRIORITIES, STATUSES, TAGS, type ActionItem, type GitInput } from './domain/types.ts';
 
@@ -25,6 +25,7 @@ Rules:
 10. To tell the user something about a task outside this flow (its text is out of date, it can start now, it belongs with another task: write that one as #12), call add_note. It works in any status and changes nothing else. It is not a way to ask for a decision: questions go in a plan, and new work in create_task.
 11. A hold (set_hold) says a task must not be built before a day, or before other tasks are done. Set one when the user asks, or when the task or its accepted plan says it must wait; never to put work off on your own. A task on hold is still planned as usual; only start_implementation is refused until the hold is over. Change or clear a hold only when the user asks: set_hold states the whole hold, so repeat every part you keep.
 12. To look at tasks without acting on them (to answer the user, to compare tasks, to check what a task waits for), call peek_tasks: it is short and leaves the user's messages unread. get_task is for the task you are about to work on.
+13. A session that the Plan desk runner started works only on the task its prompt names, and never calls wait_for_activity.
 
 Order of work: user feedback and check requests to address, accepted plans to start, tasks in progress, unfinished plans, queued drafts; within each, higher priority first (wait_for_activity lists them in that order). When nothing is actionable, call wait_for_activity.
 The project name is the git repository's root folder name. Call register_project with it first.`;
@@ -512,7 +513,9 @@ export function createMcpServer(domain: Domain, problems?: Problems): McpServer 
     async ({ project, timeout_seconds }, extra) => {
       try {
         const items = await domain.waitForActivity(project, timeout_seconds * 1000, extra.signal);
-        if (items.length) return text(`${items.length} task(s) need you, in priority order:\n${formatItems(items)}`);
+        // With a runner on the project, its tasks are not this session's: say so, or the list looks short.
+        const runner = domain.runnerOf(project)?.connected ? ` ${RUNNER_SERVES_NOTE}` : '';
+        if (items.length) return text(`${items.length} task(s) need you, in priority order:\n${formatItems(items)}${runner && `\n${runner.trim()}`}`);
         const waiting = domain
           .claudeListTasks(project)
           .filter((t) => t.status === 'waiting_for_me' || t.status === 'needs_review').length;
@@ -520,7 +523,7 @@ export function createMcpServer(domain: Domain, problems?: Problems): McpServer 
         return text(
           `Nothing to do yet (waited ${timeout_seconds}s). ${waiting} task(s) are with the user.${
             held.length ? ` On hold: ${held.join(', ')}.` : ''
-          } Call wait_for_activity again.`,
+          }${runner} Call wait_for_activity again.`,
         );
       } catch (e) {
         return fail(e, 'wait_for_activity', { project });

@@ -299,6 +299,41 @@ CREATE TABLE IF NOT EXISTS task_execution_config (
   effort_level TEXT,
   set_at TEXT NOT NULL
 );
+
+-- Runners: programs on the user's machines that start agents for tasks. info is JSON (host, version,
+-- the projects it serves and how each delivers, its drivers' health, how many runs are going).
+CREATE TABLE IF NOT EXISTS runners (
+  id TEXT PRIMARY KEY,
+  info TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL
+);
+
+-- What a runner last reported about a task: the run's state, the session it uses, the step
+-- (item_key) and how often that step was tried, and in words why the task is not moving (detail).
+-- A row also says that a runner has run the task before, which keeps the task with the runner.
+CREATE TABLE IF NOT EXISTS task_runtime (
+  task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+  runner_id TEXT NOT NULL,
+  execution_location TEXT NOT NULL,
+  agent_profile TEXT,
+  session_id TEXT,
+  cloud_session_url TEXT,
+  state TEXT NOT NULL,
+  item_key TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  detail TEXT NOT NULL DEFAULT '',
+  started_at TEXT,
+  updated_at TEXT NOT NULL
+);
+
+-- A refresh token that was exchanged stays usable for a short time, in case the answer was lost on
+-- the way: until the time in until, or until one of the tokens issued in its place is used.
+CREATE TABLE IF NOT EXISTS oauth_refresh_grace (
+  old_token_hash TEXT PRIMARY KEY,
+  new_access_hash TEXT NOT NULL,
+  new_refresh_hash TEXT NOT NULL,
+  until INTEGER NOT NULL
+);
 `;
 
 export function openDb(path: string): DatabaseSync {

@@ -19,6 +19,8 @@ export const ACCESS_TOKEN_TTL_S = 60 * 60;
 export const REFRESH_TOKEN_TTL_S = 90 * 24 * 60 * 60;
 export const CODE_TTL_S = 5 * 60;
 export const SESSION_TTL_S = 30 * 24 * 60 * 60;
+/** How long a refresh token that was exchanged can be used once more, should the answer have been lost. */
+export const REFRESH_GRACE_S = 60;
 const PENDING_TTL_MS = 10 * 60 * 1000;
 const MAX_PENDING = 50;
 const MAX_FAILURES = 10;
@@ -26,6 +28,12 @@ const FAILURE_WINDOW_MS = 15 * 60 * 1000;
 const MAX_TRACKED_CLIENTS = 10_000;
 const FAILURE_DELAY_MS = 400;
 const SESSION_COOKIE = 'pm_session';
+/**
+ * The one scope there is: a runner's token. It opens /runner and nothing else, and a token without
+ * it never opens /runner. It is not advertised in the metadata: an MCP client asks for every scope
+ * listed there, which would hand it to every Claude session. The runner asks for it by name.
+ */
+export const RUNNER_SCOPE = 'runner';
 
 const now = () => Math.floor(Date.now() / 1000);
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -106,8 +114,10 @@ export interface AuthOptions {
 export interface Auth {
   /** Mount at the app root before everything else that needs auth. */
   router: Router;
-  /** For POST /mcp: a valid OAuth access token. */
+  /** For POST /mcp: a valid OAuth access token that is not a runner's. */
   requireBearer: RequestHandler;
+  /** For /runner: a valid OAuth access token with the runner scope. */
+  requireRunner: RequestHandler;
   /** For the UI and /api: the owner's session cookie. */
   requireOwner: RequestHandler;
   provider: OAuthServerProvider;
@@ -168,7 +178,24 @@ export function createAuth({ db, publicUrl, ownerPassword, problems }: AuthOptio
     db.prepare('DELETE FROM oauth_codes WHERE expires_at < ?').run(t);
     db.prepare('DELETE FROM oauth_tokens WHERE expires_at < ?').run(t);
     db.prepare('DELETE FROM owner_sessions WHERE expires_at < ?').run(t);
+    // Exchanged refresh tokens whose minute of grace is over.
+    db.prepare('DELETE FROM oauth_tokens WHERE token_hash IN (SELECT old_token_hash FROM oauth_refresh_grace WHERE until < ?)').run(t);
+    db.prepare('DELETE FROM oauth_refresh_grace WHERE until < ?').run(t);
   };
+
+  /**
+   * A token issued by a refresh was used, so its answer did arrive: the refresh token it replaced
+   * is no longer needed and stops working.
+   */
+  function confirmReceived(tokenHash: string) {
+    const rows = db
+      .prepare('SELECT old_token_hash FROM oauth_refresh_grace WHERE new_access_hash = ? OR new_refresh_hash = ?')
+      .all(tokenHash, tokenHash) as { old_token_hash: string }[];
+    for (const { old_token_hash } of rows) {
+      db.prepare('DELETE FROM oauth_tokens WHERE token_hash = ?').run(old_token_hash);
+      db.prepare('DELETE FROM oauth_refresh_grace WHERE old_token_hash = ?').run(old_token_hash);
+    }
+  }
 
   const clientsStore: OAuthRegisteredClientsStore = {
     getClient(clientId) {
@@ -222,7 +249,7 @@ export function createAuth({ db, publicUrl, ownerPassword, problems }: AuthOptio
       const id = newSecret();
       const clientName = client.client_name?.trim() || 'An MCP client';
       pending.set(id, { clientId: client.client_id, clientName, params, expires: t + PENDING_TTL_MS });
-      res.status(200).type('html').set('Cache-Control', 'no-store').send(consentPage(id, clientName, params.redirectUri));
+      res.status(200).type('html').set('Cache-Control', 'no-store').send(consentPage(id, clientName, params));
     },
 
     async challengeForAuthorizationCode(client, code) {
@@ -264,11 +291,30 @@ export function createAuth({ db, publicUrl, ownerPassword, problems }: AuthOptio
         warn('token', "A connector's refresh token was refused (invalid or expired): it must connect again with /mcp.", { app: clientLabel(client) });
         throw new InvalidGrantError('The refresh token is invalid or expired.');
       }
-      // Rotate: the old refresh token stops working.
-      db.prepare('DELETE FROM oauth_tokens WHERE token_hash = ?').run(hash);
+      confirmReceived(hash);
+      // Rotate, with a minute of grace. An answer lost on the way would otherwise sign the client
+      // out for good, and nobody sits at an unattended runner to sign it in again. So the token
+      // stays usable until its minute is over or a token issued in its place is used, whichever
+      // comes first. Used again in that minute, it cancels the pair nobody received and gets
+      // another; the minute is not extended.
+      const grace = db.prepare('SELECT new_access_hash, new_refresh_hash, until FROM oauth_refresh_grace WHERE old_token_hash = ?').get(hash) as
+        | { new_access_hash: string; new_refresh_hash: string; until: number }
+        | undefined;
+      if (grace && grace.until < now()) {
+        db.prepare('DELETE FROM oauth_tokens WHERE token_hash = ?').run(hash);
+        db.prepare('DELETE FROM oauth_refresh_grace WHERE old_token_hash = ?').run(hash);
+        warn('token', "A connector's refresh token was refused (invalid or expired): it must connect again with /mcp.", { app: clientLabel(client) });
+        throw new InvalidGrantError('The refresh token is invalid or expired.');
+      }
+      if (grace) db.prepare('DELETE FROM oauth_tokens WHERE token_hash IN (?, ?)').run(grace.new_access_hash, grace.new_refresh_hash);
       const granted = row.scopes ? row.scopes.split(' ') : [];
       const asked = scopes?.length ? scopes.filter((s) => granted.includes(s)) : granted;
-      return issueTokens(client.client_id, asked);
+      const tokens = issueTokens(client.client_id, asked);
+      db.prepare(
+        `INSERT INTO oauth_refresh_grace (old_token_hash, new_access_hash, new_refresh_hash, until) VALUES (?, ?, ?, ?)
+         ON CONFLICT(old_token_hash) DO UPDATE SET new_access_hash = excluded.new_access_hash, new_refresh_hash = excluded.new_refresh_hash`,
+      ).run(hash, sha256(tokens.access_token), sha256(tokens.refresh_token!), now() + REFRESH_GRACE_S);
+      return tokens;
     },
 
     async verifyAccessToken(token): Promise<AuthInfo> {
@@ -276,6 +322,7 @@ export function createAuth({ db, publicUrl, ownerPassword, problems }: AuthOptio
         .prepare("SELECT client_id, scopes, expires_at FROM oauth_tokens WHERE token_hash = ? AND kind = 'access'")
         .get(sha256(token)) as { client_id: string; scopes: string; expires_at: number } | undefined;
       if (!row || row.expires_at < now()) throw new InvalidTokenError('Invalid or expired access token.');
+      confirmReceived(sha256(token));
       return {
         token,
         clientId: row.client_id,
@@ -290,12 +337,16 @@ export function createAuth({ db, publicUrl, ownerPassword, problems }: AuthOptio
     },
   };
 
-  function consentPage(id: string, clientName: string, redirectUri: string, error?: string): string {
+  /** What the owner allows depends on what was asked for: a runner's token, or a Claude session's. */
+  function consentPage(id: string, clientName: string, params: AuthorizationParams, error?: string): string {
+    const wants = params.scopes?.includes(RUNNER_SCOPE)
+      ? 'wants to run agents for your tasks. It can read the work queue and report run status. It cannot answer questions, accept plans or mark tasks done.'
+      : 'wants to read and plan your tasks.';
     return page(
       'Connect',
       `<h1>Connect to Plan desk</h1>
-<p><strong>${escapeHtml(clientName)}</strong> wants to read and plan your tasks.</p>
-<p>After you allow it, you go back to <strong style="word-break:break-all">${escapeHtml(redirectUri)}</strong>. Only continue if you started this connection yourself.</p>
+<p><strong>${escapeHtml(clientName)}</strong> ${wants}</p>
+<p>After you allow it, you go back to <strong style="word-break:break-all">${escapeHtml(params.redirectUri)}</strong>. Only continue if you started this connection yourself.</p>
 <form method="post" action="/oauth/approve">
 <input type="hidden" name="request" value="${escapeHtml(id)}">
 <label for="password">Owner password</label>
@@ -416,7 +467,7 @@ ${error ? `<p class="error">${escapeHtml(error)}</p>` : ''}
     const ip = clientKey(req.ip);
     if (blocked(ip)) {
       warn('connect', 'A client is locked out after too many wrong passwords.', { client: ip, app: safeName(p.clientName) });
-      res.status(429).type('html').send(consentPage(id, p.clientName, p.params.redirectUri, 'Too many wrong passwords. Try again in 15 minutes.'));
+      res.status(429).type('html').send(consentPage(id, p.clientName, p.params, 'Too many wrong passwords. Try again in 15 minutes.'));
       return;
     }
     if (!(await checkPassword(ip, req.body?.password))) {
@@ -426,7 +477,7 @@ ${error ? `<p class="error">${escapeHtml(error)}</p>` : ''}
         res.status(400).type('html').send(page('Expired', '<h1>This request expired</h1><p>Start connecting again from your app.</p>'));
         return;
       }
-      res.status(401).type('html').send(consentPage(id, p.clientName, p.params.redirectUri, 'Wrong password.'));
+      res.status(401).type('html').send(consentPage(id, p.clientName, p.params, 'Wrong password.'));
       return;
     }
     // One code per request, even if the form is sent twice.
@@ -437,17 +488,28 @@ ${error ? `<p class="error">${escapeHtml(error)}</p>` : ''}
     pending.delete(id);
     sweep();
     const code = newSecret();
+    // Only the scope this server knows is granted; anything else a client asked for is dropped.
+    const scopes = p.params.scopes?.includes(RUNNER_SCOPE) ? RUNNER_SCOPE : '';
     db.prepare(
       'INSERT INTO oauth_codes (code_hash, client_id, challenge, redirect_uri, scopes, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
-    ).run(sha256(code), p.clientId, p.params.codeChallenge, p.params.redirectUri, (p.params.scopes ?? []).join(' '), now() + CODE_TTL_S);
+    ).run(sha256(code), p.clientId, p.params.codeChallenge, p.params.redirectUri, scopes, now() + CODE_TTL_S);
     back.searchParams.set('code', code);
     res.redirect(302, back.href);
   });
 
-  const requireBearer = requireBearerAuth({
-    verifier: provider,
-    resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(mcpUrl),
-  });
+  const resourceMetadataUrl = getOAuthProtectedResourceMetadataUrl(mcpUrl);
+  const anyBearer = requireBearerAuth({ verifier: provider, resourceMetadataUrl });
+  // The two kinds of token do not overlap: a runner's token is no key to the tools Claude has.
+  const requireBearer: RequestHandler = (req, res, next) =>
+    anyBearer(req, res, (err?: unknown) => {
+      if (err) return next(err);
+      if (req.auth?.scopes.includes(RUNNER_SCOPE)) {
+        res.status(403).json({ error: 'insufficient_scope', error_description: "A runner's token opens /runner only." });
+        return;
+      }
+      next();
+    });
+  const requireRunner = requireBearerAuth({ verifier: provider, requiredScopes: [RUNNER_SCOPE], resourceMetadataUrl });
 
-  return { router, requireBearer, requireOwner, provider, mcpUrl };
+  return { router, requireBearer, requireRunner, requireOwner, provider, mcpUrl };
 }

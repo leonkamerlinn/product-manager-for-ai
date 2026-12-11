@@ -14,6 +14,7 @@ import {
   renderClaudeView,
   renderPeek,
   renderMessage,
+  renderRunnerPrompt,
   replyImageLabel,
   type MessageParts,
   type QA,
@@ -27,6 +28,7 @@ import type {
   CheckAnswer,
   ClaudeView,
   Comment,
+  Delivery,
   EffortLevel,
   ExecutionConfig,
   GitContext,
@@ -45,6 +47,10 @@ import type {
   ReplyImage,
   Revision,
   RevisionDetail,
+  RunnerInfo,
+  RunnerItem,
+  Runtime,
+  RuntimeState,
   Status,
   Tag,
   Task,
@@ -54,7 +60,19 @@ import type {
   TestStep,
   TestStepInput,
 } from './types.ts';
-import { AGENT_MODELS, AGENT_PROFILES, CHECK_KINDS, EFFORT_LEVELS, GIT_FIELDS, PRIORITIES, STATUSES, TAGS, TEST_OUTCOMES } from './types.ts';
+import {
+  AGENT_MODELS,
+  AGENT_PROFILES,
+  CHECK_KINDS,
+  DELIVERIES,
+  EFFORT_LEVELS,
+  GIT_FIELDS,
+  PRIORITIES,
+  RUNTIME_STATES,
+  STATUSES,
+  TAGS,
+  TEST_OUTCOMES,
+} from './types.ts';
 import { taskRefs } from './refs.ts';
 
 export type ErrorCode = 'not_found' | 'invalid_state' | 'invalid_input' | 'conflict';
@@ -116,6 +134,8 @@ export interface TaskSummary extends Task {
   checking: boolean;
   priority: Priority;
   execution: ExecutionConfig;
+  /** What a runner last reported about the task; null when no runner ever ran it. */
+  runtime: Runtime | null;
   /** Claude added a note to the task that the user hasn't seen on its page yet. */
   new_note: boolean;
   /** What still keeps Claude from starting to build it: the day if it hasn't come, the tasks that aren't done. */
@@ -221,6 +241,95 @@ export function normalizeExecution(raw: unknown): ExecutionConfig {
   };
 }
 
+/** A runner counts as connected for this long after its last hello. It says hello every 30 seconds. */
+const RUNNER_QUIET_MS = 90_000;
+const RUNNER_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+
+/** What a runner says about itself, as stored. `stopping`: it said goodbye, so it is not connected. */
+type StoredRunner = Omit<RunnerInfo, 'id' | 'last_seen_at' | 'connected'> & { stopping: boolean };
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const shortText = (v: unknown, max: number): v is string => typeof v === 'string' && v.trim().length > 0 && v.length <= max && !CONTROL_RE.test(v);
+const wholeNumber = (v: unknown, min: number, max: number): v is number => Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
+
+/** A runner's hello: who it is, what it serves and how it is doing. */
+export function normalizeHello(raw: unknown): { id: string; info: StoredRunner } {
+  const refuse = (message: string): never => {
+    throw new DomainError('invalid_input', message);
+  };
+  if (!isRecord(raw)) return refuse('A hello gives id, host, version, projects, drivers, max_active_tasks, running and paused.');
+  if (typeof raw.id !== 'string' || !RUNNER_ID_RE.test(raw.id)) refuse("A runner's id is 8 to 64 letters, digits, - or _.");
+  if (!shortText(raw.host, 200)) refuse('A runner needs a host name.');
+  if (!shortText(raw.version, 50)) refuse('A runner needs a version.');
+  const projects: StoredRunner['projects'] = [];
+  for (const p of Array.isArray(raw.projects) && raw.projects.length <= 200 ? raw.projects : refuse('projects must be a list.')) {
+    if (!isRecord(p) || !shortText(p.name, 200) || !(DELIVERIES as readonly unknown[]).includes(p.deliver)) {
+      refuse('Each project a runner serves needs a name and deliver: pr or branch.');
+    }
+    const name = (p.name as string).trim();
+    if (!projects.some((x) => x.name === name)) projects.push({ name, deliver: p.deliver as Delivery });
+  }
+  const drivers: StoredRunner['drivers'] = [];
+  for (const d of Array.isArray(raw.drivers) && raw.drivers.length <= 20 ? raw.drivers : refuse('drivers must be a list.')) {
+    if (!isRecord(d) || !shortText(d.name, 50) || typeof d.ok !== 'boolean' || typeof d.detail !== 'string') {
+      refuse('Each driver needs a name, ok (true or false) and detail.');
+    }
+    drivers.push({ name: d.name as string, ok: d.ok as boolean, detail: (d.detail as string).slice(0, 500) });
+  }
+  if (!wholeNumber(raw.max_active_tasks, 1, 64)) refuse('max_active_tasks must be a whole number from 1 to 64.');
+  if (!wholeNumber(raw.running, 0, 1000)) refuse('running must be a whole number, 0 or more.');
+  if (typeof raw.paused !== 'boolean') refuse('paused must be true or false.');
+  if (raw.stopping !== undefined && typeof raw.stopping !== 'boolean') refuse('stopping must be true or false.');
+  return {
+    id: raw.id as string,
+    info: {
+      host: (raw.host as string).trim(),
+      version: (raw.version as string).trim(),
+      projects,
+      drivers,
+      max_active_tasks: raw.max_active_tasks as number,
+      running: raw.running as number,
+      paused: raw.paused as boolean,
+      stopping: raw.stopping === true,
+    },
+  };
+}
+
+type RuntimeInput = Pick<Runtime, 'runner_id' | 'state' | 'agent_profile' | 'session_id' | 'item_key' | 'attempts' | 'detail' | 'started_at'>;
+
+/** What a runner reports about a task. The call states the whole runtime: what is left out is cleared. */
+export function normalizeRuntime(raw: unknown): RuntimeInput {
+  const refuse = (message: string): never => {
+    throw new DomainError('invalid_input', message);
+  };
+  if (!isRecord(raw) || typeof raw.runner_id !== 'string') return refuse('A runtime gives runner_id and state.');
+  if (!(RUNTIME_STATES as readonly unknown[]).includes(raw.state)) refuse('state must be running, stopped, waiting or gave_up.');
+  const text = (field: string, max: number): string | null => {
+    const v = raw[field];
+    if (v === undefined || v === null || v === '') return null;
+    if (!shortText(v, max)) refuse(`${field} must be text of at most ${max} characters.`);
+    return v as string;
+  };
+  if (raw.attempts !== undefined && !wholeNumber(raw.attempts, 0, 1000)) refuse('attempts must be a whole number, 0 or more.');
+  if (raw.detail !== undefined && typeof raw.detail !== 'string') refuse('detail must be text.');
+  const started = text('started_at', 40);
+  if (started !== null && Number.isNaN(Date.parse(started))) refuse('started_at must be a time (ISO 8601).');
+  return {
+    runner_id: raw.runner_id,
+    state: raw.state as RuntimeState,
+    agent_profile: text('agent_profile', 50),
+    session_id: text('session_id', 200),
+    item_key: text('item_key', 100),
+    attempts: (raw.attempts as number | undefined) ?? 0,
+    detail: ((raw.detail as string | undefined) ?? '').slice(0, 2000),
+    started_at: started === null ? null : new Date(started).toISOString(),
+  };
+}
+
+/** Where each step stands in the order of work, by the first part of its key (see RunnerItem.key). */
+const STAGE: Record<string, number> = { msg: 1, check: 1, start: 2, build: 3, plan: 4, claim: 5 };
+const NO_HELLO = 'This runner has not said hello yet (PUT /runner/hello).';
+
 /** A hold stops the start of building, so it can be set only in these. */
 const HOLDABLE: Status[] = ['draft', 'planning', 'waiting_for_me', 'plan_accepted'];
 const MAX_WAITS = 20;
@@ -289,8 +398,10 @@ function hasSteps(raw: unknown): boolean {
 }
 
 /** `today`: the current day as `YYYY-MM-DD` in UTC, which holds are measured against (tests set it). */
-export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today?: () => string }) {
+export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today?: () => string; now?: () => number }) {
   const today = opts.today ?? (() => new Date().toISOString().slice(0, 10));
+  // The clock for whether a runner is still there, in milliseconds. Tests move it.
+  const clock = opts.now ?? (() => Date.now());
   const uploadsDir = resolve(opts.uploadsDir);
   mkdirSync(uploadsDir, { recursive: true });
   const events = new EventEmitter();
@@ -429,6 +540,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
       auto_done: autoDoneOf(id),
       priority: priorityOf(id),
       execution: executionOf(id),
+      runtime: runtimeOf(id),
       hold: holdOf(task),
       blocks: all<{ id: number; title: string; status: Status }>(
         `SELECT t.id, t.title, t.status FROM task_waits_for w JOIN tasks t ON t.id = w.task_id
@@ -1392,7 +1504,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
   /** The rows of the user's lists: each task with its project's name and what the lists show about it. */
   function summaries(where: string, ...params: SQLInputValue[]): TaskSummary[] {
     const rows = all<
-      Omit<TaskSummary, 'tags' | 'checking' | 'new_note' | 'hold' | 'execution'> & {
+      Omit<TaskSummary, 'tags' | 'checking' | 'new_note' | 'hold' | 'execution' | 'runtime'> & {
+        has_runtime: number;
         exec_profile: AgentProfile | null;
         exec_model: AgentModel | null;
         exec_effort: EffortLevel | null;
@@ -1417,6 +1530,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
         (t.status = 'needs_review' AND ${PENDING_CHECK_SQL}) AS checking,
         COALESCE((SELECT pr.priority FROM task_priority pr WHERE pr.task_id = t.id), 'normal') AS priority,
         x.agent_profile AS exec_profile, x.model AS exec_model, x.effort_level AS exec_effort,
+        EXISTS(SELECT 1 FROM task_runtime rt WHERE rt.task_id = t.id) AS has_runtime,
         EXISTS(SELECT 1 FROM progress n WHERE n.task_id = t.id AND n.kind = 'task_note'
           AND n.id > COALESCE((SELECT ns.note_id FROM task_notes_seen ns WHERE ns.task_id = t.id), 0)) AS new_note,
         (SELECT nb.day FROM task_not_before nb WHERE nb.task_id = t.id) AS hold_day,
@@ -1428,7 +1542,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
       ...params,
     );
     const day = today();
-    return rows.map(({ hold_day, hold_waits, unread_notes, exec_profile, exec_model, exec_effort, ...r }) => {
+    return rows.map(({ hold_day, hold_waits, unread_notes, exec_profile, exec_model, exec_effort, has_runtime, ...r }) => {
       const set = r.tags ? r.tags.split(',') : [];
       // Only what still blocks, and only while the task hasn't started.
       const not_before = hold_day && day < hold_day ? hold_day : null;
@@ -1437,7 +1551,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
       // The acceptance of a plan on hold is read with the brief, when the hold is over: until then only what the user wrote since counts.
       const unread_by_claude = r.status === 'plan_accepted' && hold ? unread_notes : r.unread_by_claude;
       const execution = { agent_profile: exec_profile, model: exec_model, effort_level: exec_effort };
-      return { ...r, unread_by_claude, tags: TAGS.filter((t) => set.includes(t)), checking: !!r.checking, new_note: !!r.new_note, hold, execution };
+      const runtime = has_runtime ? runtimeOf(r.id) : null;
+      return { ...r, unread_by_claude, tags: TAGS.filter((t) => set.includes(t)), checking: !!r.checking, new_note: !!r.new_note, hold, execution, runtime };
     });
   }
 
@@ -1859,27 +1974,279 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     return { task: getTask(taskId), markedDone };
   }
 
-  function actionable(project: string): ActionItem[] {
-    const p = getProject(project);
-    const tasks = all<Task>('SELECT * FROM tasks WHERE project_id = ? ORDER BY id', p.id);
-    const ranked: { rank: number; item: ActionItem }[] = [];
-    for (const t of tasks) {
-      let rank = 0;
-      if (t.status === 'planning') rank = unreadCount(t.id) > 0 ? 1 : 4;
-      // An accepted plan on hold is not handed out, except to read a message the user sent on it.
-      // The acceptance itself is unread until the brief carries it, so only a later message counts.
-      else if (t.status === 'plan_accepted') rank = !activeHold(t) ? 2 : unreadNotes(t.id) > 0 ? 1 : 0;
-      else if (t.status === 'in_progress') rank = unreadCount(t.id) > 0 ? 1 : 3;
-      else if (t.status === 'draft' && t.released) rank = 5;
-      else if (t.status === 'needs_review' && pendingCheck(t.id)) rank = 1;
-      if (rank) ranked.push({ rank, item: actionItem(t) });
+  // ---------- runners ----------
+  type RunnerRow = { id: string; info: string; last_seen_at: string };
+
+  function readRunner(row: RunnerRow): RunnerInfo {
+    const { stopping, ...info } = JSON.parse(row.info) as StoredRunner;
+    return { id: row.id, ...info, last_seen_at: row.last_seen_at, connected: !stopping && clock() - Date.parse(row.last_seen_at) < RUNNER_QUIET_MS };
+  }
+
+  function runnerById(id: string): RunnerInfo | null {
+    const row = one<RunnerRow>('SELECT * FROM runners WHERE id = ?', id);
+    return row ? readRunner(row) : null;
+  }
+
+  /**
+   * The runner of a project: a connected one that serves it (the lowest id, should two serve it, so
+   * that only one of them gets its tasks), else the one that served it last. Null when none ever did.
+   */
+  function runnerOf(project: string): RunnerInfo | null {
+    const serving = all<RunnerRow>('SELECT * FROM runners ORDER BY id')
+      .map(readRunner)
+      .filter((r) => r.projects.some((p) => p.name === project));
+    return serving.find((r) => r.connected) ?? serving.sort((a, b) => b.last_seen_at.localeCompare(a.last_seen_at))[0] ?? null;
+  }
+
+  /** The connected runner that takes a project's tasks; null when there is none. */
+  function activeRunner(project: string): RunnerInfo | null {
+    const r = runnerOf(project);
+    return r?.connected ? r : null;
+  }
+
+  /** The pages of these projects show the runner: tell them it changed. */
+  function tellProjects(names: string[]): void {
+    for (const name of new Set(names)) {
+      const p = one<{ id: number }>('SELECT id FROM projects WHERE name = ?', name);
+      if (p) emit(null, p.id);
     }
+  }
+
+  // A runner that dies says nothing. Each hello sets a timer for the moment it would count as gone,
+  // so the pages (and a session waiting in wait_for_activity) hear of it without asking.
+  const quiet = new Map<string, ReturnType<typeof setTimeout>>();
+  function watchRunner(id: string, on: boolean): void {
+    clearTimeout(quiet.get(id));
+    quiet.delete(id);
+    if (!on) return;
+    const timer = setTimeout(() => {
+      quiet.delete(id);
+      try {
+        const r = runnerById(id);
+        if (r && !r.connected) tellProjects(r.projects.map((p) => p.name));
+      } catch {
+        // The database was closed meanwhile (a test's server stopped): nobody is left to tell.
+      }
+    }, RUNNER_QUIET_MS + 1000);
+    timer.unref?.();
+    quiet.set(id, timer);
+  }
+
+  /** A runner says it is there, which projects it serves and how it is doing. Also its heartbeat. */
+  function runnerHello(raw: unknown): RunnerInfo {
+    const h = normalizeHello(raw);
+    const before = one<RunnerRow>('SELECT * FROM runners WHERE id = ?', h.id);
+    const was = before ? readRunner(before) : null;
+    for (const p of h.info.projects) registerProject(p.name);
+    const info = JSON.stringify(h.info);
+    run(
+      'INSERT INTO runners (id, info, last_seen_at) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET info = excluded.info, last_seen_at = excluded.last_seen_at',
+      h.id,
+      info,
+      new Date(clock()).toISOString(),
+    );
+    const is = runnerById(h.id)!;
+    // A heartbeat that says nothing new is not news. What the runner says, or its coming back, is.
+    if (!before || before.info !== info || was!.connected !== is.connected) {
+      tellProjects([...(was?.projects ?? []), ...is.projects].map((p) => p.name));
+    }
+    watchRunner(h.id, is.connected);
+    return is;
+  }
+
+  type RuntimeRow = Omit<Runtime, 'host'> & { task_id: number };
+
+  /** What a runner last reported about a task. A run of a runner that is gone is no longer running. */
+  function runtimeOf(taskId: number): Runtime | null {
+    const row = one<RuntimeRow>('SELECT * FROM task_runtime WHERE task_id = ?', taskId);
+    if (!row) return null;
+    const runner = runnerById(row.runner_id);
+    return {
+      runner_id: row.runner_id,
+      host: runner?.host ?? '',
+      execution_location: row.execution_location,
+      agent_profile: row.agent_profile,
+      session_id: row.session_id,
+      cloud_session_url: row.cloud_session_url,
+      state: row.state === 'running' && !runner?.connected ? 'stopped' : row.state,
+      item_key: row.item_key,
+      attempts: row.attempts,
+      detail: row.detail,
+      started_at: row.started_at,
+      updated_at: row.updated_at,
+    };
+  }
+
+  function setRuntime(taskId: number, raw: unknown): Runtime {
+    const task = getTask(taskId);
+    const r = normalizeRuntime(raw);
+    if (!runnerById(r.runner_id)) throw new DomainError('invalid_state', NO_HELLO);
+    run(
+      `INSERT INTO task_runtime (task_id, runner_id, execution_location, agent_profile, session_id, state, item_key, attempts, detail, started_at, updated_at)
+       VALUES (?, ?, 'local_mac', ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(task_id) DO UPDATE SET runner_id = excluded.runner_id, execution_location = excluded.execution_location,
+         agent_profile = excluded.agent_profile, session_id = excluded.session_id, state = excluded.state, item_key = excluded.item_key,
+         attempts = excluded.attempts, detail = excluded.detail, started_at = excluded.started_at, updated_at = excluded.updated_at`,
+      taskId,
+      r.runner_id,
+      r.agent_profile,
+      r.session_id,
+      r.state,
+      r.item_key,
+      r.attempts,
+      r.detail,
+      r.started_at,
+      new Date(clock()).toISOString(),
+    );
+    emit(task);
+    return runtimeOf(taskId)!;
+  }
+
+  /** The user's "try again" after the runner gave up: the step's attempts start over. The session is kept. */
+  function retryRuntime(taskId: number): Runtime {
+    const task = getTask(taskId);
+    const row = one<{ state: RuntimeState }>('SELECT state FROM task_runtime WHERE task_id = ?', taskId);
+    if (row?.state !== 'gave_up') throw new DomainError('invalid_state', 'The runner has not given up on this task.');
+    run("UPDATE task_runtime SET state = 'stopped', attempts = 0, detail = '', updated_at = ? WHERE task_id = ?", new Date(clock()).toISOString(), taskId);
+    emit(task);
+    return runtimeOf(taskId)!;
+  }
+
+  // ---------- the order of work ----------
+  /** The newest message Claude has not read (of the user's notes only, when asked); 0 when none. */
+  function newestUnread(taskId: number, notesOnly = false): number {
+    return (
+      one<{ id: number | null }>(
+        `SELECT MAX(id) AS id FROM messages WHERE task_id = ? AND delivered_at IS NULL${notesOnly ? " AND kind = 'note'" : ''}`,
+        taskId,
+      )!.id ?? 0
+    );
+  }
+
+  /**
+   * The step of a task that waits for Claude, named so that a later look can tell whether it is
+   * still the same step (see RunnerItem.key), with its place in the order of work. Null when nothing
+   * in the task waits for Claude.
+   */
+  function stepOf(t: Task): { key: string; rank: number } | null {
+    const accepted = () =>
+      one<{ id: number }>("SELECT id FROM revisions WHERE task_id = ? AND state = 'accepted' ORDER BY number DESC LIMIT 1", t.id)?.id ?? 0;
+    let key: string | null = null;
+    if (t.status === 'draft') key = t.released ? 'claim' : null;
+    else if (t.status === 'planning') {
+      key =
+        unreadCount(t.id) > 0
+          ? `msg:${newestUnread(t.id)}`
+          : `plan:${one<{ c: number }>('SELECT COUNT(*) AS c FROM revisions WHERE task_id = ?', t.id)!.c}`;
+    }
+    // An accepted plan on hold is not handed out, except to read a message the user sent on it.
+    // The acceptance itself is unread until the brief carries it, so only a later message counts.
+    else if (t.status === 'plan_accepted') key = !activeHold(t) ? `start:${accepted()}` : unreadNotes(t.id) > 0 ? `msg:${newestUnread(t.id, true)}` : null;
+    else if (t.status === 'in_progress') key = unreadCount(t.id) > 0 ? `msg:${newestUnread(t.id)}` : `build:${accepted()}`;
+    else if (t.status === 'needs_review') {
+      const check = pendingCheck(t.id);
+      key = check ? `check:${check.id}` : null;
+    }
+    return key ? { key, rank: STAGE[key.split(':')[0]] } : null;
+  }
+
+  function inOrderOfWork<T extends ActionItem>(ranked: { rank: number; item: T }[]): T[] {
     return ranked
       .sort(
         (a, b) =>
           a.rank - b.rank || PRIORITY_RANK[a.item.priority] - PRIORITY_RANK[b.item.priority] || a.item.task_id - b.item.task_id,
       )
       .map((r) => r.item);
+  }
+
+  /**
+   * With a runner on the project: is the task the runner's, or a session's that the user started by
+   * hand? The runner's are the queued drafts, the tasks a runner has run before, and the tasks the
+   * user picked a runner profile for. "manual" keeps a task for a session by hand.
+   */
+  function isRunners(t: Task): boolean {
+    const profile = executionOf(t.id).agent_profile;
+    if (profile === 'manual') return false;
+    return (t.status === 'draft' && !!t.released) || profile !== null || !!one('SELECT 1 AS x FROM task_runtime WHERE task_id = ?', t.id);
+  }
+
+  /** What a session started by hand should work on. A connected runner's tasks are left to the runner. */
+  function actionable(project: string): ActionItem[] {
+    const p = getProject(project);
+    const runner = activeRunner(project);
+    const ranked: { rank: number; item: ActionItem }[] = [];
+    for (const t of all<Task>('SELECT * FROM tasks WHERE project_id = ? ORDER BY id', p.id)) {
+      const step = stepOf(t);
+      if (step && !(runner && isRunners(t))) ranked.push({ rank: step.rank, item: actionItem(t) });
+    }
+    return inOrderOfWork(ranked);
+  }
+
+  function runnerItem(t: Task, key: string, project: string, deliver: Delivery): RunnerItem {
+    const item = actionItem(t);
+    return {
+      ...item,
+      project,
+      key,
+      execution: executionOf(t.id),
+      runtime: runtimeOf(t.id),
+      deliver,
+      git: gitOf(t.id),
+      waits_for_prs: all<{ task_id: number; pr_url: string }>(
+        'SELECT w.other_id AS task_id, g.pr_url FROM task_waits_for w JOIN task_git g ON g.task_id = w.other_id WHERE w.task_id = ? AND g.pr_url IS NOT NULL ORDER BY w.other_id',
+        t.id,
+      ).map((w) => ({ task_id: w.task_id, pr_url: w.pr_url })),
+      prompt: renderRunnerPrompt({ project, taskId: t.id, title: t.title, status: t.status, nextStep: item.next_step, deliver }),
+    };
+  }
+
+  /**
+   * A runner's work: one item for each step that waits for an agent, in every project it serves, in
+   * the order of work. And, for the tasks it says it has worktrees for, where each one stands, so it
+   * can tidy up (a task that is gone, or of a project it no longer serves, is left out).
+   */
+  function runnerQueue(runnerId: string, have: number[] = []): { items: RunnerItem[]; tasks: { id: number; status: Status; pr_url: string | null }[] } {
+    const runner = runnerById(runnerId);
+    if (!runner) throw new DomainError('invalid_state', NO_HELLO);
+    const ranked: { rank: number; item: RunnerItem }[] = [];
+    const served: number[] = [];
+    for (const { name, deliver } of runner.projects) {
+      const p = one<Project>('SELECT * FROM projects WHERE name = ?', name);
+      if (!p) continue;
+      served.push(p.id);
+      if (activeRunner(name)?.id !== runner.id) continue;
+      for (const t of all<Task>('SELECT * FROM tasks WHERE project_id = ? ORDER BY id', p.id)) {
+        const step = stepOf(t);
+        if (step && isRunners(t)) ranked.push({ rank: step.rank, item: runnerItem(t, step.key, name, deliver) });
+      }
+    }
+    const ids = [...new Set(have.filter((n) => Number.isInteger(n) && n > 0))].slice(0, 500);
+    const tasks =
+      ids.length && served.length
+        ? all<{ id: number; status: Status; pr_url: string | null }>(
+            `SELECT t.id, t.status, g.pr_url FROM tasks t LEFT JOIN task_git g ON g.task_id = t.id
+             WHERE t.id IN (${ids.map(() => '?').join(', ')}) AND t.project_id IN (${served.map(() => '?').join(', ')}) ORDER BY t.id`,
+            ...ids,
+            ...served,
+          ).map((r) => ({ id: r.id, status: r.status, pr_url: r.pr_url }))
+        : [];
+    return { items: inOrderOfWork(ranked), tasks };
+  }
+
+  /** The text the runner would pass to an agent for the task now, with the step's key; or why there is none. */
+  function runnerPrompt(taskId: number): { text: string; key: string } | { text: null; reason: string } {
+    const t = getTask(taskId);
+    const project = projectNameOfTask(taskId)!;
+    const runner = activeRunner(project);
+    if (!runner) return { text: null, reason: 'No runner is connected for this project.' };
+    if (executionOf(taskId).agent_profile === 'manual') return { text: null, reason: 'This task is set to run by hand.' };
+    const step = stepOf(t);
+    if (!step) return { text: null, reason: 'The runner starts no agent for this task now: nothing in it waits for Claude.' };
+    if (!isRunners(t)) {
+      return { text: null, reason: 'A session by hand started this task. Set "Run by" to a runner profile to hand it to the runner.' };
+    }
+    const deliver = runner.projects.find((p) => p.name === project)!.deliver;
+    return { text: renderRunnerPrompt({ project, taskId, title: t.title, status: t.status, nextStep: nextStep(t), deliver }), key: step.key };
   }
 
   /** Accepted plans that a hold keeps Claude from starting, so it can say what it is waiting for. */
@@ -1947,6 +2314,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     setAutoDone,
     setPriority,
     setExecution,
+    retryRuntime,
+    runnerPrompt,
     setHold,
     seeNotes,
     relatedTasks,
@@ -1973,6 +2342,11 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     actionable,
     onHold,
     waitForActivity,
+    // runners
+    runnerHello,
+    runnerOf,
+    runnerQueue,
+    setRuntime,
   };
 }
 

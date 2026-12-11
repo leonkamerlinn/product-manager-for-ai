@@ -18,6 +18,7 @@ const SOURCE: Record<Problem['source'], string> = {
   helper: 'Helper',
   'sign-in': 'Sign-in',
   browser: 'Browser',
+  runner: 'Runner',
 };
 
 export function ProblemsPage() {

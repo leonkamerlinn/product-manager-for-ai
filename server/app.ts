@@ -11,6 +11,7 @@ import { openDb } from './db.ts';
 import { createDomain } from './domain/tasks.ts';
 import { apiRouter, errorHandler } from './api.ts';
 import { mcpHandler } from './mcp.ts';
+import { runnerRouter } from './runnerApi.ts';
 import { openRouterHelper, type HelperRunner } from './helper.ts';
 import { createAuth } from './auth.ts';
 import { createProblems, type Problems } from './problems.ts';
@@ -123,6 +124,8 @@ export async function startServer(opts: StartOptions = {}): Promise<Server & { p
     app.post('/mcp', stampRefused(problems), auth.requireBearer, express.json({ limit: '2mb' }), mcpHandler(domain, problems));
     app.get('/mcp', mcpNotAllowed);
     app.delete('/mcp', mcpNotAllowed);
+    // A runner: its own kind of bearer token (the `runner` scope), which opens nothing else.
+    app.use('/runner', auth.requireRunner, express.json({ limit: '256kb' }), runnerRouter(domain, problems));
     // The source when it is there (dev, tests), the build otherwise (the Docker image has no web/).
     const webPublic = join(ROOT, 'web/public');
     app.get(INSTALL_FILES, express.static(existsSync(webPublic) ? webPublic : join(ROOT, 'dist/web'), { index: false }));
@@ -137,6 +140,7 @@ export async function startServer(opts: StartOptions = {}): Promise<Server & { p
     app.post('/mcp', express.json({ limit: '2mb' }), mcpHandler(domain, problems));
     app.get('/mcp', mcpNotAllowed);
     app.delete('/mcp', mcpNotAllowed);
+    app.use('/runner', express.json({ limit: '256kb' }), runnerRouter(domain, problems));
   }
 
   const config = {

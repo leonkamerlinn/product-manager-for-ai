@@ -39,6 +39,47 @@ export interface ExecutionConfig {
   model: AgentModel | null;
   effort_level: EffortLevel | null;
 }
+/** A run's state as the runner reports it. `waiting`: for another task's pull request to be merged. */
+export const RUNTIME_STATES = ['running', 'stopped', 'waiting', 'gave_up'] as const;
+export type RuntimeState = (typeof RUNTIME_STATES)[number];
+/** How a project's finished work is handed in: a pull request, or commits left on the task's branch. */
+export const DELIVERIES = ['pr', 'branch'] as const;
+export type Delivery = (typeof DELIVERIES)[number];
+/** What a runner last reported about a task. */
+export interface Runtime {
+  runner_id: string;
+  /** The runner's host name, '' when the runner is no longer known. */
+  host: string;
+  execution_location: string;
+  agent_profile: string | null;
+  session_id: string | null;
+  cloud_session_url: string | null;
+  /** `running` reads as `stopped` when the runner is not connected. */
+  state: RuntimeState;
+  /** The step the run is for (see RunnerItem.key). */
+  item_key: string | null;
+  /** How often that step was tried. */
+  attempts: number;
+  /** In words, why the task is not moving: the last error, or what it waits for. */
+  detail: string;
+  started_at: string | null;
+  updated_at: string;
+}
+/** A runner as it last described itself. */
+export interface RunnerInfo {
+  id: string;
+  host: string;
+  version: string;
+  projects: { name: string; deliver: Delivery }[];
+  drivers: { name: string; ok: boolean; detail: string }[];
+  max_active_tasks: number;
+  /** Runs going on right now. */
+  running: number;
+  paused: boolean;
+  last_seen_at: string;
+  /** It said hello in the last 90 seconds and did not say it is stopping. */
+  connected: boolean;
+}
 export type RevisionState = 'open' | 'accepted' | 'changes_requested' | 'superseded';
 /**
  * `note`: a message while Claude plans or builds; it doesn't change the status.
@@ -240,6 +281,8 @@ export interface TaskDetail {
   priority: Priority;
   /** Who runs the task, with which model and effort; each null for the runner's default. */
   execution: ExecutionConfig;
+  /** What a runner last reported about the task; null when no runner ever ran it. */
+  runtime: Runtime | null;
   /** Set when the user lets Claude mark the task done when it finishes; used_at once Claude did. */
   auto_done: { set_at: string; used_at: string | null } | null;
   /** What keeps Claude from starting to build the task, if anything was set. */
@@ -299,4 +342,23 @@ export interface QuestionInput {
   text: string;
   options?: string[];
   recommendation?: string;
+}
+
+/** One step of one task that a runner should start an agent for. */
+export interface RunnerItem extends ActionItem {
+  project: string;
+  /**
+   * Names the step: `claim`, `plan:<revisions>`, `msg:<newest unread message id>`,
+   * `start:<accepted revision id>`, `build:<accepted revision id>`, `check:<message id>`.
+   * The step is done when the task no longer has an item with this key.
+   */
+  key: string;
+  execution: ExecutionConfig;
+  runtime: Runtime | null;
+  deliver: Delivery;
+  git: GitContext | null;
+  /** The pull requests of the tasks this one waits for: a build starts only once they are merged. */
+  waits_for_prs: { task_id: number; pr_url: string }[];
+  /** The whole prompt for the agent. The runner passes it unchanged. */
+  prompt: string;
 }

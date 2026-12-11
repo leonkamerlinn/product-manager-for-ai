@@ -1,7 +1,7 @@
 // Builds every text Claude receives. The UI previews use these same functions,
 // so what the user sees is byte-for-byte what MCP returns.
 import { createHash } from 'node:crypto';
-import type { GitContext, Hold, Message, MessageKind, ReplyImage, RevisionDetail, Status, TaskDetail, TestOutcome } from './types.ts';
+import type { Delivery, GitContext, Hold, Message, MessageKind, ReplyImage, RevisionDetail, Status, TaskDetail, TestOutcome } from './types.ts';
 
 export const BEGIN_MSG = '----- BEGIN MESSAGE FROM USER -----';
 export const END_MSG = '----- END MESSAGE FROM USER -----';
@@ -434,5 +434,53 @@ export function renderBrief(detail: TaskDetail, accepted: RevisionDetail, accept
     'Tell the user where your work is: pass `branch` (and `worktree_path` if you use a worktree) to start_implementation or report_progress, and `commit_sha` and `pr_url` once they exist. When finished, call submit_for_review with a short summary of what changed and how to test it.',
   );
   if (detail.auto_done && !detail.auto_done.used_at) out.push(AUTO_DONE_NOTE);
+  return out.join('\n\n');
+}
+
+/** Added to wait_for_activity when a runner serves the project. */
+export const RUNNER_SERVES_NOTE = 'A runner starts agents for this project by itself; only tasks set to run by hand are listed here.';
+
+export interface RunnerPromptInput {
+  project: string;
+  taskId: number;
+  title: string;
+  status: Status;
+  /** The task's next step, as get_task and list_tasks give it. */
+  nextStep: string;
+  deliver: Delivery;
+}
+
+const HAND_IN_CHECKED =
+  'That call is checked before it goes through. It is refused, with what to fix, until';
+const HAND_IN: Record<Delivery, string> = {
+  pr: [
+    "How to hand in the build: commit everything, bring the branch up to date with the default branch (`git fetch`, then rebase onto it), run the tests, push the branch, and open a pull request against the default branch (`gh pr create`). Then call submit_for_review with the pull request's URL as `pr_url`. Never merge the pull request: the user merges it.",
+    `${HAND_IN_CHECKED} everything is committed, the branch contains the default branch's latest commit, the tests pass, and the pushed branch is what was tested. Fix what it names and call submit_for_review again.`,
+    "After a rebase you may update this task's own branch with `git push --force-with-lease`, also when its pull request already exists. Never force-push any other branch.",
+  ].join('\n'),
+  branch: [
+    'How to hand in the build: commit everything, bring the branch up to date with the default branch (rebase onto it), and run the tests. Nothing is pushed for this project: leave the commits on the branch and call submit_for_review with the latest `commit_sha`.',
+    `${HAND_IN_CHECKED} everything is committed, the branch contains the default branch's latest commit, and the tests pass. Fix what it names and call submit_for_review again.`,
+  ].join('\n'),
+};
+
+/**
+ * The whole prompt a runner passes to the agent it starts for one step of one task. The runner adds
+ * nothing to it, so the task page can show the user exactly this text.
+ */
+export function renderRunnerPrompt(p: RunnerPromptInput): string {
+  const out: string[] = [];
+  out.push('The Plan desk runner started this session to do one step of one task. Nobody is watching it: do the step, then end your reply.');
+  out.push(`Project: ${p.project}\nTask: #${p.taskId} ${p.title}\nStep: ${p.nextStep}`);
+  out.push(
+    `Use the Plan desk MCP tools for everything about the task (get_task, claim_task, submit_plan, start_implementation, report_progress, submit_for_review, finish_check). The project name for them is "${p.project}".`,
+  );
+  out.push(
+    "Where you work: this folder is a git worktree made for this task, on the task's own branch. Stay in it and on that branch. Tell the user where your work is: pass `branch` and `worktree_path` to start_implementation or report_progress, and `commit_sha` once you have commits.",
+  );
+  if (p.status === 'plan_accepted' || p.status === 'in_progress') out.push(HAND_IN[p.deliver]);
+  out.push(
+    'Rules for this session: work only on this task. Do not call wait_for_activity. End your reply when the step is done, or when the task waits for the user (you submitted a plan, a question needs their answer, or the work is in review).',
+  );
   return out.join('\n\n');
 }

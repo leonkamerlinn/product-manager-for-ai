@@ -1,6 +1,7 @@
 // REST API for the web UI.
 import express, { Router, type Request, type Response, type NextFunction } from 'express';
-import { DomainError, IMAGE_TYPES, MAX_IMAGE_BYTES, type ChangeEvent, type Domain } from './domain/tasks.ts';
+import { DomainError, IMAGE_TYPES, MAX_IMAGE_BYTES, type Domain } from './domain/tasks.ts';
+import { eventStream } from './events.ts';
 import type { MessageKind, TaskPage } from './domain/types.ts';
 import {
   buildHelperPrompt,
@@ -21,7 +22,7 @@ const HTTP_STATUS: Record<string, number> = {
   conflict: 412,
 };
 
-function id(req: Request, name = 'id'): number {
+export function id(req: Request, name = 'id'): number {
   const n = Number(req.params[name]);
   if (!Number.isInteger(n) || n <= 0) throw new DomainError('invalid_input', `Invalid ${name}.`);
   return n;
@@ -62,6 +63,7 @@ const SOURCE_LABEL: Record<ProblemSource, string> = {
   helper: 'the helper',
   'sign-in': 'sign-in',
   browser: 'the browser',
+  runner: 'the runner',
 };
 
 function taskBody(p: Problem): string {
@@ -141,7 +143,8 @@ export function apiRouter(domain: Domain, helper: HelperRunner, problems: Proble
 
   r.get('/projects', (_req, res) => {
     // With Claude's last call for each project, so its page can say whether Claude is working on it.
-    res.json(domain.listProjects().map((p) => ({ ...p, claude_last_call_at: problems.lastCallAt(p.name) })));
+    // And the runner that serves it, if one does, connected or not.
+    res.json(domain.listProjects().map((p) => ({ ...p, claude_last_call_at: problems.lastCallAt(p.name), runner: domain.runnerOf(p.name) })));
   });
 
   /** The home page: what waits for the user, in every project. */
@@ -188,6 +191,16 @@ export function apiRouter(domain: Domain, helper: HelperRunner, problems: Proble
   // Who runs the task: { agent_profile, model, effort_level }, each null for the runner's default.
   r.put('/tasks/:id/execution', (req, res) => {
     res.json({ execution: domain.setExecution(id(req), req.body) });
+  });
+
+  /** After the runner gave up on a task: let it try the step again. */
+  r.post('/tasks/:id/runtime/retry', (req, res) => {
+    res.json({ runtime: domain.retryRuntime(id(req)) });
+  });
+
+  /** The exact text the runner would pass to an agent for the task now, or why it starts none. */
+  r.get('/tasks/:id/runner-prompt', (req, res) => {
+    res.json(domain.runnerPrompt(id(req)));
   });
 
   // The task page has shown Claude's notes up to this one: the mark on the task's row goes.
@@ -344,25 +357,7 @@ export function apiRouter(domain: Domain, helper: HelperRunner, problems: Proble
   });
 
   // Live updates for the UI.
-  r.get('/events', (req, res) => {
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
-      Connection: 'keep-alive',
-    });
-    res.write(': connected\n\n');
-    const onChange = (e: ChangeEvent) => res.write(`data: ${JSON.stringify(e)}\n\n`);
-    // Problems are their own event type: only the header count and the Problems page reload on them.
-    const onProblems = () => res.write('data: {"type":"problems"}\n\n');
-    const ping = setInterval(() => res.write(': ping\n\n'), 25_000);
-    domain.events.on('change', onChange);
-    problems.events.on('problems', onProblems);
-    req.on('close', () => {
-      clearInterval(ping);
-      domain.events.off('change', onChange);
-      problems.events.off('problems', onProblems);
-    });
-  });
+  r.get('/events', eventStream(domain, problems));
 
   // ---------- the Problems page ----------
   r.get('/problems', (req, res) => {

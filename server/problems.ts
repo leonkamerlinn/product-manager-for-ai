@@ -6,7 +6,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { DomainError } from './domain/tasks.ts';
 
 export type ProblemLevel = 'error' | 'warning';
-export type ProblemSource = 'server' | 'claude' | 'helper' | 'sign-in' | 'browser';
+export type ProblemSource = 'server' | 'claude' | 'helper' | 'sign-in' | 'browser' | 'runner';
 export type ProblemFilter = 'open' | 'errors' | 'warnings' | 'resolved';
 export const PROBLEM_FILTERS: readonly ProblemFilter[] = ['open', 'errors', 'warnings', 'resolved'];
 
