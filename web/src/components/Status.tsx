@@ -1,5 +1,6 @@
-import { PRIORITIES, type Priority, type Status } from '../../../server/domain/types.ts';
+import { PRIORITIES, type Priority, type Runtime, type Status } from '../../../server/domain/types.ts';
 import { holdLabel, startsWhen, type RowHold } from '../hold.ts';
+import { runTag } from '../runnerLine.ts';
 
 interface StatusInfo {
   label: string;
@@ -38,6 +39,17 @@ export function ByClaudeTag() {
   return (
     <span className="by-claude" title="Claude filed this task">
       by Claude
+    </span>
+  );
+}
+
+/** An agent that the runner started is working on the task right now. */
+export function RunTag({ runtime }: { runtime: Runtime | null | undefined }) {
+  const label = runTag(runtime ?? null);
+  if (!label) return null;
+  return (
+    <span className="run-tag" title="The runner started an agent for this task, and it is working on it now.">
+      {label}
     </span>
   );
 }

@@ -6,11 +6,14 @@ import type {
   Attachment,
   ClaudeView,
   Comment,
+  ExecutionConfig,
   Hold,
   Kind,
   Message,
   MessageKind,
   ReplyImage,
+  RunnerInfo,
+  Runtime,
   Tag,
   Task,
   TaskDetail,
@@ -25,8 +28,14 @@ import type { HelperSection } from '../../server/helper.ts';
 
 export type { Preview, ProjectSummary, TaskSummary, Problem, ProblemFilter, ProblemSummary };
 
-/** A project in the top bar: its counts, and when Claude last called for it (ISO, null if never). */
-export type ProjectInfo = ProjectSummary & { claude_last_call_at: string | null };
+/**
+ * A project in the top bar: its counts, when Claude last called for it (ISO, null if never), and the
+ * runner that serves it (null when none ever did).
+ */
+export type ProjectInfo = ProjectSummary & { claude_last_call_at: string | null; runner: RunnerInfo | null };
+
+/** The text the runner would pass to an agent for a task now, or why it starts none. */
+export type RunnerPrompt = { text: string; key: string } | { text: null; reason: string };
 
 export { ApiError };
 
@@ -106,6 +115,11 @@ export const api = {
     call<Task>('POST', '/tasks', t),
   setTags: (id: number, tags: Tag[]) => call<{ tags: Tag[] }>('PUT', `/tasks/${id}/tags`, { tags }),
   setPriority: (id: number, priority: Priority) => call<{ priority: Priority }>('PUT', `/tasks/${id}/priority`, { priority }),
+  /** Who runs the task, with which model and effort; each null for the runner's default. */
+  setExecution: (id: number, execution: ExecutionConfig) => call<{ execution: ExecutionConfig }>('PUT', `/tasks/${id}/execution`, execution),
+  /** After the runner gave up on a task: let it try the step again. */
+  retryRun: (id: number) => call<{ runtime: Runtime }>('POST', `/tasks/${id}/runtime/retry`),
+  runnerPrompt: (id: number) => call<RunnerPrompt>('GET', `/tasks/${id}/runner-prompt`),
   /** States the task's whole hold; with no day and no tasks it is cleared. */
   setHold: (id: number, hold: { not_before: string | null; waits_for: number[] }) => call<{ hold: Hold | null }>('PUT', `/tasks/${id}/hold`, hold),
   /** The task page shows Claude's notes up to this one, so the mark on the task's row goes. */

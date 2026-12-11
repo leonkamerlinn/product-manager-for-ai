@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api, useLoad, type TaskSummary } from '../api.ts';
 import { go, href } from '../App.tsx';
 import { areaOf } from '../areas.ts';
-import { ByClaudeTag, HoldTag, KindTag, NoteMark, PriorityTag, StatusBadge } from '../components/Status.tsx';
+import { ByClaudeTag, HoldTag, KindTag, NoteMark, PriorityTag, RunTag, StatusBadge } from '../components/Status.tsx';
 import { byPriority } from '../priority.ts';
 import { TagList } from '../components/Tags.tsx';
 import { BranchTag, PrLink } from '../components/Git.tsx';
@@ -321,6 +321,7 @@ export function TaskList({ project }: { project: string }) {
                       <PriorityTag priority={t.priority} />
                       <TagList tags={t.tags} />
                       {t.by_claude ? <ByClaudeTag /> : null}
+                      <RunTag runtime={t.runtime} />
                       {t.hold && <HoldTag hold={t.hold} />}
                       {t.new_note && <NoteMark />}
                       {t.branch && <BranchTag branch={t.branch} />}

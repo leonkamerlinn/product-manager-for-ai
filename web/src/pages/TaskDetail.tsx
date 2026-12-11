@@ -1,7 +1,7 @@
 import { useContext, useEffect, useRef, useState } from 'react';
-import { api, fileUrl, useLoad } from '../api.ts';
+import { api, fileUrl, useLoad, type RunnerPrompt } from '../api.ts';
 import { go, href } from '../App.tsx';
-import { ByClaudeTag, HoldTag, KindTag, PriorityPicker, PriorityTag, StatusBadge } from '../components/Status.tsx';
+import { ByClaudeTag, HoldTag, KindTag, PriorityPicker, PriorityTag, RunTag, StatusBadge } from '../components/Status.tsx';
 import { TagList, TagPicker, toggleTag } from '../components/Tags.tsx';
 import { Markdown, when } from '../components/Markdown.tsx';
 import { QuestionCard } from '../components/QuestionCard.tsx';
@@ -9,7 +9,7 @@ import { SectionHelper } from '../components/HelperPanel.tsx';
 import { pendingCheck, ReplyPanel, useReply } from '../components/ReplyPanel.tsx';
 import { ReplyBar } from '../components/ReplyBar.tsx';
 import { ClaudePresence } from '../components/Presence.tsx';
-import { AutoDoneInfo, DraftInfo, FillAnswersInfo, HoldInfo, PriorityInfo } from '../components/Explanations.tsx';
+import { AutoDoneInfo, DraftInfo, ExecutionInfo, FillAnswersInfo, HoldInfo, PriorityInfo, RunnerInfo } from '../components/Explanations.tsx';
 import { Comments, useCommentDraft } from '../components/Comments.tsx';
 import { ImageStrip } from '../components/ImageStrip.tsx';
 import { useImageViewer } from '../components/ImageViewer.tsx';
@@ -24,8 +24,26 @@ import { canReopen, justReopened, reopenEffect } from '../reopen.ts';
 import { elsewhereLine } from '../inbox.ts';
 import { taskNotes, unseenNote } from '../notes.ts';
 import { blockingOf, closedBlockers, parseTaskNumbers, startsWhen } from '../hold.ts';
-import { ProjectsContext } from '../projects.ts';
-import type { ClaudeView, Hold, MessageKind, Priority, RelatedTask, RevisionDetail, Status, Tag, TaskDetail, TaskPage } from '../../../server/domain/types.ts';
+import { ProjectsContext, useProjectInfo } from '../projects.ts';
+import {
+  AGENT_MODELS,
+  EFFORT_LEVELS,
+  type AgentModel,
+  type AgentProfile,
+  type ClaudeView,
+  type EffortLevel,
+  type ExecutionConfig,
+  type Hold,
+  type MessageKind,
+  type Priority,
+  type RelatedTask,
+  type RevisionDetail,
+  type Runtime,
+  type Status,
+  type Tag,
+  type TaskDetail,
+  type TaskPage,
+} from '../../../server/domain/types.ts';
 
 function explain(d: TaskDetail): string {
   // A closed task that was just reopened is back where it was; say that it is back.
@@ -237,6 +255,176 @@ function PriorityEditor({ taskId, priority }: { taskId: number; priority: Priori
       <PriorityInfo />
       {error && <p className="error">{error}</p>}
     </div>
+  );
+}
+
+const RUN_BY: [AgentProfile | '', string][] = [
+  ['', "Runner's default"],
+  ['claude', 'claude'],
+  ['claude2', 'claude2'],
+  ['manual', 'Me by hand'],
+];
+
+/** Who runs the task, and with which model and effort. It changes who picks the task up, never the flow. */
+function ExecutionEditor({ taskId, execution }: { taskId: number; execution: ExecutionConfig }) {
+  const [value, setValue] = useState(execution);
+  const busy = useRef(false);
+  const [error, setError] = useState<string | null>(null);
+  // The server's value when it changes, except while a save is on its way (as in PriorityEditor).
+  useEffect(() => {
+    if (!busy.current) setValue(execution);
+  }, [execution.agent_profile, execution.model, execution.effort_level]);
+
+  async function change(patch: Partial<ExecutionConfig>) {
+    if (busy.current) return;
+    busy.current = true;
+    const before = value;
+    const next = { ...value, ...patch };
+    setValue(next);
+    setError(null);
+    try {
+      setValue((await api.setExecution(taskId, next)).execution);
+    } catch (e) {
+      setValue(before);
+      setError((e as Error).message);
+    } finally {
+      busy.current = false;
+    }
+  }
+
+  return (
+    <div className="exec-editor">
+      <label>
+        <span className="muted small">Run by</span>
+        <select value={value.agent_profile ?? ''} onChange={(e) => void change({ agent_profile: (e.target.value || null) as AgentProfile | null })}>
+          {RUN_BY.map(([key, label]) => (
+            <option key={key} value={key}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </label>
+      {/* A session started by hand runs with its own settings. */}
+      {value.agent_profile !== 'manual' && (
+        <>
+          <label>
+            <span className="muted small">Model</span>
+            <select value={value.model ?? ''} onChange={(e) => void change({ model: (e.target.value || null) as AgentModel | null })}>
+              <option value="">Default</option>
+              {AGENT_MODELS.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <span className="muted small">Effort</span>
+            <select value={value.effort_level ?? ''} onChange={(e) => void change({ effort_level: (e.target.value || null) as EffortLevel | null })}>
+              <option value="">Default</option>
+              {EFFORT_LEVELS.map((l) => (
+                <option key={l} value={l}>
+                  {l}
+                </option>
+              ))}
+            </select>
+          </label>
+        </>
+      )}
+      <ExecutionInfo />
+      {error && <p className="error">{error}</p>}
+    </div>
+  );
+}
+
+/** What the runner last said about the task when no agent is working on it: it gave up, or it waits. */
+function RunNotice({ taskId, runtime }: { taskId: number; runtime: Runtime }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const runner = runtime.host ? `The runner on ${runtime.host}` : 'The runner';
+
+  async function retry() {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.retryRun(taskId);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (runtime.state === 'gave_up') {
+    return (
+      <div className="callout run-gave-up">
+        <p>
+          <strong className="callout-who">Runner</strong>
+          {runner} stopped trying this step after {runtime.attempts} {runtime.attempts === 1 ? 'attempt' : 'attempts'}.
+          {runtime.detail ? ' The last error:' : ''}
+        </p>
+        {runtime.detail && <pre className="run-detail">{runtime.detail}</pre>}
+        <div className="run-actions">
+          <button type="button" className="button" disabled={busy} onClick={() => void retry()}>
+            Try again
+          </button>
+          <RunnerInfo />
+        </div>
+        {error && <p className="error">{error}</p>}
+      </div>
+    );
+  }
+  if (runtime.state !== 'running' && runtime.detail) {
+    return (
+      <p className="run-wait muted small">
+        {runner}: {runtime.detail}
+      </p>
+    );
+  }
+  return null;
+}
+
+/** The exact text the runner starts an agent with for the task's next step, read when the block is opened. */
+function RunnerPromptView({ taskId, stamp }: { taskId: number; stamp: string }) {
+  const [open, setOpen] = useState(false);
+  const [prompt, setPrompt] = useState<RunnerPrompt | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  // Read again whenever the task changes while the block is open: the text follows the task's step.
+  useEffect(() => {
+    if (!open) return;
+    let current = true;
+    api.runnerPrompt(taskId).then(
+      (p) => {
+        if (!current) return;
+        setPrompt(p);
+        setError(null);
+      },
+      (e: Error) => current && setError(e.message),
+    );
+    return () => {
+      current = false;
+    };
+  }, [open, taskId, stamp]);
+
+  return (
+    <details className="block claude-view" onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
+      <summary>What the runner tells the agent</summary>
+      {error ? (
+        <p className="error">{error}</p>
+      ) : !prompt ? (
+        <p className="muted">Loading…</p>
+      ) : prompt.text === null ? (
+        <p className="muted">{prompt.reason}</p>
+      ) : (
+        <>
+          <p className="muted small">
+            The whole text the runner starts an agent with for this step. Everything else the agent reads comes from Plan desk's tools: see What
+            Claude sees. <RunnerInfo />
+          </p>
+          <pre className="outbox-text">{prompt.text}</pre>
+        </>
+      )}
+    </details>
   );
 }
 
@@ -630,6 +818,10 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
   // While you review, and after: what Claude did comes right after the description, not under the plan.
   const summaryOnTop = task.status === 'needs_review' || task.status === 'done' ? reviewSummary : undefined;
   const who = turn(task, !!pendingCheck(d));
+  // The runner's controls show once a runner has served the project, or when the task already says who runs it.
+  const runnerKnown = !!useProjectInfo(d.project.name)?.runner;
+  const executionSet = !!(d.execution.agent_profile || d.execution.model || d.execution.effort_level);
+  const live = task.status !== 'done' && task.status !== 'closed';
   // Until the project's tasks have loaded, this task is the one known to be with Claude.
   const withClaude = siblings ? siblings.filter(waitsForClaude).length : 1;
   const planOpen = planToggle?.status === task.status ? planToggle.open : task.status === 'planning' || task.status === 'waiting_for_me';
@@ -701,6 +893,7 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
             {d.by_claude && <ByClaudeTag />}
             <span className="muted">#{task.id}</span>
             <StatusBadge status={task.status} released={!!task.released} testing={testing} checking={!!pendingCheck(d)} />
+            <RunTag runtime={d.runtime} />
           </div>
           <h1>{task.title}</h1>
           {/* What the task needs, and from whom: amber when it is your turn. */}
@@ -716,9 +909,11 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
               </button>
             )}
           </div>
+          {live && d.runtime && <RunNotice taskId={task.id} runtime={d.runtime} />}
           <div className="task-meta">
             <TagEditor taskId={task.id} tags={d.tags} />
             <PriorityEditor taskId={task.id} priority={d.priority} />
+            {live && (runnerKnown || executionSet) && <ExecutionEditor taskId={task.id} execution={d.execution} />}
             {HOLDABLE.includes(task.status) && <HoldEditor taskId={task.id} hold={d.hold} />}
             {/* Closing Claude's draft (rather than deleting it) keeps it in Claude's list, so it isn't filed again. */}
             {canClose && <CloseTask taskId={task.id} />}
@@ -931,6 +1126,8 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
             )}
           </details>
         )}
+
+        {live && runnerKnown && (task.status !== 'draft' || !!task.released) && <RunnerPromptView taskId={task.id} stamp={`${task.updated_at} ${d.execution.agent_profile} ${d.runtime?.updated_at}`} />}
       </div>
 
       <aside className="task-side">
