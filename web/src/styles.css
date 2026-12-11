@@ -411,6 +411,25 @@ textarea:focus {
   color: var(--claude);
   white-space: nowrap;
 }
+/* An agent the runner started is working on the task now. */
+.run-tag {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--go);
+  white-space: nowrap;
+}
+.run-tag::before {
+  content: '';
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  transform: translateY(-1px);
+}
 /* Claude won't start building the task yet. Quiet: nothing is asked of anyone. A long reason is cut;
    the whole of it is in the title and on the task's page. */
 .hold-tag {
@@ -1149,6 +1168,60 @@ textarea:focus {
 }
 .task-meta .prio-editor {
   margin: 0;
+}
+/* Who runs the task: three small pickers on the same line as the priority. */
+.exec-editor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+.exec-editor label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.exec-editor select {
+  width: auto;
+  max-width: 100%;
+  padding: 3px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.85rem;
+}
+.exec-editor .error {
+  flex-basis: 100%;
+  margin: 0;
+}
+/* The runner stopped trying: something for you to look at, with what went wrong. */
+.run-gave-up {
+  background: var(--danger-soft);
+  border-color: var(--danger-soft);
+}
+.run-gave-up .callout-who {
+  color: var(--danger);
+}
+.run-detail {
+  margin: 0;
+  max-width: 100%;
+  max-height: 12em;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+.run-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.run-wait {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 .task-meta .tag-editor:has(.tag-picker) {
   flex-basis: 100%;

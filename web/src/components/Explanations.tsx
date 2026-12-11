@@ -85,6 +85,27 @@ export function PriorityInfo() {
   );
 }
 
+export function ExecutionInfo() {
+  return (
+    <Info about="Run by, Model and Effort">
+      <InfoItem name="Run by">
+        A runner on your Mac starts Claude for this task by itself. Runner's default leaves the choice of account to the runner; claude and
+        claude2 are the Claude accounts on that Mac. Me by hand keeps the runner away from this task: you run /pm:work in a terminal.
+      </InfoItem>
+      <InfoItem name="Model and Effort">What the runner starts Claude with for this task. Default leaves both to that account's own settings.</InfoItem>
+    </Info>
+  );
+}
+
+export function RunnerInfo() {
+  return (
+    <Info about="The runner">
+      A program on your Mac. For each step that waits for Claude it starts an agent in a folder of its own for the task, with the text shown
+      here. It accepts no plan, answers no question and merges nothing: finished work comes to you as a pull request.
+    </Info>
+  );
+}
+
 export function HoldInfo() {
   return (
     <Info about="Hold">

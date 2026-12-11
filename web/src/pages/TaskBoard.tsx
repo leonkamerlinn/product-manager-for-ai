@@ -4,7 +4,7 @@ import { href } from '../App.tsx';
 import { BOARD_COLUMNS, boardColumn } from '../board.ts';
 import { keepNoted } from '../notes.ts';
 import { recentFirst } from '../listFilters.ts';
-import { ByClaudeTag, HoldTag, KindTag, NoteMark, PriorityTag, StatusBadge } from '../components/Status.tsx';
+import { ByClaudeTag, HoldTag, KindTag, NoteMark, PriorityTag, RunTag, StatusBadge } from '../components/Status.tsx';
 import { TagList } from '../components/Tags.tsx';
 import { PrLink } from '../components/Git.tsx';
 import { SendAllInfo } from '../components/Explanations.tsx';
@@ -97,6 +97,7 @@ function Card({ t }: { t: TaskSummary }) {
         <KindTag kind={t.kind} />
         <span className="muted small">#{t.id}</span>
         <PriorityTag priority={t.priority} />
+        <RunTag runtime={t.runtime} />
         <StatusBadge status={t.status} released={!!t.released} testing={t.test_step_count > 0} checking={t.checking} />
       </div>
       <a className="card-title row-link" href={href.task(t.id)}>
