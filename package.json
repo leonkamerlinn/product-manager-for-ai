@@ -11,7 +11,8 @@
     "build": "vite build",
     "start": "vite build && node --disable-warning=ExperimentalWarning server/index.ts",
     "test": "node --disable-warning=ExperimentalWarning --test --test-concurrency=1 \"tests/**/*.test.ts\"",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "runner": "node --disable-warning=ExperimentalWarning runner/index.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

@@ -1,0 +1,137 @@
+// One worktree per task, on the task's own branch, cut from the newest default branch.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { baseRef, branchFor, deliveryOf, ensureWorktree, slug, worktreePath } from '../runner/worktree.ts';
+import { commit, isolateGit, makeRepo, makeRepoWithRemote, pushFromElsewhere, sh, tmp } from './support/git.ts';
+
+isolateGit();
+
+const ask = (home: string, repoPath: string, more: Partial<Parameters<typeof ensureWorktree>[0]> = {}) =>
+  ensureWorktree({ home, project: 'alpha', repoPath, taskId: 12, title: 'Add CSV export', recordedBranch: null, ...more });
+
+test('slug on emoji, slashes, 300 characters and an empty result', () => {
+  assert.equal(slug('Add CSV export'), 'add-csv-export');
+  assert.equal(slug('Fix 🚀 the login/logout flow!'), 'fix-the-login-logout-flow');
+  assert.equal(slug('feature/auth\\..//weird name.lock'), 'feature-auth-weird-name-lock');
+  assert.equal(slug('  --Leading and trailing--  '), 'leading-and-trailing');
+  assert.equal(slug('Dodaj izvoz: šđčćž ÀÉÎ ß'), 'dodaj-izvoz-sdjccz-aei-ss');
+  assert.equal(slug('a'.repeat(300)), 'a'.repeat(40));
+  const long = slug('word '.repeat(60));
+  assert.ok(long.length <= 40 && !long.endsWith('-') && long.startsWith('word-word'), long);
+  for (const nothing of ['', '🚀🚀🚀', '///', '...', '日本語のタイトル', '@{}']) assert.equal(slug(nothing), '', nothing);
+  assert.equal(slug('@{-1}'), '1');
+
+  assert.equal(branchFor(12, 'Add CSV export'), 'pm/12-add-csv-export');
+  assert.equal(branchFor(7, '🚀🚀'), 'pm/7');
+  assert.equal(branchFor(7, 'x'.repeat(300)), `pm/7-${'x'.repeat(40)}`);
+  // Whatever the title, git takes the name.
+  const repo = makeRepo();
+  for (const title of ['HEAD', '.lock', 'a..b', 'x~1^2:3', 'ends.', '-dash', 'spa ce', '@', 'feature/x.lock/y', '\u0000\u007f']) {
+    sh(repo, 'check-ref-format', '--branch', branchFor(3, title));
+  }
+});
+
+test("a new worktree is on pm/<id>-<slug>, cut from the remote's default branch after a fetch, with no upstream", async () => {
+  const { repo, remote } = makeRepoWithRemote();
+  const home = tmp('home');
+  const before = sh(repo, 'rev-parse', 'HEAD');
+  // The remote moved on since this clone last fetched.
+  const newest = pushFromElsewhere(remote, 'main', 'newer.txt');
+  assert.notEqual(sh(repo, 'rev-parse', 'origin/main'), newest);
+
+  const w = await ask(home, repo);
+  assert.deepEqual(w, { path: join(home, 'worktrees', 'alpha', 'task-12'), branch: 'pm/12-add-csv-export', created: true });
+  assert.equal(w.path, worktreePath(home, 'alpha', 12));
+  assert.equal(sh(w.path, 'rev-parse', '--abbrev-ref', 'HEAD'), 'pm/12-add-csv-export');
+  assert.equal(sh(w.path, 'rev-parse', 'HEAD'), newest, 'cut from what the remote has now');
+  // No upstream: a plain `git push` must not aim at the default branch.
+  assert.throws(() => sh(w.path, 'rev-parse', '--abbrev-ref', '@{upstream}'));
+  // The user's own checkout was not touched.
+  assert.equal(sh(repo, 'rev-parse', 'HEAD'), before);
+  assert.equal(sh(repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  assert.equal(sh(repo, 'status', '--porcelain'), '');
+
+  // A default branch by another name.
+  const trunk = makeRepoWithRemote('trunk');
+  assert.equal(await baseRef(trunk.repo), 'origin/trunk');
+  const t = await ask(tmp('home'), trunk.repo, { taskId: 3, title: '🚀' });
+  assert.equal(t.branch, 'pm/3');
+  assert.equal(sh(t.path, 'rev-parse', 'HEAD'), sh(trunk.repo, 'rev-parse', 'origin/trunk'));
+});
+
+test('a second call returns the same worktree', async () => {
+  const { repo } = makeRepoWithRemote();
+  const home = tmp('home');
+  const first = await ask(home, repo);
+  const mine = commit(first.path, 'work.txt', 'work\n');
+  // The title changed since: the worktree and its branch stay.
+  const again = await ask(home, repo, { title: 'Export reports as CSV' });
+  assert.deepEqual(again, { ...first, created: false });
+  assert.equal(sh(first.path, 'rev-parse', 'HEAD'), mine, 'the work in it is as it was');
+  // Two tasks of one repository, asked for together.
+  const [a, b] = await Promise.all([ask(home, repo, { taskId: 20, title: 'One' }), ask(home, repo, { taskId: 21, title: 'Two' })]);
+  assert.deepEqual([a.branch, b.branch], ['pm/20-one', 'pm/21-two']);
+  assert.ok(existsSync(a.path) && existsSync(b.path));
+});
+
+test('a worktree folder removed by hand is made again, on the branch it had', async () => {
+  const { repo } = makeRepoWithRemote();
+  const home = tmp('home');
+  const first = await ask(home, repo);
+  const mine = commit(first.path, 'work.txt', 'work\n');
+  rmSync(first.path, { recursive: true, force: true });
+  const again = await ask(home, repo, { title: 'Another title by now' });
+  assert.deepEqual(again, { ...first, created: true });
+  assert.equal(sh(again.path, 'rev-parse', 'HEAD'), mine, 'the commits on the branch are still there');
+});
+
+test('a recorded branch that exists and is free is used; one checked out elsewhere is not', async () => {
+  const { repo } = makeRepoWithRemote();
+  const home = tmp('home');
+  sh(repo, 'branch', 'feature/handmade');
+  const used = await ask(home, repo, { taskId: 30, recordedBranch: 'feature/handmade' });
+  assert.equal(used.branch, 'feature/handmade');
+  assert.equal(sh(used.path, 'rev-parse', '--abbrev-ref', 'HEAD'), 'feature/handmade');
+
+  // `main` is checked out in the user's own folder: git would refuse, and the user's branch is not the task's.
+  const other = await ask(home, repo, { taskId: 31, title: 'Second', recordedBranch: 'main' });
+  assert.equal(other.branch, 'pm/31-second');
+  // A branch that another task's worktree has.
+  const third = await ask(home, repo, { taskId: 32, title: 'Third', recordedBranch: 'feature/handmade' });
+  assert.equal(third.branch, 'pm/32-third');
+  // One that does not exist, and one that is no branch name at all.
+  assert.equal((await ask(home, repo, { taskId: 33, title: 'Fourth', recordedBranch: 'never/made' })).branch, 'pm/33-fourth');
+  assert.equal((await ask(home, repo, { taskId: 34, title: 'Fifth', recordedBranch: '--force' })).branch, 'pm/34-fifth');
+  // The default branch is never a task's branch, even when no folder has it checked out.
+  sh(repo, 'checkout', '-q', '-b', 'side');
+  assert.equal((await ask(home, repo, { taskId: 35, title: 'Sixth', recordedBranch: 'main' })).branch, 'pm/35-sixth');
+});
+
+test('a repository without a remote uses its local default branch', async () => {
+  const repo = makeRepo('main');
+  const tip = sh(repo, 'rev-parse', 'main');
+  // The user is on another branch right now, with a commit of their own.
+  sh(repo, 'checkout', '-q', '-b', 'side');
+  commit(repo, 'side.txt', 'side\n');
+  assert.equal(await baseRef(repo), 'main');
+  const w = await ask(tmp('home'), repo);
+  assert.equal(w.branch, 'pm/12-add-csv-export');
+  assert.equal(sh(w.path, 'rev-parse', 'HEAD'), tip);
+  assert.equal(await deliveryOf(repo), 'branch');
+
+  assert.equal(await baseRef(makeRepo('master')), 'master');
+  assert.equal(await baseRef(makeRepo('develop')), 'develop', 'neither main nor master: the branch the repository is on');
+});
+
+test('delivery is by pull request only for a GitHub remote', async () => {
+  const { repo } = makeRepoWithRemote();
+  assert.equal(await deliveryOf(repo), 'branch', 'a remote that is a folder');
+  sh(repo, 'remote', 'set-url', 'origin', 'git@github.com:someone/alpha.git');
+  assert.equal(await deliveryOf(repo), 'pr');
+  sh(repo, 'remote', 'set-url', 'origin', 'https://github.com/someone/alpha');
+  assert.equal(await deliveryOf(repo), 'pr');
+  sh(repo, 'remote', 'set-url', 'origin', 'https://gitlab.com/someone/github.com-mirror');
+  assert.equal(await deliveryOf(repo), 'branch');
+});

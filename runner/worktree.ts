@@ -1,0 +1,181 @@
+// A git worktree for each task: its own folder under the runner's home and its own branch, so an
+// agent never works in the user's checkout, and two agents never work in one folder.
+import { execFile } from 'node:child_process';
+import { existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { withRepoLock } from './lock.ts';
+
+/** Well under the ten minutes after which a repository's lock is taken over. */
+const FETCH_TIMEOUT_MS = 5 * 60_000;
+const GIT_TIMEOUT_MS = 60_000;
+/** Another git in the same repository (an agent committing) holds one of git's own locks for a moment. */
+const GIT_BUSY = /\.lock': File exists|Unable to create '.*\.lock'|cannot lock ref|could not lock config file/i;
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function once(cwd: string, args: string[], timeoutMs: number): Promise<string> {
+  return new Promise((done, fail) => {
+    execFile(
+      'git',
+      args,
+      { cwd, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' } },
+      (error, stdout, stderr) => {
+        if (!error) return done(stdout.trim());
+        const said = (stderr || error.message).trim();
+        fail(new Error(error.killed ? `git ${args[0]} took longer than ${Math.round(timeoutMs / 1000)} s in ${cwd}.` : `git ${args.join(' ')} failed in ${cwd}: ${said}`));
+      },
+    );
+  });
+}
+
+/** Runs git in a folder and gives what it printed. Tries again for a moment while another git holds a lock. */
+export async function git(cwd: string, args: string[], opts: { timeoutMs?: number } = {}): Promise<string> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await once(cwd, args, opts.timeoutMs ?? GIT_TIMEOUT_MS);
+    } catch (e) {
+      if (attempt >= 5 || !GIT_BUSY.test((e as Error).message)) throw e;
+      await sleep(200 * attempt);
+    }
+  }
+}
+
+const tryGit = (cwd: string, args: string[]) => git(cwd, args).catch(() => null);
+const refExists = async (repo: string, ref: string) => (await tryGit(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])) !== null;
+const hasOrigin = async (repo: string) => (await tryGit(repo, ['remote', 'get-url', 'origin'])) !== null;
+
+const LETTERS: Record<string, string> = { đ: 'dj', ß: 'ss', æ: 'ae', ø: 'o', ł: 'l' };
+
+/** A title as part of a branch name: lowercase letters, digits and dashes, 40 at most. '' when nothing is left. */
+export function slug(title: string): string {
+  return title
+    .toLowerCase()
+    .replace(/[đßæøł]/g, (c) => LETTERS[c])
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40)
+    .replace(/-+$/, '');
+}
+
+/** The branch the runner makes for a task. */
+export function branchFor(taskId: number, title: string): string {
+  const s = slug(title);
+  return s ? `pm/${taskId}-${s}` : `pm/${taskId}`;
+}
+
+export function worktreePath(home: string, project: string, taskId: number): string {
+  const folder = project.replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '_') || '_';
+  return join(home, 'worktrees', folder, `task-${taskId}`);
+}
+
+/**
+ * What a task's branch is cut from: the default branch of the remote `origin` (as `origin/<name>`),
+ * or, without that remote, the repository's own default branch.
+ */
+export async function baseRef(repoPath: string): Promise<string> {
+  if (await hasOrigin(repoPath)) {
+    const head = await tryGit(repoPath, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD']);
+    if (head && (await refExists(repoPath, `refs/remotes/${head}`))) return head;
+    // No origin/HEAD here (the remote was added by hand): the remote says which one it is.
+    const said = await tryGit(repoPath, ['ls-remote', '--symref', 'origin', 'HEAD']);
+    const named = said?.match(/^ref: refs\/heads\/(\S+)\s+HEAD/m)?.[1];
+    for (const name of [named, 'main', 'master']) {
+      if (name && (await refExists(repoPath, `refs/remotes/origin/${name}`))) return `origin/${name}`;
+    }
+  }
+  for (const name of ['main', 'master']) if (await refExists(repoPath, `refs/heads/${name}`)) return name;
+  const current = await tryGit(repoPath, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  if (current && (await refExists(repoPath, `refs/heads/${current}`))) return current;
+  throw new Error(`${repoPath} has no default branch to start a task from.`);
+}
+
+/** `pr` when the repository's remote is on GitHub; otherwise `branch`: nothing is pushed. */
+export async function deliveryOf(repoPath: string): Promise<'pr' | 'branch'> {
+  const url = await tryGit(repoPath, ['remote', 'get-url', 'origin']);
+  return url && /^(https?:\/\/|ssh:\/\/)?([^@/\s]+@)?github\.com[:/]/.test(url) ? 'pr' : 'branch';
+}
+
+const real = (path: string) => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+};
+
+/** The repository's worktrees: where each one is and which branch it is on (null: on no branch). */
+async function worktrees(repoPath: string): Promise<{ path: string; branch: string | null }[]> {
+  const out = await git(repoPath, ['worktree', 'list', '--porcelain']);
+  return out
+    .split(/\n\n+/)
+    .filter(Boolean)
+    .map((block) => ({
+      path: real(block.match(/^worktree (.+)$/m)?.[1] ?? ''),
+      branch: block.match(/^branch refs\/heads\/(.+)$/m)?.[1] ?? null,
+    }));
+}
+
+export interface WorktreeRequest {
+  home: string;
+  project: string;
+  repoPath: string;
+  taskId: number;
+  title: string;
+  /** The branch Plan desk has on record for the task, if any. */
+  recordedBranch: string | null;
+}
+
+/**
+ * The task's worktree: made if it is not there yet. A new one is on the branch Plan desk has on
+ * record when that branch exists and no other worktree has it, else on a branch of the task's own
+ * (`pm/<id>-<slug>`), cut from the default branch as the remote has it now. The branch is made
+ * with no upstream, so a plain `git push` cannot aim at the default branch.
+ */
+export async function ensureWorktree(req: WorktreeRequest): Promise<{ path: string; branch: string; created: boolean }> {
+  const { home, repoPath, taskId } = req;
+  const path = worktreePath(home, req.project, taskId);
+  return withRepoLock(home, repoPath, async () => {
+    // Forget worktrees whose folders are gone, or git refuses to make them again.
+    await git(repoPath, ['worktree', 'prune']);
+    const trees = await worktrees(repoPath);
+    const mine = existsSync(path) ? trees.find((t) => t.path === real(path)) : undefined;
+    if (mine) {
+      const branch = mine.branch ?? (await git(path, ['rev-parse', '--abbrev-ref', 'HEAD']));
+      return { path, branch, created: false };
+    }
+    mkdirSync(dirname(path), { recursive: true });
+    const taken = new Set(trees.map((t) => t.branch).filter((b): b is string => b !== null));
+    const remote = await hasOrigin(repoPath);
+    if (remote) await git(repoPath, ['fetch', '--quiet', 'origin'], { timeoutMs: FETCH_TIMEOUT_MS });
+
+    const onExisting = async (branch: string) => {
+      await git(repoPath, ['worktree', 'add', '--quiet', path, branch]);
+      return { path, branch, created: true };
+    };
+    const onNew = async (branch: string, from: string) => {
+      await git(repoPath, ['worktree', 'add', '--quiet', '--no-track', '-b', branch, path, from]);
+      return { path, branch, created: true };
+    };
+
+    // The branch on record is used when it can be. Never the default branch: work on it would not be the task's own.
+    const base = await baseRef(repoPath);
+    const recorded = req.recordedBranch;
+    if (recorded && recorded !== base.replace(/^origin\//, '') && !taken.has(recorded) && (await tryGit(repoPath, ['check-ref-format', '--branch', recorded])) === recorded) {
+      if (await refExists(repoPath, `refs/heads/${recorded}`)) return onExisting(recorded);
+      if (remote && (await refExists(repoPath, `refs/remotes/origin/${recorded}`))) return onNew(recorded, `origin/${recorded}`);
+    }
+    // A branch the runner made for this task before (its folder was removed since): the work on it goes on.
+    const earlier = (await git(repoPath, ['for-each-ref', '--format=%(refname:short)', `refs/heads/pm/${taskId}`, `refs/heads/pm/${taskId}-*`]))
+      .split('\n')
+      .filter(Boolean);
+    const free = earlier.find((b) => !taken.has(b));
+    if (free) return onExisting(free);
+
+    const wanted = branchFor(taskId, req.title);
+    let branch = wanted;
+    for (let n = 2; earlier.includes(branch); n++) branch = `${wanted}-${n}`;
+    return onNew(branch, base);
+  });
+}
