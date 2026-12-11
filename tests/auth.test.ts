@@ -83,6 +83,17 @@ async function authorize(clientId: string, challenge: string, password = PASSWOR
   return fetch(`${base}/oauth/approve`, form({ request: requestId, password, decision: 'allow' }));
 }
 
+/** What /mcp answers to a tools/list with this access token. */
+async function mcpStatus(accessToken: string): Promise<number> {
+  const r = await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${accessToken}` },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  });
+  await r.arrayBuffer();
+  return r.status;
+}
+
 async function token(data: Record<string, string>) {
   const r = await fetch(`${base}/token`, { ...form(data) });
   return { status: r.status, body: (await r.json()) as any };
@@ -146,10 +157,11 @@ test('the connector flow: register, consent with the password, PKCE token, MCP w
   assert.ok(tools.some((x) => x.name === 'wait_for_activity'));
   await mcp.close();
 
-  // Refresh rotates: the old refresh token stops working.
+  // Refresh rotates: once the new token is in use, the old refresh token stops working.
   const r1 = await token({ grant_type: 'refresh_token', client_id: clientId, refresh_token: t.body.refresh_token });
   assert.equal(r1.status, 200);
   assert.notEqual(r1.body.access_token, t.body.access_token);
+  assert.equal(await mcpStatus(r1.body.access_token), 200);
   const r2 = await token({ grant_type: 'refresh_token', client_id: clientId, refresh_token: t.body.refresh_token });
   assert.equal(r2.status, 400);
 
@@ -160,6 +172,69 @@ test('the connector flow: register, consent with the password, PKCE token, MCP w
     body: '{}',
   });
   assert.equal(forged.status, 401);
+});
+
+// ---------- a refresh whose answer was lost ----------
+
+/** A client that signed in: its id and first pair of tokens. */
+async function signedIn() {
+  const clientId = await register();
+  const { verifier, challenge } = pkce();
+  const ok = await authorize(clientId, challenge);
+  const code = new URL(ok.headers.get('location')!).searchParams.get('code')!;
+  const t = await token({ grant_type: 'authorization_code', client_id: clientId, code, code_verifier: verifier, redirect_uri: CALLBACK });
+  assert.equal(t.status, 200);
+  const refresh = (refresh_token: string) => token({ grant_type: 'refresh_token', client_id: clientId, refresh_token });
+  return { clientId, first: t.body as { access_token: string; refresh_token: string }, refresh };
+}
+
+test('a refresh token used again within 60 seconds works and cancels the pair that was lost', async () => {
+  const { first, refresh } = await signedIn();
+  // The answer to this one never reached the client.
+  const lost = await refresh(first.refresh_token);
+  assert.equal(lost.status, 200);
+  // So it asks again with the token it still has.
+  const again = await refresh(first.refresh_token);
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  assert.notEqual(again.body.access_token, lost.body.access_token);
+  assert.notEqual(again.body.refresh_token, lost.body.refresh_token);
+
+  assert.equal(await mcpStatus(lost.body.access_token), 401, 'the pair nobody received is cancelled');
+  assert.equal((await refresh(lost.body.refresh_token)).status, 400);
+  assert.equal(await mcpStatus(again.body.access_token), 200);
+  assert.equal((await refresh(first.refresh_token)).status, 400, 'the new token is in use: the old one is done');
+  assert.equal((await refresh(again.body.refresh_token)).status, 200, 'and the client goes on as usual');
+});
+
+test('once the new token was used, the old refresh token is refused', async () => {
+  // The new access token is used.
+  const a = await signedIn();
+  const a1 = await a.refresh(a.first.refresh_token);
+  assert.equal(await mcpStatus(a1.body.access_token), 200);
+  assert.equal((await a.refresh(a.first.refresh_token)).status, 400);
+  assert.equal(await mcpStatus(a1.body.access_token), 200, 'the pair in use is untouched');
+
+  // Or the new refresh token is.
+  const b = await signedIn();
+  const b1 = await b.refresh(b.first.refresh_token);
+  const b2 = await b.refresh(b1.body.refresh_token);
+  assert.equal(b2.status, 200);
+  assert.equal((await b.refresh(b.first.refresh_token)).status, 400);
+  assert.equal(await mcpStatus(b2.body.access_token), 200);
+});
+
+test('after 60 seconds the old refresh token is refused', async (t) => {
+  const { first, refresh } = await signedIn();
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const r1 = await refresh(first.refresh_token);
+  assert.equal(r1.status, 200);
+  t.mock.timers.tick(59_000);
+  const inTime = await refresh(first.refresh_token);
+  assert.equal(inTime.status, 200, 'still inside the minute');
+  // The second use did not start a new minute.
+  t.mock.timers.tick(2_000);
+  assert.equal((await refresh(first.refresh_token)).status, 400);
+  assert.equal(await mcpStatus(inTime.body.access_token), 200, 'the last pair issued is the one that works');
 });
 
 test('deny returns access_denied to the client', async () => {
