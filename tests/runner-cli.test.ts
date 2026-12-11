@@ -1,0 +1,270 @@
+// The runner's commands, each run as the process a person (or launchd) would start.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
+import { startServer } from '../server/app.ts';
+import type { RunnerInfo, TaskDetail } from '../server/domain/types.ts';
+import { createClient } from '../runner/client.ts';
+import { loadConfig, saveConfig, type RunnerConfig } from '../runner/config.ts';
+import { readStatus, writeStatus, type RunnerStatus } from '../runner/status.ts';
+import { isolateGit, makeRepo, makeRepoWithRemote, sh, tmp } from './support/git.ts';
+import { fakeClaudeCommand, until } from './support/runner.ts';
+
+isolateGit();
+
+const INDEX = join(import.meta.dirname, '..', 'runner', 'index.ts');
+
+/** Starts a command of the runner. `done` gives how it ended; `out` is what it printed so far. */
+function start(home: string, ...args: string[]) {
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', INDEX, ...args], {
+    env: { ...process.env, PLANDESK_HOME: home },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const got = { out: '', err: '' };
+  child.stdout.on('data', (c: Buffer) => (got.out += c));
+  child.stderr.on('data', (c: Buffer) => (got.err += c));
+  const done = new Promise<{ code: number | null; out: string; err: string }>((resolve) => child.on('close', (code) => resolve({ code, ...got })));
+  return { child, got, done };
+}
+const run = (home: string, ...args: string[]) => start(home, ...args).done;
+
+async function desk() {
+  const server = await startServer({ dataDir: tmp('data'), port: 0, helper: async () => ({ text: 'stub' }) });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const get = async (path: string) => (await fetch(base + path)).json() as Promise<any>;
+  return {
+    server,
+    base,
+    get,
+    runner: async () => ((await get('/api/projects')) as { name: string; runner: RunnerInfo | null }[]).find((p) => p.name === 'alpha')?.runner ?? null,
+    close: async () => {
+      server.closeAllConnections();
+      await new Promise((r) => server.close(r));
+    },
+  };
+}
+
+function configFor(base: string, repo: string, bin: string): RunnerConfig {
+  const fake = { command: fakeClaudeCommand(bin), permission_mode: 'auto' as const, mcp_server: 'pm', strict_mcp: false };
+  return { server: base, max_active_tasks: 2, default_profile: 'claude', paused: false, run_timeout_minutes: 120, drivers: { claude: fake, claude2: fake }, repos: { alpha: { path: repo } } };
+}
+
+test('add puts a repository in the config, named after its folder', async () => {
+  const home = tmp('home');
+  const { repo } = makeRepoWithRemote(); // …/work, with a remote that is a folder
+  mkdirSync(join(repo, 'src', 'deep'), { recursive: true });
+
+  const added = await run(home, 'add', join(repo, 'src', 'deep'));
+  assert.equal(added.code, 0, added.err);
+  assert.match(added.out, new RegExp(`Added "work" \\(${repo}\\)\\.`));
+  assert.match(added.out, /Its work stays on a branch here: nothing is pushed/);
+  assert.deepEqual(loadConfig(home).repos, { work: { path: repo } });
+
+  const again = await run(home, 'add', repo);
+  assert.equal(again.code, 0);
+  assert.match(again.out, /"work" is already in the config/);
+
+  // Another repository whose folder has the same name.
+  const other = makeRepoWithRemote().repo;
+  const clash = await run(home, 'add', other);
+  assert.equal(clash.code, 1);
+  assert.match(clash.err, /A repository named "work" is already in the config/);
+  assert.deepEqual(loadConfig(home).repos, { work: { path: repo } });
+
+  const github = makeRepo();
+  sh(github, 'remote', 'add', 'origin', 'git@github.com:someone/thing.git');
+  const pr = await run(home, 'add', github);
+  assert.equal(pr.code, 0, pr.err);
+  assert.match(pr.out, /Its work is handed in as a pull request on GitHub/);
+  // What else the file says is kept.
+  assert.equal(Object.keys(loadConfig(home).repos).length, 2);
+
+  const none = await run(home, 'add', tmp('plain'));
+  assert.equal(none.code, 1);
+  assert.match(none.err, /is not inside a git repository/);
+  const missing = await run(home, 'add');
+  assert.equal(missing.code, 1);
+  assert.match(missing.err, /Usage:/);
+});
+
+test('add leaves a broken config file alone', async () => {
+  const home = tmp('home');
+  writeFileSync(join(home, 'config.json'), '{ "max_active_tasks": "many" }');
+  const res = await run(home, 'add', makeRepo());
+  assert.equal(res.code, 1);
+  assert.match(res.err, /max_active_tasks must be a whole number from 1 to 64/);
+  assert.equal(readFileSync(join(home, 'config.json'), 'utf8'), '{ "max_active_tasks": "many" }');
+});
+
+test('status says when the runner is not running, and what it does when it is', async () => {
+  const home = tmp('home');
+  const off = await run(home, 'status');
+  assert.equal(off.code, 1);
+  assert.match(off.out, /The runner is not running\./);
+
+  const status: RunnerStatus = {
+    version: 1,
+    pid: process.pid,
+    runner_id: 'runner-test-0001',
+    host: 'test-mac',
+    runner_version: '0.1.0',
+    server: 'http://127.0.0.1:4317',
+    updated_at: new Date().toISOString(),
+    connection: 'connected',
+    connection_detail: '',
+    paused: false,
+    max_active_tasks: 2,
+    running: [{ task_id: 12, title: 'Add CSV export', project: 'alpha', profile: 'claude', step: 'claim', attempt: 2, started_at: new Date(Date.now() - 125_000).toISOString(), pid: 4250 }],
+    waiting: 1,
+    skipped: [{ task_id: 13, reason: 'The runner gave up on this step. Press Try again on the task.' }],
+    profiles: [
+      { name: 'claude', ok: true, detail: '2.1.341 (Claude Code)', limited_until: null },
+      { name: 'claude2', ok: false, detail: 'claude is not installed or not on the PATH.', limited_until: null },
+    ],
+    config_error: '/x/config.json is not valid JSON: Unexpected end of JSON input',
+    last_problem: { at: '2026-12-11T09:00:00.000Z', message: 'The runner stopped trying task #9.' },
+  };
+  writeStatus(home, status);
+  const on = await run(home, 'status');
+  assert.equal(on.code, 0, on.err);
+  assert.match(on.out, /The runner on test-mac is connected to http:\/\/127\.0\.0\.1:4317\./);
+  assert.match(on.out, /Running \(1 of 2\):\n  #12 Add CSV export \(alpha\): step claim with claude, attempt 2, for 2 min/);
+  assert.match(on.out, /Waiting \(1\):\n  #13: The runner gave up on this step\. Press Try again on the task\./);
+  assert.match(on.out, /claude: ok, 2\.1\.341 \(Claude Code\)/);
+  assert.match(on.out, /claude2: not usable: claude is not installed or not on the PATH\./);
+  assert.match(on.out, /The config file is wrong, so the last good one is in use: \/x\/config\.json is not valid JSON/);
+  assert.match(on.out, /Last problem \(2026-12-11T09:00:00\.000Z\): The runner stopped trying task #9\./);
+
+  const json = await run(home, 'status', '--json');
+  assert.deepEqual(JSON.parse(json.out), status);
+
+  writeStatus(home, { ...status, connection: 'sign_in_needed', connection_detail: 'Token expired', paused: true, running: [], updated_at: new Date().toISOString() });
+  const signIn = await run(home, 'status');
+  assert.match(signIn.out, /The runner on test-mac needs a sign-in for http:\/\/127\.0\.0\.1:4317: Token expired/);
+  assert.match(signIn.out, /It is paused: it starts nothing\./);
+  assert.match(signIn.out, /Nothing is running\./);
+
+  // A file nobody has written for more than 90 seconds is a runner that is gone.
+  writeStatus(home, { ...status, updated_at: new Date(Date.now() - 91_000).toISOString() });
+  const stale = await run(home, 'status');
+  assert.equal(stale.code, 1);
+  assert.match(stale.out, /The runner is not running\./);
+});
+
+test('run says hello and keeps a status file; a signal stops it cleanly; a second one is refused', async () => {
+  const d = await desk();
+  const home = tmp('home');
+  saveConfig(home, configFor(d.base, makeRepoWithRemote().repo, tmp('bin')));
+  const first = start(home, 'run');
+  try {
+    const seen = await until(async () => ((await d.runner())?.connected ? d.runner() : null), 'the hello');
+    const id = readFileSync(join(home, 'runner-id'), 'utf8').trim();
+    assert.equal(seen!.id, id);
+    assert.match(seen!.version, /^\d+\.\d+\.\d+/);
+    assert.deepEqual(seen!.projects, [{ name: 'alpha', deliver: 'branch' }]);
+    const status = await until(() => readStatus(home), 'the status file');
+    assert.equal(status.pid, first.child.pid);
+    assert.equal(status.connection, 'connected');
+    await until(() => /The runner is up/.test(first.got.out), 'the line that says it is up');
+
+    const second = await run(home, 'run');
+    assert.equal(second.code, 1);
+    assert.match(second.err, new RegExp(`A runner is already running here \\(process ${first.child.pid}\\)`));
+    assert.equal((await d.runner())!.connected, true, 'the refused one did not say it stops');
+
+    first.child.kill('SIGTERM');
+    const ended = await first.done;
+    assert.equal(ended.code, 0, ended.err);
+    assert.equal((await d.runner())!.connected, false);
+    assert.equal(existsSync(join(home, 'status.json')), false);
+  } finally {
+    first.child.kill('SIGKILL');
+    await d.close();
+  }
+});
+
+test('run with a broken config file stays up, says what is wrong, and goes on when the file is put right', async () => {
+  const d = await desk();
+  const home = tmp('home');
+  writeFileSync(join(home, 'config.json'), '{ "server": ');
+  const proc = start(home, 'run');
+  try {
+    const status = await until(() => readStatus(home), 'the status file');
+    assert.match(status.config_error!, /config\.json is not valid JSON/);
+    assert.equal(status.connection, 'reconnecting');
+    assert.equal(proc.child.exitCode, null, 'it did not exit');
+    assert.equal(await d.runner(), null, 'nothing was said to any Plan desk meanwhile');
+
+    saveConfig(home, configFor(d.base, makeRepoWithRemote().repo, tmp('bin')));
+    await until(async () => (await d.runner())?.connected, 'the hello, once the file is right');
+    await until(() => readStatus(home)?.config_error === null && readStatus(home)?.connection === 'connected', 'the status to say so');
+
+    proc.child.kill('SIGINT');
+    assert.equal((await proc.done).code, 0);
+    assert.equal((await d.runner())!.connected, false);
+  } finally {
+    proc.child.kill('SIGKILL');
+    await d.close();
+  }
+});
+
+test('run that never gets a good config file still stops cleanly', async () => {
+  const home = tmp('home');
+  writeFileSync(join(home, 'config.json'), '[]');
+  const proc = start(home, 'run');
+  try {
+    const status = await until(() => readStatus(home), 'the status file');
+    assert.match(status.config_error!, /must hold one JSON object/);
+    proc.child.kill('SIGTERM');
+    assert.equal((await proc.done).code, 0);
+    assert.equal(existsSync(join(home, 'status.json')), false);
+  } finally {
+    proc.child.kill('SIGKILL');
+  }
+});
+
+test('retry starts a step the runner gave up on', async () => {
+  const d = await desk();
+  const home = tmp('home');
+  saveConfig(home, configFor(d.base, makeRepoWithRemote().repo, tmp('bin')));
+  writeFileSync(join(home, 'runner-id'), 'runner-test-0001\n');
+  try {
+    const client = createClient({ server: d.base });
+    await client.hello({ id: 'runner-test-0001', host: 'test-mac', version: '0.1.0', projects: [{ name: 'alpha', deliver: 'branch' }], drivers: [], max_active_tasks: 2, running: 0, paused: false });
+    const made = await fetch(`${d.base}/api/tasks`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ project: 'alpha', kind: 'feature', title: 'Stuck', body: '', released: true }) });
+    const { id } = (await made.json()) as { id: number };
+
+    const early = await run(home, 'retry', String(id));
+    assert.equal(early.code, 1);
+    assert.match(early.err, new RegExp(`The runner has not given up on task #${id}\\.`));
+
+    await client.setRuntime(id, { runner_id: 'runner-test-0001', state: 'gave_up', agent_profile: 'claude', session_id: 'abc', item_key: 'claim', attempts: 3, detail: 'The agent ended its reply without doing the step.' });
+    const res = await run(home, 'retry', `#${id}`);
+    assert.equal(res.code, 0, res.err);
+    assert.match(res.out, new RegExp(`Task #${id} will be tried again\\.`));
+    const runtime = ((await d.get(`/api/tasks/${id}`)) as TaskDetail).runtime!;
+    assert.deepEqual([runtime.state, runtime.attempts, runtime.detail, runtime.session_id, runtime.item_key, runtime.agent_profile], ['stopped', 0, '', 'abc', 'claim', 'claude']);
+
+    const unknown = await run(home, 'retry', '999');
+    assert.equal(unknown.code, 1);
+    assert.match(unknown.err, /The runner has not given up on task #999\./);
+    const words = await run(home, 'retry', 'soon');
+    assert.equal(words.code, 1);
+    assert.match(words.err, /Usage:/);
+  } finally {
+    await d.close();
+  }
+});
+
+test('an unknown command prints the commands', async () => {
+  const res = await run(tmp('home'), 'dance');
+  assert.equal(res.code, 1);
+  assert.match(res.err, /Usage:/);
+  for (const command of ['run', 'add <path>', 'status', 'retry <task>']) assert.ok(res.err.includes(command), command);
+  const help = await run(tmp('home'), '--help');
+  assert.equal(help.code, 0);
+  assert.match(help.out, /Usage:/);
+});

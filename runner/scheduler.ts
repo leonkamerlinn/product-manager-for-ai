@@ -1,0 +1,98 @@
+// Which runs to start now. A pure function: the queue as Plan desk orders it, what is running,
+// the config and the usage limits go in; the runs to start, and why the rest wait, come out.
+import type { RunnerItem } from '../server/domain/types.ts';
+import type { RunnerConfig } from './config.ts';
+
+export interface PlannedRun {
+  item: RunnerItem;
+  /** The driver that runs it. */
+  profile: string;
+  /** The session to resume; null starts a new one. */
+  sessionId: string | null;
+}
+
+export interface ScheduleInput {
+  items: RunnerItem[];
+  /** The ids of the tasks that have a run in flight. */
+  running: number[];
+  config: RunnerConfig;
+  /** By profile: the time (ms) its usage limit is over. */
+  limited: Record<string, number>;
+  /** By task id: the time (ms) before which a failed step is not tried again. */
+  notBefore?: Record<number, number>;
+  /** By profile: why its CLI cannot run on this Mac now (not installed, not on the PATH). */
+  unusable?: Record<string, string>;
+  now: number;
+}
+
+export interface Schedule {
+  start: PlannedRun[];
+  skipped: { task_id: number; reason: string }[];
+}
+
+const hhmm = (ms: number) => new Date(ms).toISOString().slice(11, 16);
+
+export function schedule({ items, running, config, limited, notBefore = {}, unusable = {}, now }: ScheduleInput): Schedule {
+  const start: PlannedRun[] = [];
+  const skipped: Schedule['skipped'] = [];
+  const skip = (item: RunnerItem, reason: string) => skipped.push({ task_id: item.task_id, reason });
+  const isLimited = (profile: string) => (limited[profile] ?? 0) > now;
+  const free = Math.max(0, config.max_active_tasks - running.length);
+  const seen = new Set(running);
+
+  for (const item of items) {
+    // One run per task at a time.
+    if (seen.has(item.task_id)) continue;
+    seen.add(item.task_id);
+    if (config.paused) {
+      skip(item, 'The runner is paused.');
+      continue;
+    }
+    if (item.execution.agent_profile === 'manual') {
+      skip(item, 'Set to run by hand.');
+      continue;
+    }
+    // It gave up on a step, not on the task: a new step is tried again.
+    if (item.runtime?.state === 'gave_up' && item.runtime.item_key === item.key) {
+      skip(item, 'The runner gave up on this step. Press Try again on the task.');
+      continue;
+    }
+    if (!config.repos[item.project]) {
+      skip(item, `No repository for project "${item.project}" in the runner's config.`);
+      continue;
+    }
+    const wanted = item.execution.agent_profile ?? config.default_profile;
+    if (!config.drivers[wanted]) {
+      skip(item, `No driver named "${wanted}" on this Mac.`);
+      continue;
+    }
+    // Starting it would fail three times and give up on every task in the queue.
+    if (unusable[wanted]) {
+      skip(item, `The "${wanted}" profile cannot run: ${unusable[wanted]}`);
+      continue;
+    }
+    if ((notBefore[item.task_id] ?? 0) > now) {
+      skip(item, 'Waits a moment before its next attempt.');
+      continue;
+    }
+    // A profile at its usage limit hands over to another one.
+    const names = Object.keys(config.drivers);
+    const profile = isLimited(wanted) ? names.find((name) => !isLimited(name) && !unusable[name]) : wanted;
+    if (!profile) {
+      if (names.every(isLimited)) {
+        const first = Math.min(...names.map((name) => limited[name]));
+        skip(item, `Every profile has reached its usage limit. The first is free again at ${hhmm(first)} UTC.`);
+      } else {
+        skip(item, `The "${wanted}" profile has reached its usage limit and no other profile can take over. It is free again at ${hhmm(limited[wanted])} UTC.`);
+      }
+      continue;
+    }
+    if (start.length >= free) {
+      const n = config.max_active_tasks;
+      skip(item, `Waits for a free place: ${n} ${n === 1 ? 'task runs' : 'tasks run'} at once.`);
+      continue;
+    }
+    start.push({ item, profile, sessionId: item.runtime?.session_id ?? null });
+  }
+  return { start, skipped };
+}
