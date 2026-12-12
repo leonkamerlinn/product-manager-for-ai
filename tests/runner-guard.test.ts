@@ -26,6 +26,11 @@ test('pushVerdict refuses a push to another network repository, and lets a local
   assert.ok(!pushVerdict({ ...o, remoteUrl: 'https://x-access-token:ghp_secret@github.com/acme/other' })!.includes('ghp_secret'));
   assert.equal(pushVerdict({ ...o, remoteUrl: '/tmp/scratch.git' }), null);
   assert.equal(pushVerdict({ ...o, remoteUrl: 'file:///tmp/scratch.git' }), null);
+  // git's own rule: local only with exactly file:// or no colon before the first slash.
+  for (const u of ['file:github.com:acme/other', 'FILE:///tmp/scratch.git', 'other-host:acme/other', 'ext::sh -c x'])
+    assert.ok(pushVerdict({ ...o, remoteUrl: u }), u);
+  assert.equal(pushVerdict({ ...o, remoteUrl: './scratch.git' }), null);
+  assert.equal(pushVerdict({ ...o, remoteUrl: 'scratch/other.git' }), null);
 });
 
 test('pushVerdict: the task branch passes; main, a tag, a deletion and a second ref are refused; another repository passes', () => {
