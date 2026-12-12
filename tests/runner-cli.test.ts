@@ -215,6 +215,43 @@ test('run with a broken config file stays up, says what is wrong, and goes on wh
   }
 });
 
+test('run follows a changed server: the same process says hello to the Plan desk the file now names', async () => {
+  // Where nothing answers: a runner started before the address of the hosted Plan desk was written.
+  const gone = await desk();
+  await gone.close();
+  const first = await desk();
+  const second = await desk();
+  const home = tmp('home');
+  const repo = makeRepoWithRemote().repo;
+  const bin = tmp('bin');
+  saveConfig(home, configFor(gone.base, repo, bin));
+  const proc = start(home, 'run');
+  const at = (base: string) => until(() => (readStatus(home)?.server === base && readStatus(home)?.connection === 'connected' ? readStatus(home) : null), `the status to name ${base}`);
+  try {
+    await until(() => readStatus(home)?.connection === 'reconnecting', 'the status to say nothing answers');
+
+    saveConfig(home, configFor(first.base, repo, bin));
+    await until(async () => (await first.runner())?.connected, 'the hello to the Plan desk the file names');
+    assert.equal((await at(first.base))!.pid, proc.child.pid, 'the same process: nobody restarted it');
+
+    // From one Plan desk to another: the one it leaves hears that it is gone.
+    saveConfig(home, configFor(second.base, repo, bin));
+    await until(async () => (await second.runner())?.connected, 'the hello to the second Plan desk');
+    await until(async () => (await first.runner())?.connected === false, 'the goodbye to the first');
+    assert.equal((await at(second.base))!.pid, proc.child.pid);
+    assert.equal(proc.child.exitCode, null);
+
+    proc.child.kill('SIGTERM');
+    assert.equal((await proc.done).code, 0);
+    assert.equal((await second.runner())!.connected, false);
+    assert.equal(existsSync(join(home, 'status.json')), false);
+  } finally {
+    proc.child.kill('SIGKILL');
+    await first.close();
+    await second.close();
+  }
+});
+
 test('run that never gets a good config file still stops cleanly', async () => {
   const home = tmp('home');
   writeFileSync(join(home, 'config.json'), '[]');

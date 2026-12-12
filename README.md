@@ -169,7 +169,7 @@ A profile is one Claude Code settings folder on the Mac. Two come ready: `claude
 
 | Key | Default | Meaning |
 |---|---|---|
-| `server` | `http://127.0.0.1:4317` | Where Plan desk is. A change needs a restart of the runner |
+| `server` | `http://127.0.0.1:4317` | Where Plan desk is. A running runner follows a change: it stops what it runs, says goodbye to the Plan desk it leaves, and starts over with the new one |
 | `max_active_tasks` | `2` | How many agents run at once, 1 to 64 |
 | `default_profile` | `claude` | The account for a task set to **Runner's default** |
 | `paused` | `false` | `true` starts nothing new; what runs goes on |
