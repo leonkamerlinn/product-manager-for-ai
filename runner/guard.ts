@@ -102,8 +102,10 @@ export function commandVerdict(command: string): string | null {
   const pushes = /\bgit\b[^;&|\n]*\bpush\b/.test(command);
   if (pushes && /--no-ver|\bcore\.hooksPath\b|\bGIT_CONFIG_[A-Z0-9_]*=|\bunset\b[^;&|\n]*\bGIT_CONFIG|--git-dir\b|--work-tree\b/.test(command)) return SKIPS;
   for (const part of command.split(/&&|\|\||[;|\n]/)) {
-    // `merge` as gh's subcommand (flags may come between), not the word in a title or a body.
-    if (/\bgh\s+(?:-{1,2}[\w-]+(?:[= ]\S+)?\s+)*pr\s+(?:-{1,2}[\w-]+(?:[= ]\S+)?\s+)*merge\b/.test(part)) return MERGE;
+    // `merge` as gh's subcommand (flags may come between), not the word in a title or a body. Quotes
+    // and backslashes go first, as the shell takes them away: gh pr "merge" is gh pr merge.
+    const bare = part.replace(/["'\\]/g, '');
+    if (/\bgh\s+(?:-{1,2}[\w-]+(?:[= ]\S+)?\s+)*pr\s+(?:-{1,2}[\w-]+(?:[= ]\S+)?\s+)*merge\b/.test(bare)) return MERGE;
     const api = /\bgh\s+api\b/.test(part) || (/\bcurl\b/.test(part) && /github/i.test(part));
     if (!api) continue;
     if (/\/merges?\b|mergePullRequest|enablePullRequestAutoMerge/.test(part)) return MERGE;
