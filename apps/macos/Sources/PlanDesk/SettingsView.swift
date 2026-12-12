@@ -20,13 +20,18 @@ struct SettingsView: View {
         footer
       }
     } else {
-      // Nothing to edit: the runner's sentence says why.
-      Text(model.problem ?? "Reading the settings…")
-        .foregroundStyle(.secondary)
-        .multilineTextAlignment(.center)
-        .textSelection(.enabled)
-        .padding(32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      // Nothing was read: the runner's sentence says why, and the reading can be tried again.
+      VStack(spacing: 14) {
+        Text(model.problem ?? "Reading the settings…")
+          .foregroundStyle(.secondary)
+          .multilineTextAlignment(.center)
+          .textSelection(.enabled)
+        if model.problem != nil {
+          Button("Try Again") { Task { await model.load() } }
+        }
+      }
+      .padding(32)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
   }
 
@@ -102,7 +107,7 @@ struct SettingsView: View {
       }
     }
     Section {
-      Button("Add repository…") { model.addRepository() }
+      Button("Add repository…") { addRepository() }
         .disabled(app.busy)
     } header: {
       if draft.repositories.isEmpty { Text("Repositories") }
@@ -118,15 +123,29 @@ struct SettingsView: View {
           .fixedSize(horizontal: false, vertical: true)
       }
       HStack {
+        if app.busy {
+          // Why the buttons are grey: a sign-in, say, waits for its browser for minutes.
+          Text("A command of the runner is running. Changes wait until it is over.")
+            .foregroundStyle(.secondary)
+        }
         Spacer()
         Button("Revert") { Task { await model.revert() } }
           .disabled(app.busy)
         Button("Save") { Task { await model.save() } }
           .keyboardShortcut(.defaultAction)
-          .disabled(!model.canSave)
+          .disabled(!model.hasChanges || app.busy)
       }
     }
     .padding(16)
+  }
+
+  /// The menu's "Add repository", from the window. The panel is run here, in the button's own
+  /// action as the menu runs it, and only the command in a task: for as long as a panel run
+  /// inside a task of the main actor is up, nothing else on the main queue runs, and this panel
+  /// is drawn by another program.
+  private func addRepository() {
+    guard let folder = app.chooseRepository() else { return }
+    Task { await model.add(path: folder.path) }
   }
 
   // MARK: What the controls offer

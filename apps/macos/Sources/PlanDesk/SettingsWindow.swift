@@ -1,4 +1,5 @@
 import AppKit
+import PlanDeskCore
 import SwiftUI
 
 /// The one settings window: made at the first opening and kept. It comes to the front as the
@@ -9,12 +10,15 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
 
   init(app: AppModel) {
     model = SettingsModel(app: app)
-    window = EditingWindow(
+    let window = EditingWindow(
       contentRect: NSRect(x: 0, y: 0, width: 620, height: 680),
       styleMask: [.titled, .closable, .miniaturizable, .resizable],
       backing: .buffered,
       defer: true
     )
+    // The menu's Quit, which asks about changes that are not saved.
+    window.quit = { [weak app] in app?.quit() }
+    self.window = window
     super.init()
     window.title = "Plan desk Settings"
     // Closed, it is kept for the next opening.
@@ -63,23 +67,37 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
   }
 }
 
-/// A window whose text fields take ⌘X, ⌘C, ⌘V, ⌘A and ⌘Z. In an app with an Edit menu these keys
-/// are the menu's; a menu bar app shows no such menu, and the fields would not answer to them.
+/// A window that answers the keys a menu bar would (`SettingsKey` says which): its text fields
+/// take ⌘X, ⌘C, ⌘V, ⌘A and ⌘Z, and ⌘Q is the app's own Quit. In an app with a menu bar these keys
+/// are the menus'; a menu bar app shows none. The window is asked before any menu is, so a menu
+/// that is there but not shown does not quit the app past the question.
 private final class EditingWindow: NSWindow {
+  /// The app's own Quit.
+  var quit: () -> Void = {}
+
   override func performKeyEquivalent(with event: NSEvent) -> Bool {
     if super.performKeyEquivalent(with: event) { return true }
-    guard event.type == .keyDown, let key = event.charactersIgnoringModifiers?.lowercased() else { return false }
-    let action: Selector? =
-      switch (event.modifierFlags.intersection([.command, .shift, .option, .control]), key) {
-      case (.command, "x"): #selector(NSText.cut(_:))
-      case (.command, "c"): #selector(NSText.copy(_:))
-      case (.command, "v"): #selector(NSText.paste(_:))
-      case (.command, "a"): #selector(NSText.selectAll(_:))
-      case (.command, "z"): Selector(("undo:"))
-      case ([.command, .shift], "z"): Selector(("redo:"))
-      default: nil
-      }
-    guard let action else { return false }
+    let held = event.modifierFlags.intersection([.command, .shift, .option, .control])
+    guard event.type == .keyDown, held == .command || held == [.command, .shift],
+      let key = event.charactersIgnoringModifiers.flatMap({ SettingsKey($0.lowercased(), shift: held.contains(.shift)) })
+    else { return false }
+    guard let action = Self.action(for: key) else {
+      quit()
+      return true
+    }
     return NSApplication.shared.sendAction(action, to: nil, from: self)
+  }
+
+  /// What the key sends to the field that is being typed in; nil for Quit, which is the app's.
+  private static func action(for key: SettingsKey) -> Selector? {
+    switch key {
+    case .cut: #selector(NSText.cut(_:))
+    case .copy: #selector(NSText.copy(_:))
+    case .paste: #selector(NSText.paste(_:))
+    case .selectAll: #selector(NSText.selectAll(_:))
+    case .undo: Selector(("undo:"))
+    case .redo: Selector(("redo:"))
+    case .quit: nil
+    }
   }
 }

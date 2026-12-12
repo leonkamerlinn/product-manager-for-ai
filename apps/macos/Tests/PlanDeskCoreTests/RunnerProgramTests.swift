@@ -139,3 +139,50 @@ import Testing
     await #expect(throws: CommandFailed.self) { try await unknown.unload() }
   }
 }
+
+@MainActor @Suite struct OneAtATimeTests {
+  private let turn = OneAtATime()
+  private let another = CommandFailed(message: "Another command of the runner is still running. Try again when it is over.")
+
+  @Test func `a command has the turn until it is over, whether it went well or not`() async throws {
+    #expect(!turn.busy)
+    let printed = try await turn.run(.add(path: "/Users/me/code/shop")) { command in
+      #expect(turn.busy)
+      // While it runs, another command is told to wait.
+      await #expect(throws: another) { try await turn.run(.login) { _ in [] } }
+      return ["ran \(command.arguments.joined(separator: " "))"]
+    }
+    #expect(printed == ["ran add /Users/me/code/shop"])
+    #expect(!turn.busy)
+
+    await #expect(throws: CommandFailed(message: "no")) {
+      try await turn.run(.set(patch: "{}")) { _ in throw CommandFailed(message: "no") }
+    }
+    #expect(!turn.busy)
+  }
+
+  @Test func `the settings are read while another command still runs, and that command keeps the turn`() async throws {
+    // A sign-in that waits for its browser, for minutes.
+    let began = AsyncStream<Void>.makeStream()
+    let signedIn = AsyncStream<Void>.makeStream()
+    let signIn = Task {
+      try await turn.run(.login) { _ in
+        began.continuation.yield()
+        for await _ in signedIn.stream { break }
+        return ["Signed in to https://desk.example."]
+      }
+    }
+    for await _ in began.stream { break }
+    #expect(turn.busy)
+
+    // The settings window opens meanwhile.
+    #expect(try await turn.run(.config) { _ in ["{", "}"] } == ["{", "}"])
+    // The reading did not end the sign-in's turn: a change still waits for it.
+    #expect(turn.busy)
+    await #expect(throws: another) { try await turn.run(.set(patch: #"{"paused":true}"#)) { _ in [] } }
+
+    signedIn.continuation.yield()
+    #expect(try await signIn.value == ["Signed in to https://desk.example."])
+    #expect(!turn.busy)
+  }
+}

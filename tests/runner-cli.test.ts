@@ -426,6 +426,24 @@ test('config prints the settings in use, for a person and for the app', async ()
   assert.match(words.err, /Usage:/);
 });
 
+test('config prints every line of its own: a character that ends a line for the app is written as an escape', async () => {
+  const home = tmp('home');
+  writeFileSync(join(home, 'config.json'), JSON.stringify({ repos: { shop: { path: makeRepo() } } }));
+  // Pasted from a web page: a line separator, a paragraph separator and a "next line" inside a command.
+  const command = 'echo a\u2028b\u2029c\u0085d';
+  const set = await run(home, 'set', '--json', JSON.stringify({ repos: { shop: { test_command: command } } }));
+  assert.equal(set.code, 0, set.err);
+  assert.equal(loadConfig(home).repos.shop.test_command, command);
+
+  const res = await run(home, 'config');
+  assert.equal(res.code, 0, res.err);
+  // The menu bar app reads the output line by line, and Foundation ends a line at each of these
+  // three: left as they are, they cut a line of the settings in two and the window reads nothing.
+  assert.doesNotMatch(res.out, /[\u0085\u2028\u2029]/);
+  assert.match(res.out, /"test_command": "echo a\\u2028b\\u2029c\\u0085d"/);
+  assert.equal(JSON.parse(res.out).config.repos.shop.test_command, command);
+});
+
 test('set changes one setting, says what it changed, and writes nothing when nothing changes', async () => {
   const home = tmp('home');
   const file = join(home, 'config.json');

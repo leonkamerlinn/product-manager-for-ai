@@ -25,6 +25,15 @@ public enum RunnerCommand: Equatable, Sendable {
     }
   }
 
+  /// The command only reads: nothing on this Mac is other after it. It does not wait for another
+  /// command to end, and none waits for it.
+  public var changesNothing: Bool {
+    switch self {
+    case .config: true
+    case .login, .add, .install, .uninstall, .set, .remove: false
+    }
+  }
+
   /// The one line the menu shows of what a command that went well printed.
   public func summary(of lines: [String]) -> String {
     let said = lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }

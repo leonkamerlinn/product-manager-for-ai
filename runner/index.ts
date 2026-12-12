@@ -214,7 +214,11 @@ async function settings(args: string[]): Promise<number> {
   const asked = await Promise.all(
     Object.entries(config.repos).map(async ([name, repo]) => [name, await deliveryOf(expandHome(repo.path)).catch(() => 'branch' as const)] as const),
   );
-  say(JSON.stringify({ file: configPath(home), config, remote_delivers: Object.fromEntries(asked), permission_modes: PERMISSION_MODES }, null, 2));
+  const printed = JSON.stringify({ file: configPath(home), config, remote_delivers: Object.fromEntries(asked), permission_modes: PERMISSION_MODES }, null, 2);
+  // The menu bar app reads this line by line, and for it these three characters end a line as a
+  // line feed does. JSON.stringify leaves them as they are (in a test command pasted from a web
+  // page, say), so they are written as escapes: the same JSON, and no value over two lines.
+  say(printed.replace(/[\u0085\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`));
   return 0;
 }
 

@@ -15,8 +15,9 @@ final class AppModel {
   /// What the last action said, or why it did not work.
   private(set) var notice: String?
   /// A command of the runner is running: one at a time.
-  private(set) var busy = false
+  var busy: Bool { turn.busy }
 
+  private let turn = OneAtATime()
   private let program: RunnerProgram?
   private let statusStore: StatusStore
   private let configStore: ConfigStore
@@ -95,12 +96,7 @@ final class AppModel {
   /// Runs one command of the runner; one at a time for the menu and the window together.
   @discardableResult
   func run(_ command: RunnerCommand) async throws -> [String] {
-    guard !busy else {
-      throw CommandFailed(message: "Another command of the runner is still running. Try again when it is over.")
-    }
-    busy = true
-    defer { busy = false }
-    return try await output(of: command)
+    try await turn.run(command) { try await output(of: $0) }
   }
 
   /// The folder chosen in the "Add repository" panel; nil when the panel was cancelled.
