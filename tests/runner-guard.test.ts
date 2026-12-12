@@ -147,7 +147,8 @@ test('a pull request that only mentions "merge" passes; a merge with flags betwe
     'gh pr list --search "merge conflict"',
   ])
     assert.equal(commandVerdict(c), null, c);
-  for (const c of ['gh pr merge 12', 'gh pr --repo acme/shop merge 3', 'gh -R acme/shop pr merge 3 --squash', 'gh pr merge --auto --squash 4']) assert.ok(commandVerdict(c), c);
+  for (const c of ['gh pr merge 12', 'gh pr --repo acme/shop merge 3', 'gh -R acme/shop pr merge 3 --squash', 'gh pr merge --auto --squash 4', 'gh pr "merge" 12', "gh 'pr' merge 12", 'gh pr me\\rge 12'])
+    assert.ok(commandVerdict(c), c);
 });
 
 test("the runner's own documented variables may be set; the guard's may not", () => {
