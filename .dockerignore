@@ -8,6 +8,8 @@ data
 deploy
 docs
 tests
+runner
+apps
 *.log
 .DS_Store
 PROMPT
