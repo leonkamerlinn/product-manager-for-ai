@@ -36,6 +36,12 @@ const NOT_DONE = 'The agent ended its reply without doing the step.';
 const CUT = 'The runner was stopped while this ran. It goes on when the runner is back.';
 
 export interface RunnerDeps {
+  /**
+   * The config file now names another Plan desk. The runner does not take that over itself: whoever
+   * made it stops it and makes another, with a client for the new address. Without this the file's
+   * other settings are followed and `server` is not.
+   */
+  onServerChange?: (next: RunnerConfig) => void;
   /** The runner's folder (`~/.plandesk`). */
   home: string;
   config: RunnerConfig;
@@ -100,6 +106,7 @@ const hhmm = (ms: number) => iso(ms).slice(11, 16);
 /** The steps that build: they start only on top of merged work, and end in a hand-in. */
 const isBuild = (key: string) => key.startsWith('start:') || key.startsWith('build:');
 const short = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+const sameServer = (a: string, b: string) => a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
 const sentence = (text: string) => (/[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`);
 
 export function createRunner(deps: RunnerDeps): Runner {
@@ -678,6 +685,12 @@ export function createRunner(deps: RunnerDeps): Runner {
 
   // ---------- the config file ----------
   const onGoodConfig = (next: RunnerConfig) => {
+    // Another Plan desk: the client, the event stream, the sign-in and everything that runs belong to the one before.
+    if (deps.onServerChange && sameServer(next.server, config.server) === false) {
+      log(`The config file names another Plan desk (${next.server}). Starting over with it.`);
+      deps.onServerChange(next);
+      return;
+    }
     config = next;
     configError = null;
     deliveries.clear();

@@ -137,18 +137,26 @@ async function run(): Promise<number> {
   }
 
   stayAwake();
-  // The sign-in is read at each call: one made while the runner is up is used at once.
-  const client = createClient({ server: config.server, token: tokenSource(home, config.server) });
-  const runner = createRunner({ home, config, client, runnerId: runnerId(home), host: host(), version: version(), log });
-  const up = runner.start().then(() => {
-    const projects = Object.keys(config.repos);
-    log(`The runner is up: ${host()} serves ${projects.length ? projects.join(', ') : 'no project yet (use "add <path>")'} at ${config.server}.`);
-  });
-  const name = await ending;
-  log(`Got ${name}: stopping.`);
-  await up.catch(() => {});
-  await runner.stop();
-  return 0;
+  // Once for each Plan desk the config file names while this process lives: a changed `server` is
+  // followed without a restart, by stopping cleanly and starting over with the new address.
+  for (;;) {
+    const serving: RunnerConfig = config;
+    let changed!: (next: RunnerConfig) => void;
+    const another = new Promise<RunnerConfig>((r) => (changed = r));
+    // The sign-in is read at each call: one made while the runner is up is used at once.
+    const client = createClient({ server: serving.server, token: tokenSource(home, serving.server) });
+    const runner = createRunner({ home, config: serving, client, runnerId: runnerId(home), host: host(), version: version(), log, onServerChange: changed });
+    const up = runner.start().then(() => {
+      const projects = Object.keys(serving.repos);
+      log(`The runner is up: ${host()} serves ${projects.length ? projects.join(', ') : 'no project yet (use "add <path>")'} at ${serving.server}.`);
+    });
+    const next = await Promise.race([ending.then(() => null), another]);
+    if (!next) log(`Got ${await ending}: stopping.`);
+    await up.catch(() => {});
+    await runner.stop();
+    if (!next) return 0;
+    config = next;
+  }
 }
 
 async function add(args: string[]): Promise<number> {
