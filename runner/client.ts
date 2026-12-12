@@ -1,6 +1,6 @@
-// The runner's five calls to Plan desk. In local mode there is no token; in hosted mode `token`
+// The runner's calls to Plan desk. In local mode there is no token; in hosted mode `token`
 // gives the one to send (and renews it when needed).
-import type { Delivery, RunnerInfo, RunnerItem, Runtime, RuntimeState, Status } from '../server/domain/types.ts';
+import type { AgentEntryIn, Delivery, GitView, RunnerInfo, RunnerItem, Runtime, RuntimeState, Status } from '../server/domain/types.ts';
 
 export type { Delivery, RunnerInfo, RunnerItem, Runtime, RuntimeState };
 
@@ -65,6 +65,10 @@ export interface RunnerClient {
   hello(body: HelloBody): Promise<RunnerInfo>;
   setRuntime(taskId: number, body: RuntimeBody): Promise<Runtime>;
   reportProblem(body: ProblemBody): Promise<void>;
+  /** A batch of a run's live feed, for the task page. */
+  addActivity(taskId: number, body: { runner_id: string; run_id: string; entries: AgentEntryIn[] }): Promise<void>;
+  /** The task's worktree as it is now, for the task page. */
+  setGitView(taskId: number, body: { runner_id: string; view: GitView }): Promise<void>;
 }
 
 const cause = (e: unknown) => {
@@ -125,6 +129,12 @@ export function createClient(opts: { server: string; token?: () => Promise<strin
     setRuntime: async (taskId, body) => (await call<{ runtime: Runtime }>('PUT', `/runner/tasks/${taskId}/runtime`, body)).runtime,
     reportProblem: async (body) => {
       await call<null>('POST', '/runner/problems', body);
+    },
+    addActivity: async (taskId, body) => {
+      await call<{ added: number }>('POST', `/runner/tasks/${taskId}/activity`, body);
+    },
+    setGitView: async (taskId, body) => {
+      await call<null>('PUT', `/runner/tasks/${taskId}/git`, body);
     },
   };
 }

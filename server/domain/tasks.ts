@@ -21,6 +21,10 @@ import {
 } from './render.ts';
 import type {
   ActionItem,
+  AgentEntry,
+  AgentEntryIn,
+  AgentViewSummary,
+  GitView,
   AgentModel,
   AgentProfile,
   Answer,
@@ -61,6 +65,7 @@ import type {
   TestStepInput,
 } from './types.ts';
 import {
+  AGENT_ENTRY_KINDS,
   AGENT_MODELS,
   AGENT_PROFILES,
   CHECK_KINDS,
@@ -335,6 +340,33 @@ export function normalizeRuntime(raw: unknown): RuntimeInput {
 /** Where each step stands in the order of work, by the first part of its key (see RunnerItem.key). */
 const STAGE: Record<string, number> = { msg: 1, check: 1, start: 2, build: 3, plan: 4, claim: 5 };
 const NO_HELLO = 'This runner has not said hello yet (PUT /runner/hello).';
+const NOT_ITS_RUNNER = "Only the connected runner that serves the task's project sends what its agent does.";
+/** The feed's limits: each string field cut to these many characters, by kind and field (200 for any other). */
+const AGENT_CUTS: Record<string, Record<string, number>> = {
+  run: { detail: 2000 },
+  thinking: { text: 4096 },
+  text: { text: 8192 },
+  tool: { summary: 4096 },
+  edit: { diff: 16384, file: 1000 },
+  result: { text: 2048 },
+  gate: { text: 2048 },
+};
+/** The fields each kind keeps; anything else in `data` is dropped. */
+const AGENT_FIELDS: Record<string, string[]> = {
+  run: ['phase', 'step', 'profile', 'model', 'effort', 'resumed', 'outcome', 'detail', 'duration_ms', 'cost_usd', 'tokens', 'dropped'],
+  thinking: ['text'],
+  text: ['text'],
+  tool: ['id', 'name', 'summary'],
+  edit: ['id', 'name', 'file', 'diff', 'added', 'removed'],
+  result: ['id', 'ok', 'text', 'image'],
+  gate: ['passed', 'text'],
+};
+const AGENT_BATCH_MAX = 2000;
+const AGENT_READ_MAX = 500;
+const AGENT_TASK_BYTES = 5_000_000;
+const AGENT_KEEP_MS = 30 * 24 * 3600 * 1000;
+const RUN_ID_RE = /^[A-Za-z0-9._-]{1,100}$/;
+const GIT_STATUSES = ['M', 'A', 'D', 'R', 'U'];
 
 /** A hold stops the start of building, so it can be set only in these. */
 const HOLDABLE: Status[] = ['draft', 'planning', 'waiting_for_me', 'plan_accepted'];
@@ -412,6 +444,9 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
   mkdirSync(uploadsDir, { recursive: true });
   const events = new EventEmitter();
   events.setMaxListeners(200);
+  // The live view's own events ({ taskId }): only the task page listens, not the lists nor a runner.
+  const agentEvents = new EventEmitter();
+  agentEvents.setMaxListeners(200);
 
   // ---------- small SQL helpers ----------
   const one = <T>(sql: string, ...p: SQLInputValue[]) => db.prepare(sql).get(...p) as T | undefined;
@@ -553,6 +588,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
          WHERE w.other_id = ? AND t.status IN (${HOLDABLE.map((s) => `'${s}'`).join(', ')}) ORDER BY t.id`,
         id,
       ).map((b) => ({ ...b })),
+      agent_view: agentViewOf(id),
     };
   }
 
@@ -2041,6 +2077,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
   /** A runner says it is there, which projects it serves and how it is doing. Also its heartbeat. */
   function runnerHello(raw: unknown): RunnerInfo {
     const h = normalizeHello(raw);
+    // Every half minute: a good moment to let the feed of long-finished tasks go.
+    pruneAgentData();
     const before = one<RunnerRow>('SELECT * FROM runners WHERE id = ?', h.id);
     const was = before ? readRunner(before) : null;
     for (const p of h.info.projects) registerProject(p.name);
@@ -2128,6 +2166,151 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     run("UPDATE task_runtime SET state = 'stopped', attempts = 0, detail = '', updated_at = ? WHERE task_id = ?", new Date(clock()).toISOString(), taskId);
     emit(task);
     return runtimeOf(taskId)!;
+  }
+
+  // ---------- the live view of a run (the task page's Agent section) ----------
+  /** The runner that may send what the task's agent does: the connected one that takes the task's project. */
+  function checkFeedRunner(task: Task, runnerId: unknown): void {
+    if (typeof runnerId !== 'string' || !runnerById(runnerId)) throw new DomainError('invalid_state', NO_HELLO);
+    const project = one<{ name: string }>('SELECT name FROM projects WHERE id = ?', task.project_id)!.name;
+    if (activeRunner(project)?.id !== runnerId) throw new DomainError('invalid_state', NOT_ITS_RUNNER);
+  }
+
+  const cutText = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max) : null);
+
+  /** An entry's data with only the fields its kind keeps, each of the right type and cut to size. */
+  function feedData(kind: string, raw: unknown): Record<string, unknown> {
+    const data: Record<string, unknown> = {};
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return data;
+    for (const field of AGENT_FIELDS[kind]) {
+      const v = (raw as Record<string, unknown>)[field];
+      if (typeof v === 'string') data[field] = v.slice(0, AGENT_CUTS[kind]?.[field] ?? 200);
+      else if (typeof v === 'number' && Number.isFinite(v)) data[field] = v;
+      else if (typeof v === 'boolean' || v === null) data[field] = v;
+    }
+    return data;
+  }
+
+  /** A batch of the feed of one run. A batch sent again is kept once. */
+  function addAgentEntries(taskId: number, raw: unknown): { added: number } {
+    const task = getTask(taskId);
+    const b = (raw ?? {}) as { runner_id?: unknown; run_id?: unknown; entries?: unknown };
+    checkFeedRunner(task, b.runner_id);
+    if (typeof b.run_id !== 'string' || !RUN_ID_RE.test(b.run_id)) throw new DomainError('invalid_input', 'run_id must be 1 to 100 letters, digits, dots, dashes or underscores.');
+    if (!Array.isArray(b.entries) || b.entries.length > AGENT_BATCH_MAX) throw new DomainError('invalid_input', `entries must be a list of at most ${AGENT_BATCH_MAX}.`);
+    const rows = b.entries.map((e: unknown, i) => {
+      const x = (e ?? {}) as Partial<AgentEntryIn>;
+      if (!AGENT_ENTRY_KINDS.includes(x.kind as never)) throw new DomainError('invalid_input', `entries[${i}].kind must be one of: ${AGENT_ENTRY_KINDS.join(', ')}.`);
+      if (!Number.isInteger(x.seq) || (x.seq as number) < 1) throw new DomainError('invalid_input', `entries[${i}].seq must be a whole number from 1.`);
+      const at = typeof x.at === 'string' && !Number.isNaN(Date.parse(x.at)) ? new Date(x.at).toISOString() : new Date(clock()).toISOString();
+      const data = JSON.stringify(feedData(x.kind as string, x.data));
+      return { seq: x.seq as number, at, kind: x.kind as string, data };
+    });
+    const added = tx(() => {
+      let n = 0;
+      for (const r of rows) {
+        n += Number(
+          run('INSERT OR IGNORE INTO task_activity (task_id, run_id, seq, at, kind, data, bytes) VALUES (?, ?, ?, ?, ?, ?, ?)', taskId, b.run_id as string, r.seq, r.at, r.kind, r.data, r.data.length)
+            .changes,
+        );
+      }
+      keepUnderCap(taskId);
+      return n;
+    });
+    pruneAgentData();
+    if (added) agentEvents.emit('agent', { taskId });
+    return { added };
+  }
+
+  /** A task keeps at most AGENT_TASK_BYTES of feed: the oldest runs go first, then the oldest entries of the one left. */
+  function keepUnderCap(taskId: number): void {
+    for (;;) {
+      const total = one<{ b: number | null }>('SELECT SUM(bytes) AS b FROM task_activity WHERE task_id = ?', taskId)?.b ?? 0;
+      if (total <= AGENT_TASK_BYTES) return;
+      const runs = all<{ run_id: string }>('SELECT run_id FROM task_activity WHERE task_id = ? GROUP BY run_id ORDER BY MIN(id)', taskId);
+      if (runs.length > 1) run('DELETE FROM task_activity WHERE task_id = ? AND run_id = ?', taskId, runs[0].run_id);
+      else run('DELETE FROM task_activity WHERE id IN (SELECT id FROM task_activity WHERE task_id = ? ORDER BY id LIMIT 100)', taskId);
+    }
+  }
+
+  /** The feed and git view of tasks done or closed more than 30 days ago go. */
+  function pruneAgentData(at = clock()): void {
+    const before = new Date(at - AGENT_KEEP_MS).toISOString();
+    const old = "SELECT id FROM tasks WHERE status IN ('done', 'closed') AND updated_at < ?";
+    run(`DELETE FROM task_activity WHERE task_id IN (${old})`, before);
+    run(`DELETE FROM task_git_view WHERE task_id IN (${old})`, before);
+  }
+
+  /** The task's worktree as the runner saw it last; it replaces the one before. */
+  function setGitView(taskId: number, raw: unknown): void {
+    const task = getTask(taskId);
+    const b = (raw ?? {}) as { runner_id?: unknown; view?: unknown };
+    checkFeedRunner(task, b.runner_id);
+    const v = (b.view ?? {}) as Record<string, unknown>;
+    const bad = (what: string) => new DomainError('invalid_input', `view.${what}.`);
+    const count = (x: unknown, what: string) => {
+      if (!Number.isInteger(x) || (x as number) < 0) throw bad(`${what} must be a whole number`);
+      return x as number;
+    };
+    const lineCount = (x: unknown) => (Number.isInteger(x) && (x as number) >= 0 ? (x as number) : null);
+    if (!Array.isArray(v.commits) || v.commits.length > 30) throw bad('commits must be a list of at most 30');
+    if (!Array.isArray(v.files) || v.files.length > 5000) throw bad('files must be a list of at most 5000');
+    const view: GitView = {
+      at: typeof v.at === 'string' && !Number.isNaN(Date.parse(v.at)) ? new Date(v.at).toISOString() : new Date(clock()).toISOString(),
+      branch: cutText(v.branch, 250) ?? '',
+      base: cutText(v.base, 250) ?? '',
+      ahead: count(v.ahead, 'ahead'),
+      behind: count(v.behind, 'behind'),
+      worktree: cutText(v.worktree, 1024) ?? '',
+      commits: v.commits.map((c: Record<string, unknown>) => ({ sha: cutText(c?.sha, 64) ?? '', subject: cutText(c?.subject, 300) ?? '', at: cutText(c?.at, 40) ?? '' })),
+      files: v.files.map((f: Record<string, unknown>) => {
+        if (typeof f?.path !== 'string' || !GIT_STATUSES.includes(f.status as string)) throw bad('files must each have a path and a status of M, A, D, R or U');
+        return {
+          path: f.path.slice(0, 1024),
+          status: f.status as GitView['files'][number]['status'],
+          uncommitted: f.uncommitted === true,
+          added: lineCount(f.added),
+          removed: lineCount(f.removed),
+          binary: f.binary === true,
+          diff: cutText(f.diff, 64_000),
+          cut: f.cut === true,
+        };
+      }),
+      uncommitted: count(v.uncommitted, 'uncommitted'),
+      cut: v.cut === true,
+    };
+    run(
+      'INSERT INTO task_git_view (task_id, data, at) VALUES (?, ?, ?) ON CONFLICT(task_id) DO UPDATE SET data = excluded.data, at = excluded.at',
+      taskId,
+      JSON.stringify(view),
+      view.at,
+    );
+    agentEvents.emit('agent', { taskId });
+  }
+
+  /** The feed after the entry `after` (an id), oldest first, at most `limit`; `more` when there are others. */
+  function agentEntries(taskId: number, after = 0, limit = AGENT_READ_MAX): { entries: AgentEntry[]; more: boolean } {
+    getTask(taskId);
+    const n = Math.min(Math.max(1, Math.floor(limit) || AGENT_READ_MAX), AGENT_READ_MAX);
+    const rows = all<{ id: number; run_id: string; seq: number; at: string; kind: AgentEntry['kind']; data: string }>(
+      'SELECT id, run_id, seq, at, kind, data FROM task_activity WHERE task_id = ? AND id > ? ORDER BY id LIMIT ?',
+      taskId,
+      Math.max(0, Math.floor(after) || 0),
+      n + 1,
+    );
+    return { entries: rows.slice(0, n).map((r) => ({ ...r, data: JSON.parse(r.data) as Record<string, unknown> })), more: rows.length > n };
+  }
+
+  function gitView(taskId: number): GitView | null {
+    getTask(taskId);
+    const row = one<{ data: string }>('SELECT data FROM task_git_view WHERE task_id = ?', taskId);
+    return row ? (JSON.parse(row.data) as GitView) : null;
+  }
+
+  function agentViewOf(taskId: number): AgentViewSummary | null {
+    const feed = one<{ runs: number; last_at: string | null }>('SELECT COUNT(DISTINCT run_id) AS runs, MAX(at) AS last_at FROM task_activity WHERE task_id = ?', taskId)!;
+    const git = !!one('SELECT 1 FROM task_git_view WHERE task_id = ?', taskId);
+    return feed.runs || git ? { runs: feed.runs, last_at: feed.last_at, git } : null;
   }
 
   // ---------- the order of work ----------
@@ -2362,6 +2545,12 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     waitForActivity,
     // runners
     runnerHello,
+    agentEvents,
+    addAgentEntries,
+    setGitView,
+    agentEntries,
+    gitView,
+    pruneAgentData,
     runnerOf,
     runnerQueue,
     setRuntime,
