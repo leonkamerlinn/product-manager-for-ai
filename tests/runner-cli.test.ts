@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import type { AddressInfo } from 'node:net';
+import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { startServer } from '../server/app.ts';
 import type { RunnerInfo, TaskDetail } from '../server/domain/types.ts';
@@ -217,8 +217,11 @@ test('run with a broken config file stays up, says what is wrong, and goes on wh
 
 test('run follows a changed server: the same process says hello to the Plan desk the file now names', async () => {
   // Where nothing answers: a runner started before the address of the hosted Plan desk was written.
-  const gone = await desk();
-  await gone.close();
+  // The port is held for the whole test. One that was only closed can be given to the next server
+  // that starts (Linux does), and the runner would then find a Plan desk there.
+  const dead = createServer((socket) => socket.destroy());
+  await new Promise<void>((r) => dead.listen(0, '127.0.0.1', r));
+  const gone = { base: `http://127.0.0.1:${(dead.address() as AddressInfo).port}` };
   const first = await desk();
   const second = await desk();
   const home = tmp('home');
@@ -247,6 +250,7 @@ test('run follows a changed server: the same process says hello to the Plan desk
     assert.equal(existsSync(join(home, 'status.json')), false);
   } finally {
     proc.child.kill('SIGKILL');
+    dead.close();
     await first.close();
     await second.close();
   }
