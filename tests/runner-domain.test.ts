@@ -119,6 +119,38 @@ test('hello with stopping: the runner is not connected at once', () => {
   assert.equal(d.runnerHello(HELLO).connected, true, 'and it comes back with its next hello');
 });
 
+test('hello with starting: what the runner ran before it stopped is no longer running', () => {
+  const { d, tick } = setup();
+  const SESSION = 'b170c087-08e9-4b2c-92d3-25e07d3e149e';
+  d.runnerHello(HELLO);
+  d.runnerHello({ ...HELLO, id: 'runner-mini-02', host: 'mac-studio', projects: [{ name: 'other', deliver: 'branch' }] });
+  const cut = queued(d, 'Was running when the Mac lost power');
+  const given = queued(d, 'Given up on');
+  const theirs = queued(d, 'Another runner runs this', 'other');
+  d.setRuntime(cut.id, { runner_id: RUNNER, state: 'running', agent_profile: 'claude', session_id: SESSION, item_key: 'claim', attempts: 2, detail: '', started_at: '2026-12-11T10:00:00.000Z' });
+  d.setRuntime(given.id, { runner_id: RUNNER, state: 'gave_up', item_key: 'claim', attempts: 3, detail: 'It never did the step.' });
+  d.setRuntime(theirs.id, { runner_id: 'runner-mini-02', state: 'running', item_key: 'claim', attempts: 1 });
+
+  // It died without a word, and launchd had it back well inside the 90 seconds: an ordinary hello changes nothing.
+  tick(20);
+  d.runnerHello(HELLO);
+  assert.equal(d.getTaskDetail(cut.id).runtime!.state, 'running');
+
+  const told: number[] = [];
+  d.events.on('change', (e: { taskId?: number }) => void (e.taskId && told.push(e.taskId)));
+  d.runnerHello({ ...HELLO, starting: true });
+  const rt = d.getTaskDetail(cut.id).runtime!;
+  assert.deepEqual(
+    [rt.state, rt.session_id, rt.item_key, rt.attempts, rt.agent_profile, rt.detail],
+    ['stopped', SESSION, 'claim', 2, 'claude', 'The runner stopped unexpectedly while this ran. It is running again.'],
+    'the session, the step and its attempts are kept',
+  );
+  assert.ok(told.includes(cut.id), 'its page is told');
+  assert.deepEqual([d.getTaskDetail(given.id).runtime!.state, d.getTaskDetail(given.id).runtime!.detail], ['gave_up', 'It never did the step.']);
+  assert.equal(d.getTaskDetail(theirs.id).runtime!.state, 'running', "another runner's run is its own");
+  assert.deepEqual(failure(() => d.runnerHello({ ...HELLO, starting: 'yes' })), { code: 'invalid_input', message: 'starting must be true or false.' });
+});
+
 test('a runner that goes quiet: the pages are told, without anyone asking', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.parse('2026-12-11T10:00:00.000Z') });
   const d = createDomain(openDb(':memory:'), { uploadsDir: mkdtempSync(join(tmpdir(), 'pm-runner-')) });

@@ -27,6 +27,8 @@ export interface HelloBody {
   paused: boolean;
   /** The runner is going away on purpose: it counts as not connected at once. */
   stopping?: boolean;
+  /** The runner's process has just started: what Plan desk still has as running under its id is not. */
+  starting?: boolean;
 }
 
 /** The whole runtime of a task: what is left out is cleared. */

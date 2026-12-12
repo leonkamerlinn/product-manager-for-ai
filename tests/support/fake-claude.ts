@@ -1,7 +1,7 @@
 // A stand-in for the `claude` CLI in the runner's tests. It takes the same arguments, prints the
 // same kind of event lines, and (in the modes that do work) calls Plan desk's MCP tools the way an
 // agent would. What it does is set by the FAKE_CLAUDE variable, a JSON object:
-//   mode            work | nothing | hang | crash | auth | limit | gone      (default: nothing)
+//   mode            work | nothing | hang | crash | auth | limit | gone | nomcp   (default: nothing)
 //   modeFile        a file whose text is the mode, read at each start: a test changes it between runs
 //   byConfigDir     the mode for a profile, by its CLAUDE_CONFIG_DIR ('' for the default profile); it comes first
 //   server          Plan desk's address, for `work`
@@ -10,6 +10,7 @@
 //   prUrl           for `work`: the pull request the build is handed in with
 //   ignoreSettings  for `work`: the hooks of `--settings` are not run, as when the CLI finds the file invalid
 // `gone` is a session store that lost everything: a resumed session is not found, a new one works.
+// `nomcp` is a profile whose connection to Plan desk failed: the session starts, and nothing gets done.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -90,7 +91,7 @@ say({
   type: 'system',
   subtype: 'init',
   cwd: process.cwd(),
-  mcp_servers: [{ name: 'pm', status: 'connected', source: 'dynamic' }],
+  mcp_servers: [{ name: 'pm', status: mode === 'nomcp' ? 'failed' : 'connected', source: 'dynamic' }],
   model: flag('--model') ?? 'claude-sonnet-5-5',
   permissionMode: flag('--permission-mode') ?? 'default',
 });

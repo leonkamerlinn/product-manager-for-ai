@@ -44,7 +44,7 @@ export interface RunOutcome {
   branch: string | null;
 }
 
-const NO_FACTS: StreamFacts = { init: false, mcpConnected: null, limitedUntil: null, error: null };
+const NO_FACTS: StreamFacts = { init: false, mcpConnected: null, signedOut: false, limitedUntil: null, error: null };
 
 /** In words, what went wrong with a CLI process; null when it ran and ended without an error. */
 export function processFailure(profile: string, end: RunEnd): string | null {

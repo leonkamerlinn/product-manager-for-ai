@@ -347,6 +347,8 @@ export function tokenSource(home: string, server: string, opts: TokenSourceOptio
   let renewing: Promise<string> | null = null;
   let holdUntil = 0;
   let lastFailure: Error | null = null;
+  /** The refresh token Plan desk refused for good, and its answer: not asked with again. A new sign-in puts another one in the file. */
+  let refused: { token: string; error: SignInNeeded } | null = null;
 
   const mine = (): Credentials | null => {
     const c = readCredentials(home);
@@ -364,7 +366,11 @@ export function tokenSource(home: string, server: string, opts: TokenSourceOptio
         if (!c) throw new SignInNeeded('The sign-in on this Mac is gone.');
         // Another process renewed it while this one waited.
         if (left(c) > EARLY_MS) return c.access_token;
-        const next = await renew(c, now, retryMs);
+        if (refused?.token === c.refresh_token) throw refused.error;
+        const next = await renew(c, now, retryMs).catch((e: Error) => {
+          if (e instanceof SignInNeeded) refused = { token: c.refresh_token, error: e };
+          throw e;
+        });
         // On disk first. Used first and lost in a crash, the refresh token in the file would be a dead one.
         writeCredentials(home, next);
         return next.access_token;
@@ -376,6 +382,8 @@ export function tokenSource(home: string, server: string, opts: TokenSourceOptio
     const c = mine();
     if (!c) return null;
     if (left(c) > EARLY_MS) return c.access_token;
+    // Plan desk counts the requests to its token endpoint: a runner that asked at every call would soon be refused there too.
+    if (refused?.token === c.refresh_token) throw refused.error;
     if (now() >= holdUntil) {
       renewing ??= renewed().finally(() => {
         renewing = null;

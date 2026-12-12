@@ -26,8 +26,10 @@ export interface RunSpec {
 export interface StreamFacts {
   /** The session started (a `system/init` event came). */
   init: boolean;
-  /** Plan desk's MCP server is connected; null when the session never started. */
+  /** Plan desk's MCP server is connected; null when the session never started, or the server was still connecting then. */
   mcpConnected: boolean | null;
+  /** The CLI could not sign in to Claude: the profile's login ran out. */
+  signedOut: boolean;
   /** A usage limit refused the run: the time (ms) it is over. */
   limitedUntil: number | null;
   /** In words, why the run failed; null when it did not. */
@@ -79,6 +81,7 @@ const ERROR_MAX = 600;
 export function streamReader(mcpServer = 'pm'): { line(raw: string): void; facts(): StreamFacts } {
   let init = false;
   let mcpConnected: boolean | null = null;
+  let signedOut = false;
   let limitedUntil: number | null = null;
   let assistantError: string | null = null;
   let result: { failed: boolean; said: string } | null = null;
@@ -97,7 +100,9 @@ export function streamReader(mcpServer = 'pm'): { line(raw: string): void; facts
       if (e.type === 'system' && e.subtype === 'init') {
         init = true;
         const servers: { name?: string; status?: string }[] = Array.isArray(e.mcp_servers) ? e.mcp_servers : [];
-        mcpConnected = servers.some((s) => s.name === mcpServer && s.status === 'connected');
+        // Still connecting is not known yet. A server that is not listed, or that failed, is not connected.
+        const mine = servers.find((s) => s.name === mcpServer)?.status;
+        mcpConnected = mine === 'connected' ? true : mine === 'pending' ? null : false;
       } else if (e.type === 'rate_limit_event') {
         // `allowed` with only the paid overage refused is not a limit.
         if (e.rate_limit_info?.status === 'rejected') {
@@ -106,6 +111,7 @@ export function streamReader(mcpServer = 'pm'): { line(raw: string): void; facts
         }
       } else if (e.type === 'assistant' && typeof e.error === 'string' && e.error) {
         assistantError = e.error;
+        if (e.error === 'authentication_failed') signedOut = true;
       } else if (e.type === 'result') {
         // `subtype` says success even for a failed sign-in, and a refused tool call is not a failed run.
         const text = typeof e.result === 'string' ? e.result.trim() : '';
@@ -116,7 +122,7 @@ export function streamReader(mcpServer = 'pm'): { line(raw: string): void; facts
       let error: string | null = null;
       if (result) error = result.failed ? [assistantError, result.said].filter(Boolean).join(': ') : null;
       else error = assistantError;
-      return { init, mcpConnected, limitedUntil, error: error === null ? null : error.slice(0, ERROR_MAX) };
+      return { init, mcpConnected, signedOut, limitedUntil, error: error === null ? null : error.slice(0, ERROR_MAX) };
     },
   };
 }

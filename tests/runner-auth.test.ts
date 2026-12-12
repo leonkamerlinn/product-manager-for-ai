@@ -261,6 +261,22 @@ test('a refused refresh token means sign-in is needed, and the status says so', 
   await until(() => runner.status().connection === 'connected', 'the runner to be connected again');
 });
 
+test('a refused refresh token is asked with once, until this Mac is signed in again', async () => {
+  const { home, first } = await signedIn(true);
+  writeFileSync(file(home), JSON.stringify({ ...first, refresh_token: 'not-a-token-the-server-knows' }), { mode: 0o600 });
+  const token = tokenSource(home, base, { now: () => first.expires_at - 60_000 });
+  // A runner asks at every hello, look at the queue and reconnect of its event stream.
+  for (let i = 0; i < 6; i++) await assert.rejects(token(), (e: Error) => e instanceof SignInNeeded && /Sign in again: npm run runner -- login/.test(e.message));
+  assert.equal(tokens.asked, 1, 'Plan desk counts the requests to its token endpoint: a refusal is not asked for again');
+
+  // Signed in again: the file holds another refresh token, and that one is used at once.
+  writeFileSync(file(home), JSON.stringify(first), { mode: 0o600 });
+  const fresh = await token();
+  assert.equal(tokens.asked, 2);
+  assert.notEqual(fresh, first.access_token);
+  assert.notEqual((await queue(fresh)).status, 401, 'signed in');
+});
+
 test('a hosted Plan desk with no sign-in on this Mac: the calls go without a token and are refused', async () => {
   const home = tmp('home');
   assert.equal(await tokenSource(home, base)(), null);

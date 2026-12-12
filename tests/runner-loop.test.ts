@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { configPath, saveConfig } from '../runner/config.ts';
 import { startOf } from '../runner/children.ts';
@@ -314,6 +314,8 @@ test('with every profile at its limit a task waits, and its attempts stay', asyn
   await runner.start();
   const id = await w.newTask('Nobody can');
   await until(() => starts(w.record).length === 2, 'both profiles to be tried');
+  // A start is on record as soon as its session is open: wait for the second run to end as well.
+  await until(() => runner.status().running.length === 0, 'both runs to end');
   await runner.idle();
   await runner.sync();
   const d = await w.detail(id);
@@ -394,4 +396,131 @@ test('a start stops the agents a crashed runner left behind', async (t) => {
   await until(() => !alive(leftover), 'the leftover agent to be stopped');
   assert.equal(alive(stranger), true, 'a process that only has the same id is left alone');
   assert.ok(w.lines.some((l) => /Stopped 1 agent that an earlier runner left running/.test(l)), w.lines.join('\n'));
+});
+
+const fromRunner = (w: { problems(): { source: string; level: string; title: string }[] }) => w.problems().filter((p) => p.source === 'runner');
+
+test('a profile that is signed out of Claude is set aside: no task is given up, and no attempt is used', async (t) => {
+  let skew = 0;
+  const w = await world(t, { mode: 'auth', deps: { now: () => Date.now() + skew } });
+  const runner = w.make();
+  await runner.start();
+  const ids = [await w.newTask('One'), await w.newTask('Two'), await w.newTask('Three')];
+  const first = await w.settled(ids[0], 'draft');
+  await until(() => runner.status().running.length === 0, 'the runs to end');
+  await runner.idle();
+  await runner.sync();
+  await runner.sync();
+
+  const tried = starts(w.record);
+  assert.ok(tried.length >= 1 && tried.length <= 2, `${tried.length} starts: only the runs that began before the first one ended`);
+  assert.ok(tried.every((s) => s.configDir === null), 'the other account is not used in its place');
+  for (const id of ids) {
+    const d = await w.detail(id);
+    assert.equal(d.task.status, 'draft');
+    if (d.runtime) assert.deepEqual([d.runtime.state, d.runtime.attempts], ['stopped', 0], 'not an attempt of the task');
+  }
+  assert.match(first.runtime!.detail, /^The claude profile is signed out of Claude\. Sign it in on this Mac \(env -u CLAUDE_CONFIG_DIR \S+ auth login\); its steps go on by themselves after that\.$/);
+  const status = runner.status();
+  assert.deepEqual(status.profiles.map((p) => [p.name, p.ok]), [['claude', false], ['claude2', true]]);
+  assert.equal(status.profiles[0].detail, first.runtime!.detail);
+  assert.deepEqual(status.skipped.map((s) => s.reason), ids.map(() => `The "claude" profile cannot run: ${first.runtime!.detail}`));
+  assert.deepEqual(fromRunner(w).map((p) => p.level), ['warning'], 'said once, and not as an error');
+  assert.match(fromRunner(w)[0].title, /^The claude profile is signed out of Claude\. Sign it in on this Mac/);
+  await until(async () => (await w.projectRunner()).drivers[0].ok === false, 'the project page to know');
+
+  // Signed in again. After a while the profile is tried, and the tasks go on.
+  writeFileSync(w.modeFile, 'work');
+  skew += 6 * 60_000;
+  await runner.sync();
+  for (const id of ids) await w.settled(id, 'waiting_for_me');
+  assert.equal((await w.detail(ids[0])).runtime!.attempts, 1);
+  await until(() => runner.status().profiles[0].ok, 'the profile to be fine again');
+  assert.equal(fromRunner(w).length, 1);
+});
+
+test("a profile without Plan desk's connection is set aside, and the task says why", async (t) => {
+  let skew = 0;
+  const w = await world(t, { mode: 'nomcp', deps: { now: () => Date.now() + skew } });
+  const runner = w.make();
+  await runner.start();
+  const id = await w.newTask('Nobody can reach Plan desk');
+  const d = await w.settled(id, 'draft');
+  await runner.idle();
+  await runner.sync();
+  assert.equal(starts(w.record).length, 1);
+  assert.deepEqual([d.runtime!.state, d.runtime!.attempts], ['stopped', 0]);
+  assert.match(d.runtime!.detail, /^The claude profile has no connection to Plan desk: its MCP server "pm" is not connected\. Check it on this Mac \(env -u CLAUDE_CONFIG_DIR \S+ mcp list\); its steps go on by themselves after that\.$/);
+  assert.deepEqual(fromRunner(w).map((p) => p.level), ['warning']);
+  assert.deepEqual(runner.status().profiles.map((p) => [p.name, p.ok]), [['claude', false], ['claude2', true]]);
+
+  // Each try is a run that costs something, so a profile that stays like this is tried less and less often.
+  const tryAfter = async (minutes: number) => {
+    skew += minutes * 60_000;
+    await runner.sync();
+    await new Promise((r) => setTimeout(r, 150));
+    await until(() => runner.status().running.length === 0, 'the run to end');
+    await runner.idle();
+    return starts(w.record).length;
+  };
+  assert.equal(await tryAfter(4), 1, 'not yet');
+  assert.equal(await tryAfter(2), 2, 'after five minutes');
+  assert.equal(await tryAfter(6), 2, 'then ten');
+  assert.equal(await tryAfter(5), 3);
+  assert.equal(await tryAfter(19), 3, 'then twenty');
+  assert.equal(await tryAfter(2), 4);
+  assert.equal((await w.detail(id)).runtime!.attempts, 0);
+  assert.equal(fromRunner(w).length, 1, 'said once');
+});
+
+test('a remote that cannot be reached is waited out: no attempt is used, and nothing is given up', async (t) => {
+  let skew = 0;
+  const w = await world(t, { deps: { now: () => Date.now() + skew } });
+  renameSync(w.remote, `${w.remote}.gone`);
+  const runner = w.make();
+  await runner.start();
+  const id = await w.newTask('Sent during an outage');
+  const d = await w.settled(id, 'draft');
+  await runner.idle();
+  await runner.sync();
+  await runner.sync();
+  assert.deepEqual([d.runtime!.state, d.runtime!.attempts], ['stopped', 0], 'no agent started: not an attempt');
+  assert.match(d.runtime!.detail, /^The task's worktree could not be made: [^]+ The runner tries again in 5 minutes\.$/);
+  assert.equal(starts(w.record).length, 0);
+  assert.equal(w.calls.runtime.filter((r) => r.task === id && r.state === 'running').length, 1, 'and not tried again at every look at the queue');
+  assert.deepEqual(fromRunner(w).map((p) => p.level), ['warning'], 'the owner is told, once');
+  assert.deepEqual(runner.status().skipped, [{ task_id: id, reason: 'Waits a moment before its next attempt.' }]);
+
+  // The remote is back.
+  renameSync(`${w.remote}.gone`, w.remote);
+  skew += 6 * 60_000;
+  await runner.sync();
+  const after = await w.settled(id, 'waiting_for_me');
+  assert.equal(after.runtime!.attempts, 1);
+  assert.equal(fromRunner(w).length, 1);
+});
+
+test('a runner that starts again says so: what it ran before is no longer shown as running', async (t) => {
+  const SESSION = 'b170c087-08e9-4b2c-92d3-25e07d3e149e';
+  const w = await world(t, { mode: 'hang', deps: { helloMs: 40 } });
+  // What the runner that died had told Plan desk: hello, and "running" for a task.
+  await w.client.hello({ id: RUNNER, host: 'test-mac', version: '0.0.0-test', projects: [{ name: 'alpha', deliver: 'branch' }], drivers: [], max_active_tasks: 2, running: 1, paused: false });
+  const stale = await w.newTask('Was running when the Mac lost power');
+  await w.client.setRuntime(stale, { runner_id: RUNNER, state: 'running', agent_profile: 'claude', session_id: SESSION, item_key: 'claim', attempts: 1, detail: '', started_at: new Date().toISOString() });
+  // Meanwhile the owner set it to run by hand, so the runner that comes back does not start it.
+  assert.equal((await w.api('PUT', `/api/tasks/${stale}/execution`, { agent_profile: 'manual', model: null, effort_level: null })).status, 200);
+  assert.equal((await w.detail(stale)).runtime!.state, 'running', 'back inside 90 seconds, its word still stands');
+
+  const runner = w.make();
+  await runner.start();
+  const rt = (await w.detail(stale)).runtime!;
+  assert.deepEqual([rt.state, rt.session_id, rt.attempts, rt.detail], ['stopped', SESSION, 1, 'The runner stopped unexpectedly while this ran. It is running again.']);
+  assert.equal(starts(w.record).length, 0);
+
+  // Only its first hello says so: a run it starts stays running through the hellos after it.
+  const id = await w.newTask('Runs now');
+  await until(() => starts(w.record).length === 1, 'the agent to start');
+  await runner.idle();
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal((await w.detail(id)).runtime!.state, 'running');
 });
