@@ -178,6 +178,55 @@ test('the event stream gives each event, and opens again after the server drops 
   await srv.close();
 });
 
+test('an address that answers with a web page is not the stream: it never counts as open, and is asked less and less often', async () => {
+  // What a Plan desk older than the runner does (its web app answers every path it does not know), and any wrong address.
+  const srv = await tiny((_req, res) => void res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end('<!doctype html><title>Plan desk</title>'));
+  const stop = new AbortController();
+  const log: string[] = [];
+  const waits: number[] = [];
+  const following = followEvents({
+    url: `${srv.url}/runner/events`,
+    headers: async () => ({}),
+    onOpen: () => log.push('open'),
+    onEvent: () => log.push('event'),
+    onDown: (why) => log.push(why.message),
+    signal: stop.signal,
+    backoff: (attempt) => (waits.push(attempt), 5),
+  });
+  await until(() => waits.length >= 4, 'four tries');
+  stop.abort();
+  await following;
+  await srv.close();
+  assert.deepEqual(waits.slice(0, 4), [1, 2, 3, 4], 'each wait is longer than the one before');
+  assert.ok(!log.includes('open') && !log.includes('event'), log.join(' | '));
+  assert.equal(log[0], `${srv.url} answered, but not with Plan desk's event stream (it sent text/html). Is the Plan desk there older than this runner, or is the address wrong?`);
+});
+
+test('a stream that is cut just after it opens is opened less and less often; one that stayed up starts the count again', async () => {
+  const srv = await tiny((_req, res, n) => {
+    sse(res);
+    // The second one stays up for a while; every other one is cut at once.
+    setTimeout(() => res.destroy(), n === 2 ? 600 : 10);
+  });
+  const stop = new AbortController();
+  const waits: number[] = [];
+  const following = followEvents({
+    url: `${srv.url}/runner/events`,
+    headers: async () => ({}),
+    onOpen: () => {},
+    onEvent: () => {},
+    onDown: () => {},
+    signal: stop.signal,
+    backoff: (attempt) => (waits.push(attempt), 5),
+    steadyMs: 150,
+  });
+  await until(() => waits.length >= 4, 'four lost streams');
+  stop.abort();
+  await following;
+  await srv.close();
+  assert.deepEqual(waits.slice(0, 4), [1, 1, 2, 3]);
+});
+
 test('a stream that says nothing for too long is opened again', async () => {
   const srv = await tiny((_req, res) => sse(res));
   const stop = new AbortController();
