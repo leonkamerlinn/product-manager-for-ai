@@ -15,6 +15,17 @@ test('tidyRemote treats the ways of writing one GitHub repository alike', () => 
   for (const u of ['git@github.com:Acme/Shop.git', 'https://GitHub.com/acme/shop/', 'ssh://git@github.com/acme/shop.git'])
     assert.equal(tidyRemote(u), 'github.com/acme/shop', u);
   assert.equal(tidyRemote('/tmp/Remote.git'), '/tmp/Remote.git');
+  assert.equal(tidyRemote('https://github.com//acme//shop.git'), 'github.com/acme/shop');
+});
+
+test('pushVerdict refuses a push to another network repository, and lets a local scratch repository through', () => {
+  const ref = { localRef: 'refs/heads/x', localSha: 'a'.repeat(40), remoteRef: 'refs/heads/main', remoteSha: '0'.repeat(40) };
+  const o = { branch: 'pm/7-fix', origin: 'git@github.com:acme/shop.git', refs: [ref] };
+  assert.match(pushVerdict({ ...o, remoteUrl: 'https://github.com/acme/other.git' })!, /only to the task's own repository/);
+  assert.ok(pushVerdict({ ...o, origin: null, remoteUrl: 'git@github.com:acme/shop.git' }));
+  assert.ok(!pushVerdict({ ...o, remoteUrl: 'https://x-access-token:ghp_secret@github.com/acme/other' })!.includes('ghp_secret'));
+  assert.equal(pushVerdict({ ...o, remoteUrl: '/tmp/scratch.git' }), null);
+  assert.equal(pushVerdict({ ...o, remoteUrl: 'file:///tmp/scratch.git' }), null);
 });
 
 test('pushVerdict: the task branch passes; main, a tag, a deletion and a second ref are refused; another repository passes', () => {
@@ -26,7 +37,7 @@ test('pushVerdict: the task branch passes; main, a tag, a deletion and a second 
   assert.ok(pushVerdict({ ...o, refs: [ref('refs/heads/pm/7-fix', '0'.repeat(40))] }));
   assert.ok(pushVerdict({ ...o, refs: [ref('refs/heads/pm/7-fix'), ref('refs/heads/main')] }));
   assert.equal(pushVerdict({ ...o, remoteUrl: '/tmp/scratch.git', refs: [ref('refs/heads/main')] }), null);
-  assert.equal(pushVerdict({ ...o, origin: null, refs: [ref('refs/heads/main')] }), null);
+  assert.equal(pushVerdict({ ...o, origin: null, remoteUrl: '/tmp/scratch.git', refs: [ref('refs/heads/main')] }), null);
 });
 
 test('commandVerdict refuses merges and pushes that skip the guard, and lets ordinary commands through', () => {
@@ -38,9 +49,16 @@ test('commandVerdict refuses merges and pushes that skip the guard, and lets ord
     'git -c core.hooksPath=/dev/null push',
     'GIT_CONFIG_COUNT=0 git push origin main',
     'cd x && gh pr merge 3',
+    'gh pr --repo acme/shop merge 3',
+    'gh api graphql -f query="mutation { mergePullRequest(input: {pullRequestId: \\"x\\"}) { clientMutationId } }"',
+    'gh api -X PATCH repos/acme/shop/git/refs/heads/main -f sha=abc',
+    'git push --no-verif origin HEAD:main',
+    'export GIT_CONFIG_COUNT=0; git push origin main',
+    'PLANDESK_TASK_BRANCH=main git push origin main',
+    'unset PLANDESK_TASK_ORIGIN',
   ])
     assert.ok(commandVerdict(c), c);
-  for (const c of ['gh pr create --fill', 'gh pr view 12 --json state', 'git push --force-with-lease origin pm/7-fix', 'npm test', 'grep -r merge src', 'echo GIT_CONFIG_COUNT'])
+  for (const c of ['gh pr create --fill', 'gh pr view 12 --json state,mergedAt', 'git push --force-with-lease origin pm/7-fix', 'npm test', 'grep -r merge src', 'echo GIT_CONFIG_COUNT', 'gh api repos/acme/shop/git/refs/heads/main', 'git log --merges'])
     assert.equal(commandVerdict(c), null, c);
 });
 

@@ -29,8 +29,16 @@ export function tidyRemote(url: string): string {
   if (withScheme) [host, path] = [withScheme[1], withScheme[2] ?? ''];
   else if (scp && !u.startsWith('/') && !u.startsWith('.')) [host, path] = [scp[1], scp[2]];
   else return u;
-  path = path.replace(/^\/+/, '').replace(/\/+$/, '').replace(/\.git$/i, '');
+  path = path.replace(/\/{2,}/g, '/').replace(/^\/+/, '').replace(/\/+$/, '').replace(/\.git$/i, '');
   return `${host}/${path}`.toLowerCase();
+}
+
+/** An address on the network (not a folder on this Mac, not `file://`). */
+function onNetwork(url: string): boolean {
+  const u = url.trim();
+  if (/^file:/i.test(u)) return false;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) return true;
+  return /^(?:[^@/\s:]+@)?[^:/\s]+:(?!\/\/)/.test(u) && !u.startsWith('/') && !u.startsWith('.');
 }
 
 export interface PushRef {
@@ -49,9 +57,18 @@ export function parsePushRefs(input: string): PushRef[] {
     .map(([localRef, localSha, remoteRef, remoteSha]) => ({ localRef, localSha, remoteRef, remoteSha }));
 }
 
-/** Why a push is refused; null to let it go on. Only pushes to the task's own repository are checked. */
+/**
+ * Why a push is refused; null to let it go on. To the task's own repository only the task's branch
+ * goes; another repository on the network is refused; a folder on this Mac (the scratch
+ * repositories a project's tests make) is not the guard's business.
+ */
 export function pushVerdict(o: { branch: string; origin: string | null; remoteUrl: string; refs: PushRef[] }): string | null {
-  if (!o.origin || tidyRemote(o.remoteUrl) !== tidyRemote(o.origin)) return null;
+  const toOrigin = o.origin !== null && tidyRemote(o.remoteUrl) === tidyRemote(o.origin);
+  if (!toOrigin) {
+    if (!onNetwork(o.remoteUrl)) return null;
+    // Named as tidied: an address may carry a token.
+    return `The runner lets an agent push only to the task's own repository, and ${tidyRemote(o.remoteUrl)} is another one. ${HAND_IN}`;
+  }
   const own = `refs/heads/${o.branch}`;
   for (const ref of o.refs) {
     const name = ref.remoteRef.replace(/^refs\/heads\//, '');
@@ -66,12 +83,25 @@ export function pushVerdict(o: { branch: string; origin: string | null; remoteUr
 const MERGE = `Merging is the owner's to do: the runner refuses "gh pr merge" and GitHub's merge endpoint. ${HAND_IN}`;
 const SKIPS = `This push would skip the runner's check of what is pushed (--no-verify, or another hooks setting). Push your task's branch with a plain git push. ${HAND_IN}`;
 
-/** Why a Bash command is refused; null to let it run. A check on the command's text, part by part. */
+const GUARDED = `The runner's guard settings (PLANDESK_*) are not for an agent to change. ${HAND_IN}`;
+const REFS = `Moving a branch through GitHub's API is a push the runner does not check. Push your task's branch with a plain git push. ${HAND_IN}`;
+
+/**
+ * Why a Bash command is refused; null to let it run. A check on the command's text: it stops the
+ * plain forms, which is what an agent writes by mistake, not an agent set on getting around it.
+ */
 export function commandVerdict(command: string): string | null {
+  if (/\bPLANDESK_[A-Z_]*=|\bunset\b[^;&|\n]*\bPLANDESK_/.test(command)) return GUARDED;
+  // Over the whole command: a setting exported in one part is in force for a push in the next.
+  const pushes = /\bgit\b[^;&|\n]*\bpush\b/.test(command);
+  if (pushes && /--no-ver|\bcore\.hooksPath\b|\bGIT_CONFIG_[A-Z0-9_]*=|\bunset\b[^;&|\n]*\bGIT_CONFIG|--git-dir\b|--work-tree\b/.test(command)) return SKIPS;
   for (const part of command.split(/&&|\|\||[;|\n]/)) {
-    if (/\bgh\s+pr\s+merge\b/.test(part)) return MERGE;
-    if (/\/merges?\b/.test(part) && (/\bgh\s+api\b/.test(part) || (/\bcurl\b/.test(part) && /github/i.test(part)))) return MERGE;
-    if (/\bgit\b.*\bpush\b/.test(part) && /--no-verify\b|\bcore\.hooksPath\b|\bGIT_CONFIG_[A-Z0-9_]*=|--git-dir\b|--work-tree\b/.test(part)) return SKIPS;
+    if (/\bgh\b.*\bpr\b.*\bmerge\b/.test(part)) return MERGE;
+    const api = /\bgh\s+api\b/.test(part) || (/\bcurl\b/.test(part) && /github/i.test(part));
+    if (!api) continue;
+    if (/\/merges?\b|mergePullRequest|enablePullRequestAutoMerge/.test(part)) return MERGE;
+    const writes = /(?:-X|--method|--request)\s*=?\s*['"]?(?:PATCH|POST|PUT|DELETE)\b|\s-[fFd]\s|--(?:raw-)?field\b|--data\b|--input\b/i.test(part);
+    if (/\bgit\/refs\b/.test(part) && writes) return REFS;
   }
   return null;
 }
