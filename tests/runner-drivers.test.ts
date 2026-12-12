@@ -51,7 +51,7 @@ test('the argument list: first run, resume, model, effort, strict_mcp; no --mode
 
 test('readStream finds system/init after hook events', async () => {
   const facts = await readStream(lines(HOOK, HOOK, HOOK_DONE, '', 'not json at all', INIT, ALLOWED, DONE));
-  assert.deepEqual(facts, { init: true, mcpConnected: true, signedOut: false, limitedUntil: null, error: null });
+  assert.deepEqual(facts, { init: true, mcpConnected: true, signedOut: false, limitedUntil: null, error: null, servers: ['pm'] });
 
   const failed = await readStream(lines(HOOK, { ...INIT, mcp_servers: [{ name: 'other', status: 'connected' }, { name: 'pm', status: 'failed' }] }, DONE));
   assert.equal(failed.mcpConnected, false);
@@ -60,7 +60,9 @@ test('readStream finds system/init after hook events', async () => {
   assert.equal((await readStream(lines({ ...INIT, mcp_servers: [{ name: 'plandesk', status: 'connected' }] }, DONE), 'plandesk')).mcpConnected, true);
   // Still connecting when the session started: not known, and not held against the profile.
   assert.equal((await readStream(lines({ ...INIT, mcp_servers: [{ name: 'pm', status: 'pending' }] }, DONE))).mcpConnected, null);
-  assert.deepEqual(await readStream(lines()), { init: false, mcpConnected: null, signedOut: false, limitedUntil: null, error: null });
+  assert.deepEqual(await readStream(lines()), { init: false, mcpConnected: null, signedOut: false, limitedUntil: null, error: null, servers: [] });
+  // The servers the session loaded, by name, whatever their state: what the settings window offers.
+  assert.deepEqual((await readStream(lines({ ...INIT, mcp_servers: [{ name: 'pm', status: 'connected' }, { name: 'playwright', status: 'failed' }] }, DONE))).servers, ['pm', 'playwright']);
 });
 
 test('a rejected rate limit gives the reset time in milliseconds', async () => {
@@ -124,7 +126,7 @@ test('the config folder is set only when the driver has one, and standard input 
     assert.ok(first.pid > 0);
     const done = await first.done;
     assert.equal(done.exitCode, 0);
-    assert.deepEqual(done.facts, { init: true, mcpConnected: true, signedOut: false, limitedUntil: null, error: null });
+    assert.deepEqual(done.facts, { init: true, mcpConnected: true, signedOut: false, limitedUntil: null, error: null, servers: ['pm'] });
 
     const second = new ClaudeDriver('claude2', driver({ command, config_dir: '~/.claude-2' }), { serverUrl: SERVER, env });
     await second.start(run({ cwd: dir, logPath: join(dir, 'logs', 'run-2.jsonl'), resume: true })).done;

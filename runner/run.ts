@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { expandHome, type RunnerConfig } from './config.ts';
 import type { AgentDriver, RunEnd, RunningAgent, StreamFacts } from './drivers.ts';
 import { ensureGuardHooks, guardEnv } from './guard.ts';
-import { runSettings } from './runSettings.ts';
+import { allowedServersOf, runSettings } from './runSettings.ts';
 import type { PlannedRun } from './scheduler.ts';
 import { baseRef, ensureWorktree, originUrl } from './worktree.ts';
 
@@ -45,7 +45,7 @@ export interface RunOutcome {
   branch: string | null;
 }
 
-const NO_FACTS: StreamFacts = { init: false, mcpConnected: null, signedOut: false, limitedUntil: null, error: null };
+const NO_FACTS: StreamFacts = { init: false, mcpConnected: null, signedOut: false, limitedUntil: null, error: null, servers: [] };
 
 /** In words, what went wrong with a CLI process; null when it ran and ended without an error. */
 export function processFailure(profile: string, end: RunEnd): string | null {
@@ -97,7 +97,8 @@ export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> 
     });
     mkdirSync(dirname(settings), { recursive: true });
     const gate = { home: deps.home, repo: repoPath, worktree: tree.path, branch: tree.branch, base: await baseRef(repoPath), deliver: item.deliver, marker, test: repo.test_command ?? null };
-    writeFileSync(settings, runSettings({ gate, allowedServers: null }));
+    const account = deps.config.drivers[run.profile];
+    writeFileSync(settings, runSettings({ gate, allowedServers: account ? allowedServersOf(account) : null }));
     // The agent's git pushes only the task's branch to the task's repository (guard.ts).
     env = guardEnv({ hooks, branch: tree.branch, origin: await originUrl(repoPath) });
   } catch (e) {

@@ -21,6 +21,8 @@ export interface DriverConfig {
   mcp_server: string;
   /** Start the CLI with Plan desk's MCP server only. */
   strict_mcp: boolean;
+  /** The tool servers a run may load besides Plan desk's own; [] for Plan desk only. Left out: every one the account has. */
+  mcp_servers?: string[];
 }
 
 export interface RepoConfig {
@@ -61,6 +63,10 @@ const driver = z.looseObject({
     .regex(/^[A-Za-z0-9_-]{1,64}$/, 'must be the name of the MCP server: letters, digits, - or _.')
     .default(DRIVER_DEFAULTS.mcp_server),
   strict_mcp: z.boolean('must be true or false.').default(DRIVER_DEFAULTS.strict_mcp),
+  mcp_servers: z
+    .array(text('must be a list of tool server names.').pipe(z.string().max(100, 'must be a list of tool server names of 100 characters at most.')), 'must be a list of tool server names.')
+    .max(50, 'must name 50 tool servers at most.')
+    .optional(),
 });
 
 const repo = z.looseObject({

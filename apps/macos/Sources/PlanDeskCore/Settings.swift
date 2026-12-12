@@ -37,11 +37,23 @@ public struct SettingsReport: Decodable, Equatable, Sendable {
   public var remoteDelivers: [String: Delivery]
   /// Every mode the CLI has, `bypassPermissions` among them.
   public var permissionModes: [String]
+  /// By account, the tool servers the runner has seen its runs load: what the window offers.
+  public var serversSeen: [String: [String]]
 
   enum CodingKeys: String, CodingKey {
     case file, config
     case remoteDelivers = "remote_delivers"
     case permissionModes = "permission_modes"
+    case serversSeen = "servers_seen"
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    file = try c.decode(String.self, forKey: .file)
+    config = try c.decode(Values.self, forKey: .config)
+    remoteDelivers = try c.decode([String: Delivery].self, forKey: .remoteDelivers)
+    permissionModes = try c.decode([String].self, forKey: .permissionModes)
+    serversSeen = try c.decodeIfPresent([String: [String]].self, forKey: .serversSeen) ?? [:]
   }
 
   public struct Values: Decodable, Equatable, Sendable {
@@ -65,10 +77,16 @@ public struct SettingsReport: Decodable, Equatable, Sendable {
   public struct Account: Decodable, Equatable, Sendable {
     public var permissionMode: String
     public var strictMCP: Bool
+    /// The tool servers its runs may load besides Plan desk's; [] for Plan desk only; nil for every one.
+    public var mcpServers: [String]?
+    /// The name Plan desk's own server has for this account.
+    public var mcpServer: String?
 
     enum CodingKeys: String, CodingKey {
       case permissionMode = "permission_mode"
       case strictMCP = "strict_mcp"
+      case mcpServers = "mcp_servers"
+      case mcpServer = "mcp_server"
     }
   }
 
@@ -101,6 +119,35 @@ extension SettingsReport {
   }
 }
 
+/// Which of an account's tool servers its runs load.
+public enum ToolServers: Equatable, Sendable {
+  /// Every one the account has (the runner's default).
+  case all
+  /// Plan desk's own only.
+  case planDeskOnly
+  /// Plan desk's own and these.
+  case these([String])
+
+  init(_ account: SettingsReport.Account) {
+    // strict_mcp, the older switch, is "Plan desk only": the runner gives it the last word.
+    if account.strictMCP { self = .planDeskOnly; return }
+    switch account.mcpServers {
+    case nil: self = .all
+    case let names? where names.isEmpty: self = .planDeskOnly
+    case let names?: self = .these(names)
+    }
+  }
+
+  /// The value of `mcp_servers` in a patch.
+  var patchValue: Any {
+    switch self {
+    case .all: NSNull()
+    case .planDeskOnly: [String]()
+    case .these(let names): names
+    }
+  }
+}
+
 /// The form's values. Accounts and repositories are in the order of their names.
 public struct SettingsDraft: Equatable, Sendable {
   /// Plan desk's address, as typed.
@@ -116,8 +163,19 @@ public struct SettingsDraft: Equatable, Sendable {
   public struct Account: Equatable, Sendable, Identifiable {
     public let name: String
     public var permissionMode: String
-    /// The runner's `strict_mcp`: a run starts with Plan desk's MCP server only.
-    public var onlyPlanDeskTools: Bool
+    public var toolServers: ToolServers
+    /// The tool servers the runner has seen this account's runs load.
+    public let serversSeen: [String]
+    /// Plan desk's own server, which every run loads.
+    public var planDeskServer: String = "pm"
+
+    /// The servers the window offers to tick: every one seen or listed, but not Plan desk's own.
+    public var serverChoices: [String] {
+      var names = Set(serversSeen)
+      if case .these(let listed) = toolServers { names.formUnion(listed) }
+      names.remove(planDeskServer)
+      return names.sorted()
+    }
 
     public var id: String { name }
   }
@@ -141,7 +199,9 @@ public struct SettingsDraft: Equatable, Sendable {
     tasksAtOnce = config.maxActiveTasks
     longestRun = String(config.runTimeoutMinutes)
     accounts = config.drivers.keys.sorted().compactMap { name in
-      config.drivers[name].map { Account(name: name, permissionMode: $0.permissionMode, onlyPlanDeskTools: $0.strictMCP) }
+      config.drivers[name].map {
+        Account(name: name, permissionMode: $0.permissionMode, toolServers: ToolServers($0), serversSeen: report.serversSeen[name] ?? [], planDeskServer: $0.mcpServer ?? "pm")
+      }
     }
     repositories = config.repos.keys.sorted().compactMap { name in
       config.repos[name].map {
@@ -172,7 +232,11 @@ public struct SettingsDraft: Equatable, Sendable {
       guard let was = loaded.accounts.first(where: { $0.name == account.name }) else { continue }
       var fields: [String: Any] = [:]
       if account.permissionMode != was.permissionMode { fields["permission_mode"] = account.permissionMode }
-      if account.onlyPlanDeskTools != was.onlyPlanDeskTools { fields["strict_mcp"] = account.onlyPlanDeskTools }
+      if account.toolServers != was.toolServers {
+        // The list says it all: the older switch goes off with it.
+        fields["mcp_servers"] = account.toolServers.patchValue
+        fields["strict_mcp"] = false
+      }
       if !fields.isEmpty { drivers[account.name] = fields }
     }
     if !drivers.isEmpty { patch["drivers"] = drivers }
@@ -213,7 +277,7 @@ public struct SettingsDraft: Equatable, Sendable {
         continue
       }
       if account.permissionMode != was.permissionMode { next.accounts[index].permissionMode = account.permissionMode }
-      if account.onlyPlanDeskTools != was.onlyPlanDeskTools { next.accounts[index].onlyPlanDeskTools = account.onlyPlanDeskTools }
+      if account.toolServers != was.toolServers { next.accounts[index].toolServers = account.toolServers }
     }
     for repository in repositories {
       guard let was = loaded.repositories.first(where: { $0.name == repository.name }), let index = next.repositories.firstIndex(where: { $0.name == repository.name })

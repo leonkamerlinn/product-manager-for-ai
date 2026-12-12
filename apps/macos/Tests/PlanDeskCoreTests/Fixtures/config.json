@@ -11,7 +11,10 @@
         "command": "claude",
         "permission_mode": "auto",
         "mcp_server": "pm",
-        "strict_mcp": false
+        "strict_mcp": false,
+        "mcp_servers": [
+          "playwright"
+        ]
       },
       "claude2": {
         "command": "claude",
@@ -47,5 +50,11 @@
     "manual",
     "dontAsk",
     "plan"
-  ]
+  ],
+  "servers_seen": {
+    "claude2": [
+      "playwright",
+      "pm"
+    ]
+  }
 }
