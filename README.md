@@ -215,7 +215,7 @@ It needs Swift 6.2 or later (Xcode, or the command line tools). Its menu has **O
 
 ### What to know
 
-- **A Plan desk older than the runner** (the hosted app before this version is deployed) has no runner side. `status` says the address answered but not with Plan desk's event stream, the runner asks again at most once a minute, and `login` stores nothing.
+- **A Plan desk older than the runner** (the hosted app before this version is deployed) has no runner side. `status` says the address answered but not as Plan desk's runner side does, and the runner asks again at most once a minute. `login` says so before it opens the browser, and stores nothing: such a Plan desk would sign the runner in with a token that opens the tasks themselves.
 - **Sign-in lost.** After 90 days offline, or when you remove the client, the runner needs `login` again, and someone at the Mac. It can't report that to Plan desk: `status` and the menu bar say so. Until then it does not ask Plan desk for a token again; a `login` is picked up at once.
 - **A runner that dies** (a crash, a power cut) says nothing. When it starts again it stops the agents it left behind, and tells Plan desk that the runs it had are over; their sessions go on in new runs.
 - **A server restart.** For the seconds before the runner says hello again, a `/pm:work` session could pick up one of the runner's tasks. A draft can't be claimed twice; an accepted plan could be started by both.

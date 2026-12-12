@@ -105,6 +105,11 @@ export function createClient(opts: { server: string; token?: () => Promise<strin
       // not JSON: a proxy's page, or nothing
     }
     if (!res.ok) {
+      // The runner side refuses a token the way OAuth says to. Another 401 is not about the runner's sign-in:
+      // a Plan desk from before the runner asks for the owner's, and signing the runner in again changes nothing.
+      if (res.status === 401 && !/^bearer\b/i.test(res.headers.get('www-authenticate') ?? '')) {
+        throw new Error(`${server} answered 401 to ${method} ${path.split('?')[0]}, but not the way Plan desk's runner side does. Is the Plan desk there older than this runner, or is the address wrong?`);
+      }
       const said = [data?.message, data?.error_description].find((v): v is string => typeof v === 'string' && v !== '');
       throw new ServerError(res.status, typeof data?.error === 'string' ? data.error : 'error', said ?? `Plan desk answered ${res.status} to ${method} ${path.split('?')[0]}.`);
     }

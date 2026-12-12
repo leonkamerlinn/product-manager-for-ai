@@ -285,6 +285,30 @@ test('a hosted Plan desk with no sign-in on this Mac: the calls go without a tok
   assert.equal(await tokenSource(other.home, 'https://plandesk.example')(), null);
 });
 
+test('login at a Plan desk from before the runner opens no browser and stores nothing', async () => {
+  // What the hosted Plan desk did before it had a runner side: it signs in whoever asks, for any scope
+  // (its token opens the tasks themselves), and its web app answers the runner's addresses.
+  const older = createServer((req, res) => {
+    if (req.url?.startsWith('/runner/')) {
+      if (req.method === 'GET') return void res.writeHead(302, { location: '/' }).end();
+      return void res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' }).end('Sign in first.');
+    }
+    void fetch(`${base}${req.url}`).then(async (answer) => res.writeHead(answer.status, { 'content-type': answer.headers.get('content-type') ?? 'text/plain' }).end(await answer.text()));
+  });
+  await new Promise<void>((r) => older.listen(0, '127.0.0.1', r));
+  const olderBase = `http://127.0.0.1:${(older.address() as AddressInfo).port}`;
+  const home = tmp('home');
+  const seen: string[] = [];
+  const outcome = await login({ server: olderBase, home, open: async (url: string) => void seen.push(url), log: () => {}, timeoutMs: 1500 }).then(
+    () => 'signed in',
+    (e: Error) => e.message,
+  );
+  await stop(older);
+  assert.equal(outcome, `Plan desk at ${olderBase} is older than this runner: it has no runner side to sign in to. Update that Plan desk, then sign in again. Nothing was stored.`);
+  assert.deepEqual(seen, [], 'no browser');
+  assert.equal(existsSync(file(home)), false);
+});
+
 test('local mode needs no sign-in', async () => {
   const home = tmp('home');
   const said: string[] = [];
