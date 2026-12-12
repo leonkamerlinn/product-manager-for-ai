@@ -7,6 +7,11 @@ public enum RunnerCommand: Equatable, Sendable {
   case add(path: String)
   case install
   case uninstall
+  /// Prints the settings in use, as JSON (`SettingsReport` reads it).
+  case config
+  /// Changes settings: `patch` is a JSON merge patch (`SettingsDraft.patch(from:)` makes it).
+  case set(patch: String)
+  case remove(project: String)
 
   var arguments: [String] {
     switch self {
@@ -14,6 +19,9 @@ public enum RunnerCommand: Equatable, Sendable {
     case .add(let path): ["add", path]
     case .install: ["install"]
     case .uninstall: ["uninstall"]
+    case .config: ["config"]
+    case .set(let patch): ["set", "--json", patch]
+    case .remove(let project): ["remove", project]
     }
   }
 
@@ -21,11 +29,13 @@ public enum RunnerCommand: Equatable, Sendable {
   public func summary(of lines: [String]) -> String {
     let said = lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
     return switch self {
-    // `add` says what it added first; `login` ends with whom it signed in to.
-    case .add: said.first ?? "Done."
+    // `add` and `remove` say what they did first; `login` ends with whom it signed in to.
+    case .add, .remove: said.first ?? "Done."
     case .login: said.last ?? "Done."
     case .install: "The runner starts at login, and runs now."
     case .uninstall: "The runner no longer starts at login."
+    case .set: "Saved."
+    case .config: "Done."
     }
   }
 }

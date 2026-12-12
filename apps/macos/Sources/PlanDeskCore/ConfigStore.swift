@@ -48,6 +48,12 @@ public struct ConfigStore: Sendable {
   /// What the menu offers for "Maximum tasks at once". (The runner itself takes up to 64.)
   public static let maximumTasks = 1...8
 
+  /// What a picker of "tasks at once" offers: 1 to 8, and `current` when somebody set more by hand.
+  public static func taskChoices(with current: Int) -> [Int] {
+    let offered = Array(maximumTasks)
+    return offered.contains(current) ? offered : offered + [current]
+  }
+
   /// The runner's folder: `~/.plandesk`, or `PLANDESK_HOME`.
   public let home: URL
 

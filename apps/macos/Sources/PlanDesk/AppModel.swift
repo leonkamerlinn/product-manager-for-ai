@@ -120,7 +120,7 @@ final class AppModel {
       return try await launchd.load()
     case .uninstall:
       return try await launchd.unload()
-    case .login, .add:
+    case .login, .add, .config, .set, .remove:
       guard let program else { throw CommandFailed.noProgram }
       return try await program.run(command)
     }

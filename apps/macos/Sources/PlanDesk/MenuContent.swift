@@ -57,10 +57,8 @@ struct MenuContent: View {
     }
   }
 
-  /// 1 to 8, and what the config says when somebody set more by hand.
   private var choices: [Int] {
-    let offered = Array(ConfigStore.maximumTasks)
-    return offered.contains(model.config.maxActiveTasks) ? offered : offered + [model.config.maxActiveTasks]
+    ConfigStore.taskChoices(with: model.config.maxActiveTasks)
   }
 
   private var maximumTasks: Binding<Int> {

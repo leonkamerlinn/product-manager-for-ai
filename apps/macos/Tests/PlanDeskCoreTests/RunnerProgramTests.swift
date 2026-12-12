@@ -57,6 +57,9 @@ import Testing
     #expect(runner.arguments(for: .add(path: "/Users/me/my repo")) == start + ["add", "/Users/me/my repo"])
     #expect(runner.arguments(for: .install) == start + ["install"])
     #expect(runner.arguments(for: .uninstall) == start + ["uninstall"])
+    #expect(runner.arguments(for: .config) == start + ["config"])
+    #expect(runner.arguments(for: .set(patch: #"{"paused":true}"#)) == start + ["set", "--json", #"{"paused":true}"#])
+    #expect(runner.arguments(for: .remove(project: "my shop")) == start + ["remove", "my shop"])
   }
 
   @Test func `a command runs with the PATH and the folder the runner has, and gives what it printed`() async throws {
@@ -103,6 +106,11 @@ import Testing
     #expect(RunnerCommand.install.summary(of: ["Installed /Users/me/Library/LaunchAgents/com.plandesk.runner.plist.", "The runner runs now…"]) == "The runner starts at login, and runs now.")
     #expect(RunnerCommand.uninstall.summary(of: ["Removed …"]) == "The runner no longer starts at login.")
     #expect(RunnerCommand.login.summary(of: []) == "Done.")
+
+    #expect(RunnerCommand.set(patch: "{}").summary(of: ["Set paused: true"]) == "Saved.")
+    let removed = [#"Removed "shop" from the config."#, "The runner starts nothing more for it."]
+    #expect(RunnerCommand.remove(project: "shop").summary(of: removed) == #"Removed "shop" from the config."#)
+    #expect(RunnerCommand.config.summary(of: ["{", "}"]) == "Done.")
   }
 
   @Test func `launchd is asked about this user's runner`() async throws {

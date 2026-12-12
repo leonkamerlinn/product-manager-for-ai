@@ -85,6 +85,12 @@ private let written = """
     #expect(ConfigStore.maximumTasks == 1...8)
   }
 
+  @Test func `a picker of tasks at once offers 1 to 8, and a higher value somebody set by hand`() {
+    #expect(ConfigStore.taskChoices(with: 2) == Array(1...8))
+    #expect(ConfigStore.taskChoices(with: 8) == Array(1...8))
+    #expect(ConfigStore.taskChoices(with: 12) == Array(1...8) + [12])
+  }
+
   @Test(arguments: [#"{"paused": false,"#, "[]", "not json", ""])
   func `a config file that cannot be read is left as it is`(broken: String) throws {
     try home.write(broken, to: "config.json")
