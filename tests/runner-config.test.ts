@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { defaultConfig, expandHome, loadConfig, plandeskHome, runnerId, saveConfig, watchConfig, type RunnerConfig } from '../runner/config.ts';
+import { checkConfig, defaultConfig, expandHome, loadConfig, plandeskHome, runnerId, saveConfig, watchConfig, type RunnerConfig } from '../runner/config.ts';
 
 const home = () => mkdtempSync(join(tmpdir(), 'plandesk-config-'));
 const write = (dir: string, value: unknown) => writeFileSync(join(dir, 'config.json'), typeof value === 'string' ? value : JSON.stringify(value));
@@ -192,4 +192,11 @@ test("the runner's id is made once and kept", () => {
 
 test('the defaults are what a folder with no file gives', () => {
   assert.deepEqual(defaultConfig(), loadConfig(home()));
+});
+
+test('an object is checked with the same rules, and the sentence has no file in front', () => {
+  assert.equal(checkConfig({}).drivers.claude2.config_dir, '~/.claude-2');
+  assert.throws(() => checkConfig({ max_active_tasks: 'many' }), { message: 'max_active_tasks must be a whole number from 1 to 64.' });
+  assert.throws(() => checkConfig({ drivers: { manual: {} } }), { message: /^drivers\.manual cannot be a driver/ });
+  assert.throws(() => checkConfig([]), /must be one JSON object/);
 });

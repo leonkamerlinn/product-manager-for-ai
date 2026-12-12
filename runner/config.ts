@@ -101,6 +101,33 @@ export function expandHome(path: string): string {
 
 export const configPath = (home: string) => join(home, 'config.json');
 
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/**
+ * The config an object gives, with a default for everything it leaves out. Throws with sentences
+ * that name the wrong keys and have no file in front: the object need not come from one.
+ */
+export function checkConfig(value: unknown): RunnerConfig {
+  if (!isObject(value)) throw new Error('The config must be one JSON object.');
+  const result = schema.safeParse(value);
+  if (!result.success) {
+    throw new Error(
+      result.error.issues
+        .slice(0, 3)
+        .map((i) => `${i.path.join('.') || 'the file'} ${i.message}`)
+        .join(' '),
+    );
+  }
+  const config = result.data as RunnerConfig;
+  // A driver in the file takes the place of the default of that name; the other defaults stay.
+  config.drivers = { ...defaultDrivers(), ...config.drivers };
+  if ('manual' in config.drivers) throw new Error('drivers.manual cannot be a driver: "manual" means the user runs the task by hand.');
+  if (!(config.default_profile in config.drivers)) {
+    throw new Error(`default_profile must name one of the drivers (${Object.keys(config.drivers).join(', ')}).`);
+  }
+  return config;
+}
+
 function parse(raw: string, file: string): RunnerConfig {
   let json: unknown;
   try {
@@ -108,20 +135,12 @@ function parse(raw: string, file: string): RunnerConfig {
   } catch (e) {
     throw new Error(`${file} is not valid JSON: ${(e as Error).message}`);
   }
-  if (typeof json !== 'object' || json === null || Array.isArray(json)) throw new Error(`${file} must hold one JSON object.`);
-  const result = schema.safeParse(json);
-  if (!result.success) {
-    const said = result.error.issues.slice(0, 3).map((i) => `${i.path.join('.') || 'the file'} ${i.message}`);
-    throw new Error(`${file}: ${said.join(' ')}`);
+  if (!isObject(json)) throw new Error(`${file} must hold one JSON object.`);
+  try {
+    return checkConfig(json);
+  } catch (e) {
+    throw new Error(`${file}: ${(e as Error).message}`);
   }
-  const config = result.data as RunnerConfig;
-  // A driver in the file takes the place of the default of that name; the other defaults stay.
-  config.drivers = { ...defaultDrivers(), ...config.drivers };
-  if ('manual' in config.drivers) throw new Error(`${file}: drivers.manual cannot be a driver: "manual" means the user runs the task by hand.`);
-  if (!(config.default_profile in config.drivers)) {
-    throw new Error(`${file}: default_profile must name one of the drivers (${Object.keys(config.drivers).join(', ')}).`);
-  }
-  return config;
 }
 
 /** What a folder with no config file gives. */
