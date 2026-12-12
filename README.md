@@ -108,7 +108,7 @@ The rules stay where they were:
 - **Nothing is built before you accept.** The sessions the runner starts work through the same MCP tools, and every guard applies to them unchanged.
 - **You see the exact text.** The task page shows what the runner gives the agent, under **What the runner tells the agent**. The runner adds nothing to it.
 - **The runner can't decide for you.** Its own sign-in reads the work queue and reports what runs. It can't answer questions, accept plans or mark tasks done.
-- **You merge.** The runner and its agents never merge a pull request, and the runner never deletes a branch. The agent is told so, and each run's settings refuse `gh pr merge` outright. For a guarantee that holds against any command, protect the default branch on GitHub.
+- **You merge.** The runner and its agents never merge a pull request, and the runner never deletes a branch. The agent is told so, and the runner guards every run: to the task's repository its git pushes only the task's own branch (not `main`, no tag, no deletion), and its commands may not run `gh pr merge`, call GitHub's merge endpoint, or push past that check (`--no-verify`). The repository's own git hooks still run. This stops the ordinary ways, including by mistake; an agent set on getting around it could. Branch protection on GitHub does not help here: the agents push with your own login, which can bypass it.
 
 ### Set it up
 

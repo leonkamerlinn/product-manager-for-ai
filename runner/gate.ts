@@ -59,14 +59,14 @@ function flagsOf(a: GateArgs): string[] {
 }
 
 /**
- * The settings file for a run: one hook, on `submit_for_review` only, and what is refused outright.
+ * The gate's entry among a run's PreToolUse hooks (see runSettings.ts): on `submit_for_review` only.
  * `onFailure: "block"` is what makes a hook that breaks or runs out of time refuse the call;
  * without it the call goes through.
  */
-export function hookSettings(args: GateArgs): string {
+export function gateHook(args: GateArgs): { matcher: string; hooks: { type: 'command'; command: string; timeout: number; onFailure: 'block' }[] } {
   const command = [process.execPath, '--disable-warning=ExperimentalWarning', GATE_PATH, ...flagsOf(args)].map(quote).join(' ');
   const timeout = Math.ceil((args.testTimeout ?? TEST_TIMEOUT_S) + OTHER_S);
-  return JSON.stringify({ permissions: { deny: DENIED }, hooks: { PreToolUse: [{ matcher: GATE_MATCHER, hooks: [{ type: 'command', command, timeout, onFailure: 'block' }] }] } });
+  return { matcher: GATE_MATCHER, hooks: [{ type: 'command', command, timeout, onFailure: 'block' }] };
 }
 
 /** A check that failed: what is wrong and what to do, for the agent. */
@@ -236,5 +236,5 @@ const real = (path: string) => {
     return path;
   }
 };
-// Run as a command (the hook), not when another module takes `hookSettings` from here.
+// Run as a command (the hook), not when another module takes `gateHook` from here.
 if (process.argv[1] && real(process.argv[1]) === real(GATE_PATH)) process.exit(await main());

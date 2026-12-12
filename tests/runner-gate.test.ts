@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { hookSettings, type GateArgs } from '../runner/gate.ts';
+import { GATE_MATCHER, type GateArgs } from '../runner/gate.ts';
+import { runSettings } from '../runner/runSettings.ts';
 import { commit, isolateGit, makeRepoWithRemote, pushFromElsewhere, sh, tmp } from './support/git.ts';
 import { alive, until } from './support/runner.ts';
 
@@ -212,19 +213,33 @@ test('what it cannot check, it refuses', async () => {
 });
 
 test('the settings of a run refuse merging a pull request, whatever the permission mode', () => {
-  const settings = JSON.parse(hookSettings(world().args)) as { permissions?: { deny?: string[] } };
+  const settings = JSON.parse(runSettings({ gate: world().args, allowedServers: null })) as { permissions?: { deny?: string[] } };
   // The prompt says the user merges. This is the stop for an agent that tries anyway: no step ever needs it.
   assert.deepEqual(settings.permissions?.deny, ['Bash(gh pr merge:*)']);
 });
 
-test('hookSettings has the matcher, a timeout and onFailure block', async () => {
+test('the settings of a run ask for thinking summaries, load every tool server, and guard Bash beside the gate', () => {
+  const settings = JSON.parse(runSettings({ gate: world().args, allowedServers: null })) as Record<string, unknown> & {
+    hooks: { PreToolUse: { matcher: string; hooks: { command: string; timeout: number; onFailure: string }[] }[] };
+  };
+  assert.equal(settings.showThinkingSummaries, true);
+  assert.equal('allowedMcpServers' in settings, false);
+  const [gate, bash] = settings.hooks.PreToolUse;
+  assert.equal(gate.matcher, GATE_MATCHER);
+  assert.equal(bash.matcher, '^Bash$');
+  assert.equal(bash.hooks[0].onFailure, 'block');
+  assert.ok(bash.hooks[0].command.endsWith("guard.ts' 'command'"), bash.hooks[0].command);
+});
+
+test('the gate hook has the matcher, a timeout and onFailure block', async () => {
   const w = world();
   // A folder with a space and an apostrophe in its name: the command must survive a shell.
   const odd = join(w.home, "it's here");
   mkdirSync(odd);
   const args: GateArgs = { ...w.args, marker: join(odd, 'marker.json'), test: `test "$(cat thing.txt)" = 'the thing'` };
-  const settings = JSON.parse(hookSettings(args)) as { hooks: { PreToolUse: { matcher: string; hooks: { type: string; command: string; timeout: number; onFailure: string }[] }[] } };
-  assert.equal(settings.hooks.PreToolUse.length, 1);
+  const settingsOf = (a: GateArgs) => runSettings({ gate: a, allowedServers: null });
+  const settings = JSON.parse(settingsOf(args)) as { hooks: { PreToolUse: { matcher: string; hooks: { type: string; command: string; timeout: number; onFailure: string }[] }[] } };
+  assert.equal(settings.hooks.PreToolUse.length, 2);
   const [entry] = settings.hooks.PreToolUse;
   assert.equal(entry.matcher, '^mcp__.*__submit_for_review$');
   assert.ok(new RegExp(entry.matcher).test('mcp__pm__submit_for_review'));
@@ -236,7 +251,7 @@ test('hookSettings has the matcher, a timeout and onFailure block', async () => 
   assert.equal(hook.onFailure, 'block');
   // Longer than the tests may take (20 minutes by default), with room for the fetch.
   assert.ok(hook.timeout >= 20 * 60 + 120, String(hook.timeout));
-  assert.ok(hookSettings({ ...args, testTimeout: 60 }).includes('"timeout":360'));
+  assert.ok(settingsOf({ ...args, testTimeout: 60 }).includes('"timeout":360'));
   assert.ok(hook.command.includes(process.execPath));
   assert.ok(hook.command.includes(GATE));
 

@@ -1,0 +1,116 @@
+// The guard on what a runner agent may push and run: only its task's branch goes to the task's
+// repository, and no command merges a pull request. Pushes elsewhere, and the repository's own
+// hooks, go on as before.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { commandVerdict, ensureGuardHooks, guardEnv, pushVerdict, tidyRemote } from '../runner/guard.ts';
+import { commit, isolateGit, makeRepoWithRemote, sh, tmp } from './support/git.ts';
+
+isolateGit();
+
+test('tidyRemote treats the ways of writing one GitHub repository alike', () => {
+  for (const u of ['git@github.com:Acme/Shop.git', 'https://GitHub.com/acme/shop/', 'ssh://git@github.com/acme/shop.git'])
+    assert.equal(tidyRemote(u), 'github.com/acme/shop', u);
+  assert.equal(tidyRemote('/tmp/Remote.git'), '/tmp/Remote.git');
+});
+
+test('pushVerdict: the task branch passes; main, a tag, a deletion and a second ref are refused; another repository passes', () => {
+  const ref = (remoteRef: string, localSha = 'a'.repeat(40)) => ({ localRef: 'refs/heads/x', localSha, remoteRef, remoteSha: '0'.repeat(40) });
+  const o = { branch: 'pm/7-fix', origin: 'git@github.com:acme/shop.git', remoteUrl: 'https://github.com/acme/shop' };
+  assert.equal(pushVerdict({ ...o, refs: [ref('refs/heads/pm/7-fix')] }), null);
+  assert.match(pushVerdict({ ...o, refs: [ref('refs/heads/main')] })!, /only its own branch, pm\/7-fix/);
+  assert.ok(pushVerdict({ ...o, refs: [ref('refs/tags/v1')] }));
+  assert.ok(pushVerdict({ ...o, refs: [ref('refs/heads/pm/7-fix', '0'.repeat(40))] }));
+  assert.ok(pushVerdict({ ...o, refs: [ref('refs/heads/pm/7-fix'), ref('refs/heads/main')] }));
+  assert.equal(pushVerdict({ ...o, remoteUrl: '/tmp/scratch.git', refs: [ref('refs/heads/main')] }), null);
+  assert.equal(pushVerdict({ ...o, origin: null, refs: [ref('refs/heads/main')] }), null);
+});
+
+test('commandVerdict refuses merges and pushes that skip the guard, and lets ordinary commands through', () => {
+  for (const c of [
+    'gh pr merge 12 --squash',
+    'gh api -X PUT repos/acme/shop/pulls/12/merge',
+    'curl -X PUT https://api.github.com/repos/a/b/pulls/3/merge',
+    'git push --no-verify origin HEAD:main',
+    'git -c core.hooksPath=/dev/null push',
+    'GIT_CONFIG_COUNT=0 git push origin main',
+    'cd x && gh pr merge 3',
+  ])
+    assert.ok(commandVerdict(c), c);
+  for (const c of ['gh pr create --fill', 'gh pr view 12 --json state', 'git push --force-with-lease origin pm/7-fix', 'npm test', 'grep -r merge src', 'echo GIT_CONFIG_COUNT'])
+    assert.equal(commandVerdict(c), null, c);
+});
+
+/** A repository with a bare remote, a task worktree on pm/7-fix, the guard's hooks, and git run as the runner's agent runs it. */
+function task() {
+  const { repo, remote } = makeRepoWithRemote();
+  const tree = join(tmp('trees'), 'task-7');
+  sh(repo, 'worktree', 'add', '-q', '-b', 'pm/7-fix', tree, 'origin/main');
+  const hooks = ensureGuardHooks(tmp('home'));
+  const env = { ...process.env, ...guardEnv({ hooks, branch: 'pm/7-fix', origin: remote }) };
+  const git = (...args: string[]) => spawnSync('git', args, { cwd: tree, env, encoding: 'utf8' });
+  writeFileSync(join(tree, 'fix.txt'), 'fixed\n');
+  assert.equal(git('add', 'fix.txt').status, 0);
+  assert.equal(git('commit', '-q', '-m', 'fix').status, 0);
+  return { repo, remote, tree, git };
+}
+
+test("in a task worktree git pushes the task branch only", () => {
+  const { repo, tree, git } = task();
+  // Something on main that --all would push.
+  commit(repo, 'main.txt', 'main\n');
+  const ok = git('push', '-q', 'origin', 'pm/7-fix');
+  assert.equal(ok.status, 0, ok.stderr);
+  writeFileSync(join(tree, 'fix.txt'), 'fixed again\n');
+  git('commit', '-q', '-am', 'again');
+  const lease = git('push', '-q', '--force-with-lease', 'origin', 'pm/7-fix');
+  assert.equal(lease.status, 0, lease.stderr);
+
+  git('tag', 'v1');
+  for (const args of [['HEAD:main'], ['v1'], [':pm/7-fix'], ['--all']]) {
+    const refused = args[0] === '--all' ? git('push', '--all', 'origin') : git('push', 'origin', ...args);
+    assert.notEqual(refused.status, 0, args.join(' '));
+    assert.match(refused.stderr, /submit_for_review/, args.join(' '));
+  }
+
+  // Another repository (a scratch remote a project's tests make) is not the task's: anything goes there.
+  const scratch = tmp('scratch') + '/other.git';
+  sh(tmp('cwd'), 'init', '-q', '--bare', scratch);
+  const elsewhere = git('push', '-q', scratch, 'HEAD:main');
+  assert.equal(elsewhere.status, 0, elsewhere.stderr);
+});
+
+test("the repository's own hooks still run, and its pre-push gets the refs git gave", () => {
+  const { repo, tree, git } = task();
+  const marks = tmp('marks');
+  // husky's way: core.hooksPath in the repository's config, relative to the worktree's top.
+  sh(repo, 'config', 'core.hooksPath', '.husky/_');
+  mkdirSync(join(tree, '.husky', '_'), { recursive: true });
+  const hook = (name: string, body: string) => {
+    const file = join(tree, '.husky', '_', name);
+    writeFileSync(file, `#!/bin/sh\n${body}\n`);
+    chmodSync(file, 0o755);
+  };
+  hook('pre-commit', `echo ran > '${marks}/pre-commit'`);
+  hook('pre-push', `cat > '${marks}/pre-push'`);
+
+  writeFileSync(join(tree, 'more.txt'), 'more\n');
+  git('add', 'more.txt');
+  const made = git('commit', '-q', '-m', 'more');
+  assert.equal(made.status, 0, made.stderr);
+  assert.equal(readFileSync(join(marks, 'pre-commit'), 'utf8'), 'ran\n');
+
+  const pushed = git('push', '-q', 'origin', 'pm/7-fix');
+  assert.equal(pushed.status, 0, pushed.stderr);
+  const head = sh(tree, 'rev-parse', 'HEAD');
+  assert.equal(readFileSync(join(marks, 'pre-push'), 'utf8'), `refs/heads/pm/7-fix ${head} refs/heads/pm/7-fix ${'0'.repeat(40)}\n`);
+
+  // A refused push never reaches the repository's own hook.
+  rmSync(join(marks, 'pre-push'));
+  const refused = git('push', 'origin', 'HEAD:main');
+  assert.notEqual(refused.status, 0);
+  assert.equal(existsSync(join(marks, 'pre-push')), false);
+});
