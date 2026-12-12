@@ -4,9 +4,10 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { expandHome, type RunnerConfig } from './config.ts';
 import type { AgentDriver, RunEnd, RunningAgent, StreamFacts } from './drivers.ts';
-import { hookSettings } from './gate.ts';
+import { ensureGuardHooks, guardEnv } from './guard.ts';
+import { runSettings } from './runSettings.ts';
 import type { PlannedRun } from './scheduler.ts';
-import { baseRef, ensureWorktree } from './worktree.ts';
+import { baseRef, ensureWorktree, originUrl } from './worktree.ts';
 
 /** A planned run with its session decided: a new id to start, or the one to go on in. */
 export interface StepRun extends PlannedRun {
@@ -81,9 +82,11 @@ export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> 
   const settings = logPath.replace(/\.jsonl$/, '.settings.json');
   const marker = logPath.replace(/\.jsonl$/, '.gate.json');
   let tree: { path: string; branch: string };
+  let env: Record<string, string>;
   try {
     if (!repo) throw new Error(`No repository for project "${item.project}" in the runner's config.`);
     const repoPath = expandHome(repo.path);
+    const hooks = ensureGuardHooks(deps.home);
     tree = await ensureWorktree({
       home: deps.home,
       project: item.project,
@@ -93,10 +96,10 @@ export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> 
       recordedBranch: item.git?.branch ?? null,
     });
     mkdirSync(dirname(settings), { recursive: true });
-    writeFileSync(
-      settings,
-      hookSettings({ home: deps.home, repo: repoPath, worktree: tree.path, branch: tree.branch, base: await baseRef(repoPath), deliver: item.deliver, marker, test: repo.test_command ?? null }),
-    );
+    const gate = { home: deps.home, repo: repoPath, worktree: tree.path, branch: tree.branch, base: await baseRef(repoPath), deliver: item.deliver, marker, test: repo.test_command ?? null };
+    writeFileSync(settings, runSettings({ gate, allowedServers: null }));
+    // The agent's git pushes only the task's branch to the task's repository (guard.ts).
+    env = guardEnv({ hooks, branch: tree.branch, origin: await originUrl(repoPath) });
   } catch (e) {
     return { ...outcome, failure: `The task's worktree could not be made: ${(e as Error).message}` };
   }
@@ -110,6 +113,7 @@ export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> 
     cwd: tree.path,
     settings,
     logPath,
+    env,
   });
   deps.onAgent?.(agent);
   const limit = deps.timeoutMs ?? deps.config.run_timeout_minutes * 60_000;

@@ -21,6 +21,8 @@ export interface RunSpec {
   settings: string | null;
   /** The CLI's output goes here, untouched. */
   logPath: string;
+  /** Added to the CLI's environment, after everything else (the guard's git settings). */
+  env?: Record<string, string>;
 }
 
 export interface StreamFacts {
@@ -164,8 +166,8 @@ export class ClaudeDriver implements AgentDriver {
    * The profile's folder is set only when the driver names one. For the CLI's own default folder
    * the variable must be absent: set to that folder, the CLI looks for another configuration file.
    */
-  env(): NodeJS.ProcessEnv {
-    const env: NodeJS.ProcessEnv = { ...process.env, ...this.extraEnv };
+  env(run?: Pick<RunSpec, 'env'>): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = { ...process.env, ...this.extraEnv, ...run?.env };
     delete env.CLAUDE_CONFIG_DIR;
     if (this.config.config_dir) env.CLAUDE_CONFIG_DIR = expandHome(this.config.config_dir);
     return env;
@@ -191,7 +193,7 @@ export class ClaudeDriver implements AgentDriver {
     // stop reaches the tools it started too.
     const child = spawn(command, claudeArgs(this.config, run, this.serverUrl), {
       cwd: run.cwd,
-      env: this.env(),
+      env: this.env(run),
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
     });
