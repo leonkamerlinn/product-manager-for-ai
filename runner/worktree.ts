@@ -91,9 +91,9 @@ export async function baseRef(repoPath: string): Promise<string> {
   throw new Error(`${repoPath} has no default branch to start a task from.`);
 }
 
-/** The address of the repository's remote `origin`; null when it has none. */
+/** Where a push to the repository's remote `origin` goes (its push address when it has one); null when it has no `origin`. */
 export async function originUrl(repoPath: string): Promise<string | null> {
-  return (await tryGit(repoPath, ['remote', 'get-url', 'origin']))?.trim() || null;
+  return (await tryGit(repoPath, ['remote', 'get-url', '--push', 'origin']))?.trim() || null;
 }
 
 /** `pr` when the repository's remote is on GitHub; otherwise `branch`: nothing is pushed. */
