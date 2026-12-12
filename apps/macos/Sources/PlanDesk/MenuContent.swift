@@ -34,6 +34,9 @@ struct MenuContent: View {
       .disabled(!model.canStartCommand)
     Button("Add repository…") { model.addRepository() }
       .disabled(!model.canStartCommand)
+    // Without the runner's path too: the window then says why there is nothing to edit.
+    Button("Settings…") { model.openSettings() }
+      .keyboardShortcut(",")
     Picker("Maximum tasks at once", selection: maximumTasks) {
       ForEach(choices, id: \.self) { count in
         Text("\(count)").tag(count)

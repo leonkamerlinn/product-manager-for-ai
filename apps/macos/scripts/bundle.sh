@@ -6,8 +6,8 @@
 #
 # The app is made for this Mac and this checkout. Where node and the runner are, and the PATH of
 # the shell that runs this script, are written into it: the app starts the runner's own commands
-# (login, add, install, uninstall) with them, and an app started from the Finder has no PATH of its
-# own to find them by. Build it again after moving the checkout or changing node.
+# (login, add, install, uninstall, and config, set and remove for its settings window) with them,
+# and an app started from the Finder has no PATH of its own to find them by. Build it again after moving the checkout or changing node.
 #
 # It has no Dock icon (LSUIElement) and is signed ad hoc: enough to run it where it was built.
 set -eu

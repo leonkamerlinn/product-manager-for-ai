@@ -4,7 +4,8 @@ import PlanDeskCore
 import UserNotifications
 
 /// What the menu shows and does. It reads the runner's status and config files, sets two values in
-/// the config, and starts the runner's own commands for the rest. It never talks to Plan desk.
+/// the config, and starts the runner's own commands for the rest: the settings window works
+/// through them too. It never talks to Plan desk.
 @Observable
 final class AppModel {
   private(set) var state = RunnerState.notRunning
@@ -20,6 +21,8 @@ final class AppModel {
   private let statusStore: StatusStore
   private let configStore: ConfigStore
   private let launchd: Launchd
+  /// Made when it is first opened, and kept.
+  @ObservationIgnored private var settings: SettingsWindow?
 
   init() {
     let info = (Bundle.main.infoDictionary ?? [:]).compactMapValues { $0 as? String }
@@ -65,16 +68,14 @@ final class AppModel {
   }
 
   func addRepository() {
-    let panel = NSOpenPanel()
-    panel.canChooseDirectories = true
-    panel.canChooseFiles = false
-    panel.allowsMultipleSelection = false
-    panel.message = "Choose a git repository. The runner then does the tasks of its Plan desk project on this Mac."
-    panel.prompt = "Add"
-    // The app has no window of its own to bring the panel to the front.
-    NSApplication.shared.activate()
-    guard panel.runModal() == .OK, let folder = panel.url else { return }
+    guard let folder = chooseRepository() else { return }
     start(.add(path: folder.path), saying: "Adding \(folder.lastPathComponent)…")
+  }
+
+  func openSettings() {
+    let window = settings ?? SettingsWindow(app: self)
+    settings = window
+    window.show()
   }
 
   func setStartsAtLogin(_ on: Bool) {
@@ -82,7 +83,37 @@ final class AppModel {
   }
 
   func quit() {
-    NSApplication.shared.terminate(nil)
+    Task {
+      // Changes in the settings window that are not saved: it asks first, as when it is closed.
+      guard await settings?.mayClose() ?? true else { return }
+      NSApplication.shared.terminate(nil)
+    }
+  }
+
+  // MARK: What the menu and the settings window share
+
+  /// Runs one command of the runner; one at a time for the menu and the window together.
+  @discardableResult
+  func run(_ command: RunnerCommand) async throws -> [String] {
+    guard !busy else {
+      throw CommandFailed(message: "Another command of the runner is still running. Try again when it is over.")
+    }
+    busy = true
+    defer { busy = false }
+    return try await output(of: command)
+  }
+
+  /// The folder chosen in the "Add repository" panel; nil when the panel was cancelled.
+  func chooseRepository() -> URL? {
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = false
+    panel.allowsMultipleSelection = false
+    panel.message = "Choose a git repository. The runner then does the tasks of its Plan desk project on this Mac."
+    panel.prompt = "Add"
+    // Without a Dock icon the app is not in front by itself, and the panel would open behind.
+    NSApplication.shared.activate()
+    return panel.runModal() == .OK ? panel.url : nil
   }
 
   // MARK: How
@@ -101,15 +132,13 @@ final class AppModel {
   /// Starts one of the runner's commands and shows what came of it.
   private func start(_ command: RunnerCommand, saying progress: String) {
     guard !busy else { return }
-    busy = true
     notice = progress
     Task {
       do {
-        notice = command.summary(of: try await output(of: command))
+        notice = command.summary(of: try await run(command))
       } catch {
         notice = error.localizedDescription
       }
-      busy = false
       startsAtLogin = await launchd.isLoaded()
     }
   }

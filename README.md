@@ -222,9 +222,16 @@ apps/macos/scripts/bundle.sh
 open apps/macos/build/PlanDesk.app
 ```
 
-It needs Swift 6.2 or later (Xcode, or the command line tools). Its menu has **Open Plan desk**, **Pause** and **Resume**, **Sign in…**, **Add repository…**, **Maximum tasks at once** (1 to 8), **Start at login** and **Quit**.
+It needs Swift 6.2 or later (Xcode, or the command line tools). Its menu has **Open Plan desk**, **Pause** and **Resume**, **Sign in…**, **Add repository…**, **Settings…**, **Maximum tasks at once** (1 to 8), **Start at login** and **Quit**.
 
-- **It never talks to Plan desk.** It reads `status.json`, changes `paused` and `max_active_tasks` in `config.json` (every other line of the file stays as it is), and runs the runner's own commands for the rest: `login`, `add`, `install`, `uninstall`.
+- **It never talks to Plan desk.** It reads `status.json`, changes `paused` and `max_active_tasks` in `config.json` (every other line of the file stays as it is), and runs the runner's own commands for the rest: `login`, `add`, `install`, `uninstall`, and for the settings window `config`, `set` and `remove`. So the window and a terminal follow the same rules and say the same sentences.
+- **Settings…** opens a window with the runner's [settings](#settings):
+  - **General:** the address of Plan desk, the default account, tasks at once, and the longest run in minutes.
+  - **Accounts:** for each one its permission mode, and **Only Plan desk's tools** (`strict_mcp`).
+  - **Repositories:** for each one its test command, how its work is handed in (a pull request, a branch on this Mac, or as the remote decides), and **Remove**; then **Add repository…**.
+
+  What you change is a draft: **Save** sends the changes together, and only what you changed, so a change made elsewhere meanwhile (**Pause**, a `set` in a terminal) is kept. **Revert** reads the file again. Closing the window with changes that are not saved asks first, and so does **Quit**. The runner checks every value: what it refuses stays in the form, under its sentence. **Add repository…** and **Remove** act at once; Remove asks first, and leaves the folder, its branches and its worktrees. Saving another address while agents run asks first too: the runner stops them and starts over with the new Plan desk.
+- **What stays elsewhere.** `bypassPermissions` and a third account are written in the file by hand: an account that has `bypassPermissions` shows it, and loses the choice once another mode is saved. **Run by**, **Model** and **Effort** are set in the web app.
 - **Start at login** is `install` and `uninstall`: switching it off also stops the runner that launchd started.
 - **It is built for this Mac and this checkout.** The script writes the paths of Node and of the runner into the app. Build it again after moving the checkout or changing Node.
 - **One notification:** "sign in again", when the runner's sign-in is lost. Everything about tasks stays in the web app.
@@ -472,10 +479,10 @@ Layout:
 - `web/src/`: the React UI. The text behind every info icon is in `components/Explanations.tsx`; `components/Info.tsx` is the icon itself.
 - `web/public/`: what makes the UI installable: the service worker (`sw.js`), the manifest and the icons.
 - `runner/`: the [runner](#runner), TypeScript that Node runs directly, with no dependency of its own. `index.ts` has the commands, `settings.ts` what a change to the settings may touch, `loop.ts` the runner itself, `scheduler.ts` decides what to start, `worktree.ts` and `lock.ts` do the git work, `drivers.ts` starts the CLI and reads its output, `gate.ts` is the check on a hand-in, `auth.ts` the sign-in, `launchd.ts` the LaunchAgent, `status.ts` the file the menu bar app reads.
-- `apps/macos/`: the menu bar app, a Swift package. `Sources/PlanDeskCore` reads the status, edits the config and starts the runner's commands, and is what the tests cover; `Sources/PlanDesk` is the menu.
+- `apps/macos/`: the menu bar app, a Swift package. `Sources/PlanDeskCore` reads the status, edits the config and starts the runner's commands, and holds the settings window's draft and the change it sends, and is what the tests cover; `Sources/PlanDesk` is the menu and the settings window.
 - `docs/design.md`: the rules in more detail.
 
-**Changing what the runner writes for the app.** The menu bar app reads `status.json` with its own model. `tests/runner-client.test.ts` compares the Swift tests' fixture (`apps/macos/Tests/PlanDeskCoreTests/Fixtures/status.json`) with what the runner writes, byte for byte, so a change to the status fails there first: write the fixture again and change `RunnerStatus.swift` with it.
+**Changing what the runner writes for the app.** The menu bar app reads `status.json` with its own model. `tests/runner-client.test.ts` compares the Swift tests' fixture (`apps/macos/Tests/PlanDeskCoreTests/Fixtures/status.json`) with what the runner writes, byte for byte, so a change to the status fails there first: write the fixture again and change `RunnerStatus.swift` with it. The settings window reads what the `config` command prints in the same way: `tests/runner-cli.test.ts` compares that with the fixture `config.json` beside it, and `Settings.swift` is what changes with it.
 
 **Swift tests without Xcode.** With only the command line tools selected, SwiftPM leaves the test macros' plugin folder out of every other test build ("plugin for module 'TestingMacros' not found"). `apps/macos/Package.swift` adds it back in that case, and adds nothing when Xcode is selected.
 

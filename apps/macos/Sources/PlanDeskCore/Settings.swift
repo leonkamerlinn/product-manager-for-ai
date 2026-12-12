@@ -107,8 +107,9 @@ public struct SettingsDraft: Equatable, Sendable {
   public var server: String
   public var defaultAccount: String
   public var tasksAtOnce: Int
-  /// The longest one run may take, in minutes.
-  public var longestRun: Int
+  /// The longest one run may take, in minutes, as typed: the field shows what the draft holds,
+  /// and the runner says what is wrong with it.
+  public var longestRun: String
   public var accounts: [Account]
   public var repositories: [Repository]
 
@@ -138,7 +139,7 @@ public struct SettingsDraft: Equatable, Sendable {
     server = config.server
     defaultAccount = config.defaultProfile
     tasksAtOnce = config.maxActiveTasks
-    longestRun = config.runTimeoutMinutes
+    longestRun = String(config.runTimeoutMinutes)
     accounts = config.drivers.keys.sorted().compactMap { name in
       config.drivers[name].map { Account(name: name, permissionMode: $0.permissionMode, onlyPlanDeskTools: $0.strictMCP) }
     }
@@ -157,7 +158,14 @@ public struct SettingsDraft: Equatable, Sendable {
     if movesPlanDesk(from: loaded) { patch["server"] = Self.address(server) }
     if defaultAccount != loaded.defaultAccount { patch["default_profile"] = defaultAccount }
     if tasksAtOnce != loaded.tasksAtOnce { patch["max_active_tasks"] = tasksAtOnce }
-    if longestRun != loaded.longestRun { patch["run_timeout_minutes"] = longestRun }
+    let minutes = Self.minutes(longestRun)
+    if minutes != Self.minutes(loaded.longestRun) {
+      patch["run_timeout_minutes"] =
+        switch minutes {
+        case .whole(let count): count
+        case .other(let typed): typed
+        }
+    }
 
     var drivers: [String: Any] = [:]
     for account in accounts {
@@ -228,6 +236,18 @@ public struct SettingsDraft: Equatable, Sendable {
     var address = Substring(typed.trimmingCharacters(in: .whitespacesAndNewlines))
     while address.hasSuffix("/") { address.removeLast() }
     return String(address)
+  }
+
+  /// Minutes as typed: a whole number, or text that is none. The text goes to the runner as it
+  /// is, and the runner refuses it with its own sentence.
+  private enum Minutes: Equatable {
+    case whole(Int)
+    case other(String)
+  }
+
+  private static func minutes(_ typed: String) -> Minutes {
+    let typed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+    return Int(typed).map(Minutes.whole) ?? .other(typed)
   }
 
   /// A command as the runner keeps one; nil for none.

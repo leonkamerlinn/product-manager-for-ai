@@ -64,7 +64,8 @@ extension SettingsDraft {
     #expect(loaded.server == "https://desk.example")
     #expect(loaded.defaultAccount == "claude2")
     #expect(loaded.tasksAtOnce == 3)
-    #expect(loaded.longestRun == 90)
+    // As a field shows it.
+    #expect(loaded.longestRun == "90")
 
     #expect(loaded.accounts.map(\.name) == ["claude", "claude2"])
     #expect(loaded.account("claude2") == .init(name: "claude2", permissionMode: "plan", onlyPlanDeskTools: true))
@@ -85,7 +86,7 @@ extension SettingsDraft {
 
     var many = loaded
     many.tasksAtOnce = 5
-    many.longestRun = 60
+    many.longestRun = "60"
     try many.account("claude") { $0.permissionMode = "acceptEdits" }
     try many.account("claude2") { $0.onlyPlanDeskTools = false }
     try many.repository("notes") { $0.testCommand = " make check " }
@@ -108,6 +109,7 @@ extension SettingsDraft {
   @Test func `what only looks different is not a change`() throws {
     var same = loaded
     same.server = " https://desk.example/ "
+    same.longestRun = " 090 "
     try same.repository("notes") { $0.testCommand = "   " }
     #expect(same.patch(from: loaded) == nil)
     #expect(same.movesPlanDesk(from: loaded) == false)
@@ -119,6 +121,22 @@ extension SettingsDraft {
     // An address goes into the patch as the runner would keep it.
     moved.server = " https://other.example// "
     #expect(moved.patch(from: loaded) == #"{"server":"https://other.example"}"#)
+  }
+
+  @Test func `the longest run is what was typed: a whole number is sent as one, anything else as it is for the runner to refuse`() {
+    var draft = loaded
+    draft.longestRun = " 45 "
+    #expect(draft.patch(from: loaded) == #"{"run_timeout_minutes":45}"#)
+    // The field shows what the draft holds, so the runner's sentence is about what is on screen.
+    for typed in ["12a", "", "1.5", "ninety"] {
+      draft.longestRun = typed
+      #expect(draft.longestRun == typed)
+      let patch = draft.patch(from: loaded).flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: String] }
+      #expect(patch == ["run_timeout_minutes": typed])
+    }
+    // Not a number in the range either: the runner says so.
+    draft.longestRun = "0"
+    #expect(draft.patch(from: loaded) == #"{"run_timeout_minutes":0}"#)
   }
 
   @Test func `a name with a dot or a quote is its own key in the patch`() throws {
@@ -168,7 +186,7 @@ extension SettingsDraft {
     let carried = draft.carried(from: loaded, onto: fresh)
     #expect(carried.server == "https://other.example")
     #expect(carried.tasksAtOnce == 6)
-    #expect(carried.longestRun == 90)
+    #expect(carried.longestRun == "90")
     #expect(carried.account("claude")?.permissionMode == "plan")
     #expect(carried.account("claude2") == fresh.account("claude2"))
     #expect(carried.repositories.map(\.name) == ["new", "notes", "shop"])
