@@ -3,13 +3,14 @@
 // whether a step got done: a step is done when Plan desk's queue no longer has it.
 import { randomUUID } from 'node:crypto';
 import { ServerError, type Delivery, type HelloBody, type Queue, type RunnerClient, type RunnerItem, type Runtime, type RuntimeBody } from './client.ts';
+import { startOf, stopLeftovers, writeChildren, type Child } from './children.ts';
 import { expandHome, watchConfig, type RunnerConfig } from './config.ts';
-import { ClaudeDriver, type AgentDriver, type RunningAgent } from './drivers.ts';
+import { ClaudeDriver, sessionGone, type AgentDriver, type RunningAgent } from './drivers.ts';
 import { followEvents, type Down } from './events.ts';
-import { runStep, type RunOutcome } from './run.ts';
+import { noRun, runStep, type RunOutcome } from './run.ts';
 import { schedule, type PlannedRun, type Schedule } from './scheduler.ts';
 import { clearStatus, writeStatus, type RunnerStatus } from './status.ts';
-import { deliveryOf } from './worktree.ts';
+import { deliveryOf, prState, removeIfFinished, worktreeTaskIds, type PrState } from './worktree.ts';
 
 /** A runner counts as connected for 90 seconds after a hello. */
 export const HELLO_MS = 30_000;
@@ -18,6 +19,12 @@ export const SYNC_MS = 60_000;
 export const MAX_ATTEMPTS = 3;
 const RETRY_DELAY_MS = 15_000;
 const CHECK_DRIVERS_MS = 5 * 60_000;
+/** How long GitHub's answer about a pull request that is not merged yet is good for. */
+const PR_CHECK_MS = 60_000;
+/** How often the worktrees of finished tasks are looked at. */
+const TIDY_MS = 5 * 60_000;
+/** A profile that reported a usage limit is left alone at least this long, whatever time the CLI gave. */
+const LIMIT_MIN_MS = 60_000;
 /** On a stop, how long the agents get to end before the runner goes on without them. */
 const STOP_WAIT_MS = 15_000;
 
@@ -46,6 +53,12 @@ export interface RunnerDeps {
   maxAttempts?: number;
   /** Follow changes to the config file. Default: yes. */
   watchConfig?: boolean;
+  /** GitHub's CLI. Default: `gh` on the PATH. */
+  gh?: string;
+  prCheckMs?: number;
+  tidyMs?: number;
+  /** How long a run may take. Default: the config's `run_timeout_minutes`. */
+  runTimeoutMs?: number;
   log?: (line: string) => void;
   now?: () => number;
 }
@@ -79,6 +92,9 @@ interface ActiveRun {
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
+const hhmm = (ms: number) => iso(ms).slice(11, 16);
+/** The steps that build: they start only on top of merged work, and end in a hand-in. */
+const isBuild = (key: string) => key.startsWith('start:') || key.startsWith('build:');
 const short = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
 export function createRunner(deps: RunnerDeps): Runner {
@@ -87,6 +103,8 @@ export function createRunner(deps: RunnerDeps): Runner {
   const log = deps.log ?? ((line: string) => console.log(`${iso(Date.now())} ${line}`));
   const maxAttempts = deps.maxAttempts ?? MAX_ATTEMPTS;
   const retryDelayMs = deps.retryDelayMs ?? RETRY_DELAY_MS;
+  const prCheckMs = deps.prCheckMs ?? PR_CHECK_MS;
+  const tidyMs = deps.tidyMs ?? TIDY_MS;
 
   let config = deps.config;
   let configError = deps.configError ?? null;
@@ -99,6 +117,11 @@ export function createRunner(deps: RunnerDeps): Runner {
   const active = new Map<number, ActiveRun>();
   const limited: Record<string, number> = {};
   const notBefore: Record<number, number> = {};
+  /** What GitHub said of a pull request, and when. */
+  const prSeen = new Map<string, { state: PrState; at: number }>();
+  let tidiedAt = 0;
+  /** The agents that run now, as they are on record in children.json. */
+  let children: Child[] = [];
   let connection: RunnerStatus['connection'] = 'reconnecting';
   let connectionDetail = 'Not connected yet.';
   let waiting = 0;
@@ -265,6 +288,30 @@ export function createRunner(deps: RunnerDeps): Runner {
     }
   }
 
+  // ---------- the agents on record ----------
+  function saveChildren(): void {
+    try {
+      writeChildren(home, children);
+    } catch (e) {
+      log(`The record of running agents could not be written: ${(e as Error).message}`);
+    }
+  }
+
+  /** Puts a started agent on record, so a runner that starts after a crash of this one can stop it. */
+  async function remember(run: ActiveRun, pid: number): Promise<void> {
+    const started = await startOf(pid);
+    // It may have ended while `ps` was asked.
+    if (!started || run.outcome || stopped) return;
+    children.push({ pid, started, task_id: run.item.task_id });
+    saveChildren();
+  }
+
+  function forget(pid: number | undefined): void {
+    if (pid === undefined || !children.some((c) => c.pid === pid)) return;
+    children = children.filter((c) => c.pid !== pid);
+    saveChildren();
+  }
+
   // ---------- runs ----------
   const later = (ms: number, fn: () => void) => {
     const timer = setTimeout(() => {
@@ -303,7 +350,6 @@ export function createRunner(deps: RunnerDeps): Runner {
     }
     log(`Task #${item.task_id} "${short(item.title, 60)}": step ${item.key} with ${profile}, attempt ${attempts}.`);
     const driver = drivers[profile];
-    const blank: RunOutcome = { exitCode: null, facts: { init: false, mcpConnected: null, limitedUntil: null, error: null }, timedOut: false, sessionId, logPath: '', started: false, failure: null, worktree: null, branch: null };
     const going = driver
       ? runStep(
           {
@@ -311,19 +357,22 @@ export function createRunner(deps: RunnerDeps): Runner {
             config,
             driver,
             now,
+            timeoutMs: deps.runTimeoutMs,
             onAgent: (agent) => {
               run.agent = agent;
               if (stopping) agent.stop();
               else saveStatus();
+              void remember(run, agent.pid);
             },
           },
           { ...planned, sessionId, resume: run.resume },
         )
       : Promise.reject(new Error(`No driver named "${profile}" on this Mac.`));
     void going
-      .catch((e: Error): RunOutcome => ({ ...blank, failure: `The run could not be started: ${e.message}` }))
+      .catch((e: Error): RunOutcome => noRun(sessionId, `The run could not be started: ${e.message}`))
       .then((outcome) => {
         run.outcome = outcome;
+        forget(run.agent?.pid);
         done();
         // Whether the step got done is read from the queue.
         if (!stopping) void sync();
@@ -338,14 +387,20 @@ export function createRunner(deps: RunnerDeps): Runner {
   };
 
   /** A run ended before this look at the queue: say how it went. */
-  async function settle(run: ActiveRun, items: RunnerItem[]): Promise<void> {
+  async function settle(run: ActiveRun, queue: Queue): Promise<void> {
     const { item } = run;
+    const items = queue.items;
     const o = run.outcome!;
     active.delete(item.task_id);
     const where = `task #${item.task_id} (${item.project})`;
     const context = { task_id: item.task_id, project: item.project, step: item.key, profile: run.profile, attempts: run.attempts, log: o.logPath };
+    // A usage limit: the profile is left alone until it is over.
+    const atLimit = o.facts.limitedUntil !== null;
+    if (atLimit) limited[run.profile] = Math.max(o.facts.limitedUntil!, now() + LIMIT_MIN_MS);
+    // A session the CLI no longer has (it keeps them 30 days): the next run starts a new one.
+    const gone = o.started && sessionGone(o.facts, run.resume);
     // A CLI that ends before its session starts is how a changed flag or event shape shows.
-    if (o.started && !o.facts.init && o.failure) await problem('warning', where, o.failure, context);
+    if (o.started && !o.facts.init && o.failure && !gone && !atLimit) await problem('warning', where, o.failure, context);
 
     const still = items.some((i) => i.task_id === item.task_id && i.key === item.key);
     const body: Omit<RuntimeBody, 'runner_id'> = {
@@ -359,6 +414,25 @@ export function createRunner(deps: RunnerDeps): Runner {
     };
     if (!still) {
       log(`Task #${item.task_id}: step ${item.key} is done.`);
+      // The CLI ignores, without a word, a settings file it finds invalid: then nothing checked the hand-in.
+      const status = queue.tasks.find((t) => t.id === item.task_id)?.status;
+      if (isBuild(item.key) && !o.gatePassed && (status === 'needs_review' || status === 'done')) {
+        await problem(
+          'warning',
+          where,
+          `Task #${item.task_id} "${short(item.title, 80)}" was handed in without the runner's check before a hand-in: the settings file of that run was not used. Its branch may be behind the default branch, or untested.`,
+          context,
+        );
+      }
+    } else if (atLimit) {
+      // Not a failed attempt: the step was cut short, and goes on in the same session.
+      body.attempts = run.attempts - 1;
+      body.detail = `The ${run.profile} profile reached its usage limit (over at ${hhmm(limited[run.profile])} UTC). The step goes on under another profile, or when the limit is over.`;
+      log(`Task #${item.task_id}: ${body.detail}`);
+    } else if (gone) {
+      body.attempts = run.attempts - 1;
+      body.detail = 'The session of this step is no longer on this Mac. The next attempt starts a new one.';
+      log(`Task #${item.task_id}: ${body.detail}`);
     } else {
       body.detail = o.failure ?? NOT_DONE;
       if (run.attempts >= maxAttempts) {
@@ -388,13 +462,83 @@ export function createRunner(deps: RunnerDeps): Runner {
     for (const i of items) if (i.task_id === item.task_id) i.runtime = runtime;
   }
 
+  // ---------- builds that wait for a pull request ----------
+  async function prStateOf(url: string): Promise<PrState> {
+    const seen = prSeen.get(url);
+    // Merged stays merged. Anything else is asked again after a while.
+    if (seen && (seen.state === 'merged' || now() - seen.at < prCheckMs)) return seen.state;
+    const state = await prState(url, deps.gh);
+    prSeen.set(url, { state, at: now() });
+    return state;
+  }
+
+  /**
+   * By task: why its build must not start yet. Plan desk's hold ends when the awaited task is done;
+   * its work is on the default branch only once its pull request is merged, and that GitHub knows.
+   */
+  async function heldBack(items: RunnerItem[]): Promise<Record<number, string>> {
+    const held: Record<number, string> = {};
+    if (config.paused) return held;
+    for (const item of items) {
+      if (!isBuild(item.key) || !item.waits_for_prs.length || active.has(item.task_id) || item.execution.agent_profile === 'manual') continue;
+      for (const { task_id, pr_url } of item.waits_for_prs) {
+        const state = await prStateOf(pr_url);
+        if (state === 'merged') continue;
+        held[item.task_id] =
+          state === 'open'
+            ? `Waits for the pull request of task #${task_id} to be merged: ${pr_url}`
+            : state === 'closed'
+              ? `The pull request of task #${task_id} was closed without a merge: ${pr_url}. Merge it, or set this task to run by hand.`
+              : `GitHub could not be asked whether the pull request of task #${task_id} is merged: ${pr_url}. Check gh on this Mac (gh auth status).`;
+        break;
+      }
+    }
+    return held;
+  }
+
+  /** Tells Plan desk that a task waits, and why. Once: every report is an event, and every event a look at the queue. */
+  async function sayWaiting(item: RunnerItem, reason: string): Promise<void> {
+    const prior = item.runtime;
+    if (prior?.state === 'waiting' && prior.detail === reason && prior.item_key === item.key) return;
+    const runtime = await report(item.task_id, {
+      state: 'waiting',
+      agent_profile: prior?.agent_profile ?? null,
+      session_id: prior?.session_id ?? null,
+      item_key: item.key,
+      attempts: prior?.item_key === item.key ? prior.attempts : 0,
+      detail: reason,
+      started_at: null,
+    });
+    if (runtime) item.runtime = runtime;
+  }
+
+  // ---------- tidying up ----------
+  /** Removes the worktrees of tasks that are over. `trees`: by task id, the project its worktree is of. */
+  async function tidy(tasks: Queue['tasks'], trees: Map<number, string>): Promise<void> {
+    for (const task of tasks) {
+      if (stopping) return;
+      const project = trees.get(task.id);
+      const repo = project === undefined ? undefined : config.repos[project];
+      if (project === undefined || !repo || active.has(task.id) || (task.status !== 'done' && task.status !== 'closed')) continue;
+      try {
+        const removed = await removeIfFinished({ home, project, repoPath: expandHome(repo.path), taskId: task.id, status: task.status, prUrl: task.pr_url, prStateOf });
+        if (removed) log(`Task #${task.id} is ${task.status}: its worktree was removed. Its branch stays.`);
+      } catch (e) {
+        log(`The worktree of task #${task.id} could not be removed: ${(e as Error).message}`);
+      }
+    }
+  }
+
   async function doSync(): Promise<void> {
     counts.syncs++;
     // Only runs that ended before the queue is read: it may be older than a later run's last call.
     const ended = [...active.values()].filter((r) => r.outcome !== null);
+    // The tasks that have a worktree here: Plan desk says where each of them stands.
+    const trees = new Map<number, string>();
+    for (const project of Object.keys(config.repos)) for (const id of worktreeTaskIds(home, project)) trees.set(id, project);
     let queue: Queue;
     try {
-      queue = await withHello(() => client.queue(runnerId, []));
+      queue = await withHello(() => client.queue(runnerId, [...trees.keys()]));
       up();
     } catch (e) {
       failed(e, 'Reading the queue');
@@ -402,9 +546,11 @@ export function createRunner(deps: RunnerDeps): Runner {
       return;
     }
     if (stopping) return;
-    for (const run of ended) await settle(run, queue.items);
+    for (const run of ended) await settle(run, queue);
     if (now() - checkedAt > CHECK_DRIVERS_MS) await checkDrivers();
-    const plan = schedule({ items: queue.items, running: [...active.keys()], config, limited, notBefore, unusable: unusable(), now: now() });
+    const held = await heldBack(queue.items);
+    const plan = schedule({ items: queue.items, running: [...active.keys()], config, limited, notBefore, unusable: unusable(), held, now: now() });
+    for (const h of plan.held) await sayWaiting(h.item, h.reason);
     for (const planned of plan.start) {
       if (stopping) break;
       await begin(planned);
@@ -414,6 +560,10 @@ export function createRunner(deps: RunnerDeps): Runner {
     // The project's page says how many run: tell it when that changed.
     if (!stopping && active.size !== helloRunning) await hello();
     saveStatus();
+    if (!stopping && now() - tidiedAt >= tidyMs) {
+      tidiedAt = now();
+      await tidy(queue.tasks, trees);
+    }
   }
 
   // One look at the queue in flight, and at most one waiting: a burst of events is one more look.
@@ -468,6 +618,11 @@ export function createRunner(deps: RunnerDeps): Runner {
   async function start(): Promise<void> {
     if (started) return;
     started = true;
+    // Agents of a runner that died without stopping them: nobody would tell Plan desk how they end.
+    const left = await stopLeftovers(home).catch((): number[] => []);
+    if (left.length) {
+      log(`Stopped ${left.length} ${left.length === 1 ? 'agent' : 'agents'} that an earlier runner left running (${left.map((id) => `task #${id}`).join(', ')}). Their sessions go on in new runs.`);
+    }
     buildDrivers();
     await checkDrivers();
     await hello();
@@ -529,6 +684,8 @@ export function createRunner(deps: RunnerDeps): Runner {
       });
     }
     active.clear();
+    children = [];
+    saveChildren();
     await hello({ stopping: true });
     await following;
     // No status file reads as "not running" at once.

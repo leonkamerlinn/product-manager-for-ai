@@ -22,18 +22,23 @@ export interface ScheduleInput {
   notBefore?: Record<number, number>;
   /** By profile: why its CLI cannot run on this Mac now (not installed, not on the PATH). */
   unusable?: Record<string, string>;
+  /** By task id: why its step must not start yet (the pull request it builds on is not merged). */
+  held?: Record<number, string>;
   now: number;
 }
 
 export interface Schedule {
   start: PlannedRun[];
   skipped: { task_id: number; reason: string }[];
+  /** The skipped ones that are held: Plan desk is told that they wait, and why. */
+  held: { item: RunnerItem; reason: string }[];
 }
 
 const hhmm = (ms: number) => new Date(ms).toISOString().slice(11, 16);
 
-export function schedule({ items, running, config, limited, notBefore = {}, unusable = {}, now }: ScheduleInput): Schedule {
+export function schedule({ items, running, config, limited, notBefore = {}, unusable = {}, held: heldFor = {}, now }: ScheduleInput): Schedule {
   const start: PlannedRun[] = [];
+  const held: Schedule['held'] = [];
   const skipped: Schedule['skipped'] = [];
   const skip = (item: RunnerItem, reason: string) => skipped.push({ task_id: item.task_id, reason });
   const isLimited = (profile: string) => (limited[profile] ?? 0) > now;
@@ -71,6 +76,11 @@ export function schedule({ items, running, config, limited, notBefore = {}, unus
       skip(item, `The "${wanted}" profile cannot run: ${unusable[wanted]}`);
       continue;
     }
+    if (heldFor[item.task_id]) {
+      skip(item, heldFor[item.task_id]);
+      held.push({ item, reason: heldFor[item.task_id] });
+      continue;
+    }
     if ((notBefore[item.task_id] ?? 0) > now) {
       skip(item, 'Waits a moment before its next attempt.');
       continue;
@@ -94,5 +104,5 @@ export function schedule({ items, running, config, limited, notBefore = {}, unus
     }
     start.push({ item, profile, sessionId: item.runtime?.session_id ?? null });
   }
-  return { start, skipped };
+  return { start, skipped, held };
 }

@@ -7,7 +7,7 @@
 // allowed that long.
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 export interface LockOptions {
   /** A lock older than this is taken over whoever holds it. Default: ten minutes. */
@@ -56,10 +56,14 @@ export function lockPath(home: string, repoPath: string): string {
 }
 
 /** Runs `fn` while holding the repository's lock. The lock is released when `fn` ends, however it ends. */
-export async function withRepoLock<T>(home: string, repoPath: string, fn: () => Promise<T>, opts: LockOptions = {}): Promise<T> {
+export function withRepoLock<T>(home: string, repoPath: string, fn: () => Promise<T>, opts: LockOptions = {}): Promise<T> {
+  return withFileLock(lockPath(home, repoPath), repoPath, fn, opts);
+}
+
+/** The same lock for anything else two of the runner's processes must not do at once. `what` names it in the error of a waiter that gave up. */
+export async function withFileLock<T>(file: string, what: string, fn: () => Promise<T>, opts: LockOptions = {}): Promise<T> {
   const { staleMs = 10 * 60_000, waitMs = 15 * 60_000, now = Date.now, alive = isAlive } = opts;
-  const file = lockPath(home, repoPath);
-  mkdirSync(join(home, 'locks'), { recursive: true });
+  mkdirSync(dirname(file), { recursive: true });
   const token = randomBytes(8).toString('hex');
   const mine = () => JSON.stringify({ pid: process.pid, at: now(), token } satisfies Held);
 
@@ -141,7 +145,7 @@ export async function withRepoLock<T>(home: string, repoPath: string, fn: () => 
       if (stale(held) && takeOver()) return;
       if (Date.now() - began > waitMs) {
         const who = held === 'unreadable' ? 'another program' : `process ${held.pid} since ${new Date(held.at).toISOString()}`;
-        throw new Error(`${repoPath} is locked by ${who} (${file}).`);
+        throw new Error(`${what} is locked by ${who} (${file}).`);
       }
       await sleep(40 + Math.random() * 40);
     }

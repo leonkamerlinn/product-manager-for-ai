@@ -1,10 +1,12 @@
 // One run: the task's worktree, the agent's CLI in it, and what the process said when it ended.
 // Whether the step got done is not decided here: Plan desk answers that (see loop.ts).
-import { join } from 'node:path';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { expandHome, type RunnerConfig } from './config.ts';
 import type { AgentDriver, RunEnd, RunningAgent, StreamFacts } from './drivers.ts';
+import { hookSettings } from './gate.ts';
 import type { PlannedRun } from './scheduler.ts';
-import { ensureWorktree } from './worktree.ts';
+import { baseRef, ensureWorktree } from './worktree.ts';
 
 /** A planned run with its session decided: a new id to start, or the one to go on in. */
 export interface StepRun extends PlannedRun {
@@ -18,6 +20,8 @@ export interface RunDeps {
   driver: AgentDriver;
   /** Called once the agent's process is there, so the caller can show and stop it. */
   onAgent?: (agent: RunningAgent) => void;
+  /** How long the run may take. Default: the config's `run_timeout_minutes`. */
+  timeoutMs?: number;
   now?: () => number;
 }
 
@@ -25,7 +29,10 @@ export interface RunOutcome {
   /** null when the process was stopped by a signal or never started. */
   exitCode: number | null;
   facts: StreamFacts;
+  /** The runner stopped it for taking too long. */
   timedOut: boolean;
+  /** The hand-in gate let a `submit_for_review` through in this run (its marker is there). */
+  gatePassed: boolean;
   sessionId: string;
   /** The CLI's output, as it came. */
   logPath: string;
@@ -56,24 +63,40 @@ export function logPathFor(home: string, taskId: number, key: string, now: numbe
   return join(home, 'logs', `task-${taskId}`, `${stamp(now)}-${key.replace(/[^A-Za-z0-9]+/g, '-')}.jsonl`);
 }
 
+const span = (ms: number) => (ms >= 60_000 ? `${Math.round(ms / 60_000)} minutes` : `${Math.round(ms / 1000)} seconds`);
+
+/** The outcome of a run that never started. */
+export function noRun(sessionId: string, failure: string | null = null): RunOutcome {
+  return { exitCode: null, facts: { ...NO_FACTS }, timedOut: false, gatePassed: false, sessionId, logPath: '', started: false, failure, worktree: null, branch: null };
+}
+
 export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> {
   const { item } = run;
   const now = deps.now ?? Date.now;
   const logPath = logPathFor(deps.home, item.task_id, item.key, now());
-  const outcome: RunOutcome = { exitCode: null, facts: { ...NO_FACTS }, timedOut: false, sessionId: run.sessionId, logPath, started: false, failure: null, worktree: null, branch: null };
+  const outcome: RunOutcome = { ...noRun(run.sessionId), logPath };
 
   const repo = deps.config.repos[item.project];
+  // Beside the run's log: the settings that attach the gate, and the marker the gate leaves.
+  const settings = logPath.replace(/\.jsonl$/, '.settings.json');
+  const marker = logPath.replace(/\.jsonl$/, '.gate.json');
   let tree: { path: string; branch: string };
   try {
     if (!repo) throw new Error(`No repository for project "${item.project}" in the runner's config.`);
+    const repoPath = expandHome(repo.path);
     tree = await ensureWorktree({
       home: deps.home,
       project: item.project,
-      repoPath: expandHome(repo.path),
+      repoPath,
       taskId: item.task_id,
       title: item.title,
       recordedBranch: item.git?.branch ?? null,
     });
+    mkdirSync(dirname(settings), { recursive: true });
+    writeFileSync(
+      settings,
+      hookSettings({ home: deps.home, repo: repoPath, worktree: tree.path, branch: tree.branch, base: await baseRef(repoPath), deliver: item.deliver, marker, test: repo.test_command ?? null }),
+    );
   } catch (e) {
     return { ...outcome, failure: `The task's worktree could not be made: ${(e as Error).message}` };
   }
@@ -85,10 +108,27 @@ export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> 
     model: item.execution.model,
     effort: item.execution.effort_level,
     cwd: tree.path,
-    settings: null,
+    settings,
     logPath,
   });
   deps.onAgent?.(agent);
+  const limit = deps.timeoutMs ?? deps.config.run_timeout_minutes * 60_000;
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    agent.stop();
+  }, limit);
   const end = await agent.done;
-  return { ...outcome, exitCode: end.exitCode, facts: end.facts, started: true, failure: processFailure(run.profile, end), worktree: tree.path, branch: tree.branch };
+  clearTimeout(timer);
+  return {
+    ...outcome,
+    exitCode: end.exitCode,
+    facts: end.facts,
+    timedOut,
+    gatePassed: existsSync(marker),
+    started: true,
+    failure: timedOut ? `The run took longer than ${span(limit)} and was stopped.` : processFailure(run.profile, end),
+    worktree: tree.path,
+    branch: tree.branch,
+  };
 }
