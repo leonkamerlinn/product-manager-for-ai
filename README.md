@@ -16,8 +16,9 @@ Claude needs two things, and they do different jobs:
 |---|---|---|---|
 | **Connection** | The MCP link to the app: a claude.ai connector, or the `pm` server added to Claude Code | Once, see [Use the hosted app](#use-the-hosted-app) or [Run it locally](#run-it-locally) | The tools: `register_project`, `list_tasks`, `submit_plan` and the rest |
 | **`pm` plugin** | A Claude Code add-on with one command, `/pm:work` | Once per Claude Code settings folder, see [Start working](#start-working) | The instructions for the work loop: which tool to call next, and never to build before you accept |
+| **Runner** (optional) | A program on your Mac that starts Claude Code for each step of a task by itself | Once per Mac, see [Runner](#runner) | No new tools. The sessions it starts use the connection that Mac's Claude Code already has, and the instructions for one step come from the app |
 
-The connection is required: without it Claude can't read or change a task. The plugin is a shortcut. It has no tools and never contacts the app; it only tells Claude what to do with the connection's tools.
+The connection is required: without it Claude can't read or change a task. The plugin is a shortcut. It has no tools and never contacts the app; it only tells Claude what to do with the connection's tools. The runner takes the place of the open terminal: with one, nobody has to run `/pm:work` and keep it going.
 
 ```
 /pm:work → the plugin adds the instructions → Claude calls the tools → connection → Plan desk
@@ -98,6 +99,126 @@ After about 25 idle minutes it stops. Run `/pm:work` again to resume.
 ### Without the plugin
 
 Run the server's own `work` prompt; it sends the same text. Its name comes from the connection: `/mcp__pm__work` for the `pm` server, and `/mcp__claude_ai_<connector name>__work` for a claude.ai connector, with spaces and dots turned into underscores (for example `/mcp__claude_ai_Project_Manager_for_AI__work`). Or ask Claude in plain words to work through the Plan desk tasks for the repository.
+
+## Runner
+
+The runner does on a Mac what you otherwise do with `/pm:work` in a terminal. When a task needs Claude, it starts Claude Code for that one step, in a git worktree made for the task: a queued draft gets planned, an accepted plan gets built, your feedback gets read, with nobody at the Mac. It is optional. Without one, everything works as the rest of this page says.
+
+The rules stay where they were:
+- **Nothing is built before you accept.** The sessions the runner starts work through the same MCP tools, and every guard applies to them unchanged.
+- **You see the exact text.** The task page shows what the runner gives the agent, under **What the runner tells the agent**. The runner adds nothing to it.
+- **The runner can't decide for you.** Its own sign-in reads the work queue and reports what runs. It can't answer questions, accept plans or mark tasks done.
+- **You merge.** The runner and its agents never merge a pull request, and the runner never deletes a branch.
+
+### Set it up
+
+On the Mac that does the work. It needs Node 24+, git, this repository (`npm install`), and Claude Code signed in, with the [connection](#how-claude-connects) added under the name `pm`. For pull requests it also needs the GitHub CLI, signed in (`gh auth login`).
+
+1. **Hosted app only: say where Plan desk is, then sign in.** Put the address in `~/.plandesk/config.json`:
+   ```json
+   { "server": "https://pm-34-7-55-228.sslip.io" }
+   ```
+   ```sh
+   npm run runner -- login
+   ```
+   A browser opens; approve the runner with the owner password. The sign-in is kept in `~/.plandesk/credentials.json`, which only your user can read. A local Plan desk (`http://127.0.0.1:4317`, the default) needs neither.
+2. **Add each repository** the runner works in:
+   ```sh
+   npm run runner -- add ~/code/shop
+   ```
+   The project is named after the repository's root folder, as with `/pm:work`. The command says how the project hands in its work: as a pull request when the repository has a GitHub remote, otherwise on a branch that stays on the Mac.
+3. **Check the Mac:**
+   ```sh
+   npm run runner -- doctor
+   ```
+   It checks each Claude account's CLI, the name of the Plan desk connection, git, the repositories and `gh`, and marks what is wrong with `no`.
+4. **Try it:** `npm run runner -- run` runs in the foreground until Ctrl+C. Send a draft to Claude and watch it get planned. `npm run runner -- status` says what the runner is doing.
+5. **Keep it running:** see [Start at login](#start-at-login).
+
+### What it does with a task
+
+- **Which tasks are the runner's.** In a project a runner serves: every queued draft, every task a runner has run before, and every task you set **Run by** on. A task that a `/pm:work` session already started stays by hand until you set **Run by** to an account. The runner then goes on from the branch on record when the repository has it; uncommitted work in another checkout isn't carried over.
+- **Run by, Model, Effort** are on the task page, under the title, once a runner has served the project. **Run by** is **Runner's default**, one of the Claude accounts on the Mac (`claude`, `claude2`), or **Me by hand**, which keeps the runner away from the task.
+- **`/pm:work` and the runner don't collide.** A `/pm:work` session in a project with a connected runner is given only the tasks set to run by hand.
+- **Where it shows.** The list, the board and the task page say **A runner on mac-mini serves this project (1 of 2 running)**, and a task an agent works on carries **Running on mac-mini**. A runner that stops saying hello reads as **was last seen 12 min ago** after 90 seconds.
+- **One step, one run.** Claiming and planning, reading your feedback, starting an accepted plan, building it, and answering a check are each a run. Whether the step got done is read from Plan desk, never from what the CLI printed.
+- **When a run fails**, the runner tries the step again after 15 seconds: 3 attempts in all. Then it gives up: the task page shows the last error with **Try again** (or `npm run runner -- retry 12`), and the Problems page has a row from **Runner**. A run longer than `run_timeout_minutes` is stopped and counts as a failed attempt.
+- **A task that waits for another** (**Waits for tasks** in its hold) starts building only once the other task's pull request is merged. Until then the task page says what it waits for. A pull request that was closed, or that GitHub can't be asked about, keeps it waiting.
+
+Each task gets one worktree, `~/.plandesk/worktrees/<project>/task-<id>`, on a branch `pm/<id>-<title>` cut from the remote's default branch. The runner removes the folder when the task is done or closed, nothing in it is uncommitted, and its pull request is merged or closed. The branch stays.
+
+### Handing in
+
+To hand in a build, the agent pushes the task's branch, opens a pull request and calls `submit_for_review` with its address. The runner attaches a check to that call, and the call is refused, with what to fix, until all of this holds:
+
+1. the worktree is on the task's own branch, and everything is committed;
+2. after a fetch, the branch contains the tip of the default branch;
+3. the repository's `test_command` passes (skipped when none is set);
+4. for a pull request: what was pushed is what was tested, and the call names the pull request.
+
+The agent fixes what the check names (a rebase, a failing test) in the same session and calls again. With branch delivery nothing is pushed, and the agent passes the commit instead.
+
+### Two Claude accounts
+
+A profile is one Claude Code settings folder on the Mac. Two come ready: `claude` (the CLI's own folder) and `claude2` (`~/.claude-2`). When one account reaches its usage limit, the runner goes on with the same session on the other, and a run cut short by a limit doesn't count as a failed attempt. With both at their limit it waits, and `status` says until when. Each profile needs its own sign-in to Claude and its own `pm` connection.
+
+### Settings
+
+`~/.plandesk/config.json`. The runner reads it again whenever it changes. A file it can't read keeps the last good settings in use, and `status` says what is wrong. After the first `add`, the file lists every setting.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `server` | `http://127.0.0.1:4317` | Where Plan desk is. A change needs a restart of the runner |
+| `max_active_tasks` | `2` | How many agents run at once, 1 to 64 |
+| `default_profile` | `claude` | The account for a task set to **Runner's default** |
+| `paused` | `false` | `true` starts nothing new; what runs goes on |
+| `run_timeout_minutes` | `120` | The longest one run may take |
+| `drivers` | `claude`, `claude2` | By profile name: `command` (`claude`), `config_dir` (the profile's settings folder; leave it out for the CLI's own), `permission_mode` (`auto`), `mcp_server` (`pm`, the name of the Plan desk connection in that profile), `strict_mcp` (`false`) |
+| `repos` | none | By project name: `path`, `test_command` (for example `"npm test"`), `deliver` (`"pr"` or `"branch"`; left out, the remote decides) |
+
+- **`permission_mode`.** A run has nobody to ask, so anything that would prompt is denied. The default is `auto`, Claude Code's own classifier. The runner never chooses `bypassPermissions`; it is used only if you write it in the file.
+- **`strict_mcp`.** A run loads every MCP server its profile has: on the Mac this was written on, 11 servers and 355 tools. With `"strict_mcp": true` the CLI starts with only Plan desk's server (42 tools) and still uses the profile's stored sign-in. It is off by default, so an agent has what your own sessions have. On is leaner, and worth trying once the runner is in daily use.
+- **`PLANDESK_HOME`** moves the whole folder somewhere else.
+
+The folder also holds `status.json` (what the runner does now, rewritten at least every 30 seconds and removed on a clean stop), `logs/` (`runner.log`, and each run's output untouched under `task-<id>/`), `worktrees/` and `locks/`.
+
+### Start at login
+
+```sh
+npm run runner -- install      # start now, and at every login
+npm run runner -- uninstall    # stop, and don't start again
+```
+
+`install` writes a LaunchAgent (`~/Library/LaunchAgents/com.plandesk.runner.plist`) that starts the runner when you log in and starts it again if it stops. It holds the paths of Node and of this checkout: run `install` again after moving the checkout or changing Node.
+
+For a Mac that works with nobody at it:
+- **Automatic login.** A LaunchAgent runs only while you are logged in, and Claude Code needs your login keychain. Turn on System Settings → Users & Groups → **Automatically log in as**. macOS offers it only with FileVault off.
+- **After a power cut:** `sudo pmset -a autorestart 1` makes the Mac start again by itself. You run it; the runner changes no system setting.
+- **Sleep:** while it runs, the runner keeps the Mac awake (`caffeinate`), and lets it sleep again when it stops.
+
+### The menu bar app
+
+A small app that shows the runner in the menu bar: the connection (connected, reconnecting, sign-in needed), the running tasks, how many wait, each account's health and the last problem.
+
+```sh
+apps/macos/scripts/bundle.sh
+open apps/macos/build/PlanDesk.app
+```
+
+It needs Swift 6.2 or later (Xcode, or the command line tools). Its menu has **Open Plan desk**, **Pause** and **Resume**, **Sign in…**, **Add repository…**, **Maximum tasks at once** (1 to 8), **Start at login** and **Quit**.
+
+- **It never talks to Plan desk.** It reads `status.json`, changes `paused` and `max_active_tasks` in `config.json` (every other line of the file stays as it is), and runs the runner's own commands for the rest: `login`, `add`, `install`, `uninstall`.
+- **Start at login** is `install` and `uninstall`: switching it off also stops the runner that launchd started.
+- **It is built for this Mac and this checkout.** The script writes the paths of Node and of the runner into the app. Build it again after moving the checkout or changing Node.
+- **One notification:** "sign in again", when the runner's sign-in is lost. Everything about tasks stays in the web app.
+
+### What to know
+
+- **Sign-in lost.** After 90 days offline, or when you remove the client, the runner needs `login` again, and someone at the Mac. It can't report that to Plan desk: `status` and the menu bar say so.
+- **A server restart.** For the seconds before the runner says hello again, a `/pm:work` session could pick up one of the runner's tasks. A draft can't be claimed twice; an accepted plan could be started by both.
+- **Old sessions.** Claude Code keeps a session for 30 days. A task idle for longer starts a new session, which reads the whole history with `get_task`.
+- **Two Macs, one project.** Should two connected runners serve the same project, one gets all of its tasks and the other none.
+- **A Claude Code update** can change the CLI's flags or output. `doctor` shows each profile's version, and a run that fails before its session starts files a Problem.
 
 ## The loop
 
@@ -221,6 +342,7 @@ A click on any screenshot opens it in the page, fitted to the window: **Previous
 | Helper | the call to OpenRouter failed | the helper isn't set up (`OPENROUTER_API_KEY`) |
 | Sign-in | | a wrong password, a lockout, a connector whose sign-in was refused |
 | Browser | a crash in this web app, on any device | **Notify me** couldn't be switched on in that browser |
+| Runner | the runner gave up on a step after 3 attempts | a run that ended before its session started, a hand-in that nothing checked |
 
 - **Grouped:** each kind of problem is one row with a count and when it was last seen.
 - **Resolve** hides a row until it happens again. Then it comes back, marked **Came back**. Resolved rows are deleted after 30 days, and at most 500 rows are kept.
@@ -263,7 +385,7 @@ Problems live in the app's database, so a deploy doesn't wipe them. The server l
 | `report_progress` | Adds a progress note while Claude implements. The reply carries any message you sent on the task. Takes Git context. |
 | `submit_for_review` | Hands finished work to you for testing, with optional `test_steps` for your checklist. If you ticked **Claude may mark it done when it finishes** and there are no test steps, it marks the task done instead. Takes Git context. |
 | `finish_check` | Answers your **Ask Claude to check**: `ok` and a `note`. With your tick and `ok: true`, it marks the task done. Refused until Claude has read your results with `get_task`. |
-| `wait_for_activity` | Returns the next work, or waits for some (`timeout_seconds`, default 100, at most 110). Use a lower value if a client cuts long calls short. |
+| `wait_for_activity` | Returns the next work, or waits for some (`timeout_seconds`, default 100, at most 110). Use a lower value if a client cuts long calls short. While a [runner](#runner) serves the project, it lists only the tasks set to run by hand. |
 
 **New tools.** A Claude session reads the tool list once, when it connects. After the server gets a new tool, a session that was already connected doesn't have it. `register_project` therefore answers with the names of all the server's tools and tells Claude to ask you to reconnect if one is missing from its own list. In Claude Code, run `/mcp`, pick the server and reconnect.
 
@@ -285,6 +407,8 @@ Without `OPENROUTER_API_KEY` the app runs normally and the helper says what is m
 Set `PM_PUBLIC_URL` (e.g. `https://pm.example.com`) and `PM_OWNER_PASSWORD` (12+ characters). Then:
 - the UI and `/api` need a sign-in with the owner password (an HttpOnly session cookie, 30 days);
 - `/mcp` needs an OAuth access token. MCP clients get one through OAuth 2.1 with dynamic client registration and PKCE: you approve each new client by entering the owner password once. Access tokens last an hour and refresh for 90 days;
+- `/runner` needs a token with the `runner` scope, which only the [runner](#runner)'s `login` asks for. The two kinds don't overlap: a runner's token is refused on `/mcp`, and a session's token on `/runner`;
+- a refresh token that was just used stays good for 60 seconds, or until the new token is first used, so an answer lost on the network doesn't sign a client out. A second use is recorded on the Problems page;
 - only `PM_PUBLIC_URL`'s host (and localhost, for health checks) is accepted; `/healthz` is open;
 - the files a phone fetches to install the app are open too: `/manifest.webmanifest`, `/sw.js` and the three icons. They are the same for everyone and hold nothing of yours.
 
@@ -310,8 +434,9 @@ On the VM:
 ## Development
 
 ```sh
-npm test             # domain rules + end-to-end flow over HTTP and MCP
+npm test             # domain rules + end-to-end flow over HTTP and MCP, and the runner against a stand-in CLI
 npm run typecheck
+cd apps/macos && swift build && swift test    # the menu bar app
 ```
 
 Layout:
@@ -322,12 +447,19 @@ Layout:
 - `server/helper.ts`, `server/helperModels.ts`: the helper and its models.
 - `server/auth.ts`: public mode's owner login and OAuth.
 - `server/api.ts`: the REST API for the UI.
+- `server/runnerApi.ts`: the five `/runner` routes: the event stream, the queue, hello, a run's state, problems.
 - `server/push.ts`: notifications by Web Push, on Node's own crypto: the message encryption, the sender's signature, the subscribed browsers, and when a push goes out.
 - `server/publicPost.ts`: the request to a push service: a POST that only ever connects to a public address.
 - `web/src/`: the React UI. The text behind every info icon is in `components/Explanations.tsx`; `components/Info.tsx` is the icon itself.
 - `web/public/`: what makes the UI installable: the service worker (`sw.js`), the manifest and the icons.
+- `runner/`: the [runner](#runner), TypeScript that Node runs directly, with no dependency of its own. `index.ts` has the commands, `loop.ts` the runner itself, `scheduler.ts` decides what to start, `worktree.ts` and `lock.ts` do the git work, `drivers.ts` starts the CLI and reads its output, `gate.ts` is the check on a hand-in, `auth.ts` the sign-in, `launchd.ts` the LaunchAgent, `status.ts` the file the menu bar app reads.
+- `apps/macos/`: the menu bar app, a Swift package. `Sources/PlanDeskCore` reads the status, edits the config and starts the runner's commands, and is what the tests cover; `Sources/PlanDesk` is the menu.
 - `docs/design.md`: the rules in more detail.
+
+**Changing what the runner writes for the app.** The menu bar app reads `status.json` with its own model. `tests/runner-client.test.ts` compares the Swift tests' fixture (`apps/macos/Tests/PlanDeskCoreTests/Fixtures/status.json`) with what the runner writes, byte for byte, so a change to the status fails there first: write the fixture again and change `RunnerStatus.swift` with it.
+
+**Swift tests without Xcode.** With only the command line tools selected, SwiftPM leaves the test macros' plugin folder out of every other test build ("plugin for module 'TestingMacros' not found"). `apps/macos/Package.swift` adds it back in that case, and adds nothing when Xcode is selected.
 
 **Changing the work prompt.** `/pm:work` and the server's `work` prompt must send the same text. After you change `workPrompt()`, copy its output into `plugin/commands/work.md` below the frontmatter (`tests/plugin.test.ts` fails until they match and shows the difference), and bump `version` in `plugin/.claude-plugin/plugin.json` so installed copies see an update. Check the plugin with `claude plugin validate .`.
 
-Not in this version: video attachments, comments tied to specific plan lines, notes to Claude mid-implementation, editing a task after Claude claims it, and more than one user.
+Not in this version: video attachments, comments tied to specific plan lines, notes to Claude mid-implementation, editing a task after Claude claims it, more than one user, running a task in the cloud, and agents other than Claude Code on the runner.
