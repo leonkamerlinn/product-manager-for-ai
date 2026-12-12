@@ -29,6 +29,8 @@ export interface FollowOptions {
   backoff?: (attempt: number) => number;
   /** A stream that says nothing for this long is opened again. The server pings every 25 s. */
   quietMs?: number;
+  /** A stream that stayed up this long starts the count of failures again. Longer than a ping, by default. */
+  steadyMs?: number;
 }
 
 const wait = (ms: number, signal: AbortSignal) =>
@@ -48,6 +50,7 @@ export async function followEvents(opts: FollowOptions): Promise<void> {
   const { signal } = opts;
   const backoff = opts.backoff ?? ((attempt: number) => backoffMs(attempt, Math.random()));
   const quietMs = opts.quietMs ?? 70_000;
+  const steadyMs = opts.steadyMs ?? 30_000;
   let failures = 0;
 
   const block = (text: string) => {
@@ -72,6 +75,7 @@ export async function followEvents(opts: FollowOptions): Promise<void> {
     signal.addEventListener('abort', stop, { once: true });
     let wentQuiet = false;
     let quiet: ReturnType<typeof setTimeout> | undefined;
+    let steady: ReturnType<typeof setTimeout> | undefined;
     // Also bounds the time to connect.
     const heard = () => {
       clearTimeout(quiet);
@@ -87,8 +91,14 @@ export async function followEvents(opts: FollowOptions): Promise<void> {
       if (res.status !== 200 || !res.body) {
         await res.body?.cancel().catch(() => {});
         why = { status: res.status, message: `Plan desk answered ${res.status} to the runner's event stream.` };
+      } else if (!/^text\/event-stream\b/i.test(res.headers.get('content-type') ?? '')) {
+        // A web page: a Plan desk from before the runner answers every path it does not know with its app, and so does many a wrong address.
+        const sent = (res.headers.get('content-type') ?? '').split(';')[0].trim();
+        await res.body.cancel().catch(() => {});
+        why = { message: `${new URL(opts.url).origin} answered, but not with Plan desk's event stream${sent ? ` (it sent ${sent})` : ''}. Is the Plan desk there older than this runner, or is the address wrong?` };
       } else {
-        failures = 0;
+        // Not at once: a stream that is cut again and again just after it opens would be asked for every second.
+        steady = setTimeout(() => (failures = 0), steadyMs);
         opts.onOpen();
         const decoder = new TextDecoder();
         let rest = '';
@@ -112,6 +122,7 @@ export async function followEvents(opts: FollowOptions): Promise<void> {
           : { message: `The connection to Plan desk was lost: ${(e as Error).message}.` };
     } finally {
       clearTimeout(quiet);
+      clearTimeout(steady);
       signal.removeEventListener('abort', stop);
     }
     if (signal.aborted) return;
