@@ -2,19 +2,24 @@
 // page. What the agent thought (Claude Code's summaries), said, and each tool call with its answer.
 // Every text is cleaned of known secret shapes and cut to the feed's limits before it leaves the Mac.
 import type { AgentEntryIn } from '../server/domain/types.ts';
-import { redact } from './redact.ts';
+import { namesSecretFile, redact } from './redact.ts';
 
 export interface FeedState {
   /** A tool call's id → its tool's name, so its answer knows what it answers. */
   tools: Map<string, string>;
+  /** The tool calls that read or print a secret file: their answers are not sent. */
+  secret?: Set<string>;
 }
+
+const SECRET_NOT_SENT = '[a secret file: not sent]';
 
 type Entry = Omit<AgentEntryIn, 'seq' | 'at'>;
 
 const LIMIT = { thinking: 4096, text: 8192, summary: 4096, diff: 16 * 1024, result: 2048, resultLines: 40 } as const;
 const EDITS = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit']);
 
-const clean = (text: string, max: number) => redact(text).slice(0, max);
+/** Cut first (cleaning a megabyte is slow), then cleaned, then cut again: a blanked value can be longer than the secret. */
+const clean = (text: string, max: number) => redact(text.slice(0, max)).slice(0, max);
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
 const lines = (text: string) => (text === '' ? [] : text.replace(/\n$/, '').split('\n'));
 
@@ -62,7 +67,8 @@ function editOf(id: string, name: string, input: Record<string, unknown>): Entry
       id,
       name,
       file,
-      diff: clean(diff, LIMIT.diff),
+      // A secret file's change is named, never shown.
+      diff: namesSecretFile(file) ? '' : clean(diff, LIMIT.diff),
       added: hunks.reduce((n, h) => n + h.new.length, 0),
       removed: hunks.reduce((n, h) => n + h.old.length, 0),
     },
@@ -92,7 +98,9 @@ export function entriesOf(event: Record<string, unknown>, state: FeedState): Ent
         const name = str(block.name);
         const input = (typeof block.input === 'object' && block.input !== null ? block.input : {}) as Record<string, unknown>;
         state.tools.set(id, name);
-        out.push(EDITS.has(name) ? editOf(id, name, input) : { kind: 'tool', data: { id, name, summary: clean(summaryOf(name, input), LIMIT.summary) } });
+        const summary = summaryOf(name, input).slice(0, LIMIT.summary);
+        if (namesSecretFile(summary) || namesSecretFile(str(input.file_path))) (state.secret ??= new Set()).add(id);
+        out.push(EDITS.has(name) ? editOf(id, name, input) : { kind: 'tool', data: { id, name, summary: clean(summary, LIMIT.summary) } });
       }
     }
   } else if (event.type === 'user') {
@@ -101,7 +109,7 @@ export function entriesOf(event: Record<string, unknown>, state: FeedState): Ent
       const id = str(block.tool_use_id);
       const ok = block.is_error !== true;
       const answer = answerOf(block.content);
-      const first = lines(answer.text).slice(0, LIMIT.resultLines).join('\n');
+      const first = state.secret?.has(id) ? SECRET_NOT_SENT : lines(answer.text).slice(0, LIMIT.resultLines).join('\n');
       out.push({ kind: 'result', data: { id, ok, text: clean(first, LIMIT.result), image: answer.image } });
       // The hand-in gate answers submit_for_review: a refusal is its sentence.
       if (/__submit_for_review$/.test(state.tools.get(id) ?? '')) out.push({ kind: 'gate', data: { passed: ok, text: ok ? '' : clean(answer.text, LIMIT.result) } });

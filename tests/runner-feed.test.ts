@@ -94,11 +94,19 @@ test('redact blanks the known secret shapes', () => {
     'password=hunter2',
     'token: abc123',
     'API_KEY="s3cr3t"',
+    'DATABASE_PASSWORD=hunter2',
+    '{"apiKey": "abc123"}',
+    'git clone https://deploy:hunter2@github.com/acme/shop.git',
+    'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123signature',
+    'xoxb-1234567890-abcdefghij',
+    'AIzaSyABCDEFGHIJKLMNOPQRSTUVWXYZ012345678',
+    'sk_live_ABCDEFGHIJKLMNOP',
+    'npm_abcdefghijklmnopqrstuvwxyz0123456789',
   ];
   for (const c of cases) {
     const out = redact(c);
     assert.match(out, /\[redacted\]/, c);
-    for (const secret of ['abc.def-123', 'abcdefghijklmnop', 'abcdefghijklmnopqrstuvwxyz0123456789', 'ABCDEFGHIJKLMNOP', 'MIIabc', 'hunter2', 'abc123', 's3cr3t'])
+    for (const secret of ['abc.def-123', 'abcdefghijklmnop', 'abcdefghijklmnopqrstuvwxyz0123456789', 'ABCDEFGHIJKLMNOP', 'MIIabc', 'hunter2', 'abc123', 's3cr3t', 'abcdefghij', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0'])
       if (c.includes(secret)) assert.ok(!out.includes(secret), `${c} → ${out}`);
   }
   assert.equal(redact('npm test passed: 4 tokens left'), 'npm test passed: 4 tokens left');
@@ -151,4 +159,34 @@ test('watchRun sends a run start, the entries and a run end with the outcome', a
   const end = sent[2].data;
   assert.deepEqual([end.phase, end.outcome, end.cost_usd, end.tokens, end.dropped], ['end', 'ok', 0.42, 115, 0]);
   assert.equal(typeof end.duration_ms, 'number');
+});
+
+test('what a secret file holds is never sent: its reads, its edits, and a command that prints it', () => {
+  const s = fresh();
+  const said = entriesOf(
+    assistant(
+      toolUse('r1', 'Read', { file_path: '/w/.env' }),
+      toolUse('r2', 'Read', { file_path: '/w/config/credentials.json' }),
+      toolUse('r3', 'Read', { file_path: '/w/src/app.ts' }),
+      toolUse('e1', 'Write', { file_path: '/w/.env.local', content: 'STRIPE=sk_live_x\n' }),
+      toolUse('e2', 'Edit', { file_path: '/home/me/.ssh/id_ed25519', old_string: 'a', new_string: 'b' }),
+      toolUse('b1', 'Bash', { command: 'cat .env.production | head' }),
+      toolUse('b2', 'Bash', { command: 'cat server.pem' }),
+    ),
+    s,
+  );
+  const edits = said.filter((e) => e.kind === 'edit').map((e) => e.data);
+  assert.deepEqual(edits.map((e) => [e.file, e.diff]), [['/w/.env.local', ''], ['/home/me/.ssh/id_ed25519', '']]);
+  const back = entriesOf(
+    results(toolResult('r1', 'A=1'), toolResult('r2', '{"k":1}'), toolResult('r3', 'export {}'), toolResult('b1', 'SECRET_THING=1'), toolResult('b2', 'BEGIN')),
+    s,
+  );
+  assert.deepEqual(back.map((e) => e.data.text), ['[a secret file: not sent]', '[a secret file: not sent]', 'export {}', '[a secret file: not sent]', '[a secret file: not sent]']);
+});
+
+test('cleaning 64 KB of one long word is quick (the git view cleans diffs that long)', () => {
+  const started = Date.now();
+  redact('a'.repeat(64_000));
+  redact(`password${'b'.repeat(64_000)}`);
+  assert.ok(Date.now() - started < 500, `${Date.now() - started} ms`);
 });

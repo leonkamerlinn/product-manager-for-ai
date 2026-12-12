@@ -163,7 +163,7 @@ The agent fixes what the check names (a rebase, a failing test) in the same sess
 
 The task page's **Agent** section shows what the runner's agent does, live, on a phone too: what it thinks (as Claude Code's summaries), says, reads, edits and runs, with each result, grouped by run. Beside it, the task's git state: the branch against the default branch, its worktree, its commits and the changed files with their diff, including what is not committed yet.
 
-- The runner sends a short form of each run: long texts, outputs and diffs are cut, and known secret shapes (tokens, keys, `password=`) are blanked before anything leaves the Mac. Screenshots and the full log stay on the Mac (`~/.plandesk/logs/`).
+- The runner sends a short form of each run: long texts, outputs and diffs are cut, and known secret shapes (tokens and keys of the common services, JWTs, a password in an address, any value after a name like `DATABASE_PASSWORD=`) are blanked before anything leaves the Mac. What a secret file holds is not sent at all: reading or printing `.env`, credentials, keys or certificates shows as "a secret file: not sent", and a change to one is named without its diff. Screenshots and the full log stay on the Mac (`~/.plandesk/logs/`).
 - Plan desk keeps at most 5 MB of it per task, and lets it go 30 days after the task is done or closed.
 - It shows runs the runner starts. A task built by hand with `/pm:work` has the branch, pull request and commit line as before.
 - You watch from it; steering stays with **Message Claude**.
