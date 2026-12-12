@@ -33,12 +33,17 @@ export function tidyRemote(url: string): string {
   return `${host}/${path}`.toLowerCase();
 }
 
-/** An address on the network (not a folder on this Mac, not `file://`). */
+/**
+ * Not a folder on this Mac, by git's own rule: an address is local only when it starts with
+ * exactly `file://`, or has no colon before its first slash. Anything else (a URL, `host:path`,
+ * a transport like `ext::`) may reach the network.
+ */
 function onNetwork(url: string): boolean {
   const u = url.trim();
-  if (/^file:/i.test(u)) return false;
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) return true;
-  return /^(?:[^@/\s:]+@)?[^:/\s]+:(?!\/\/)/.test(u) && !u.startsWith('/') && !u.startsWith('.');
+  if (u.startsWith('file://')) return false;
+  const colon = u.indexOf(':');
+  const slash = u.indexOf('/');
+  return colon !== -1 && (slash === -1 || colon < slash);
 }
 
 export interface PushRef {
