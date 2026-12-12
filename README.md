@@ -165,7 +165,7 @@ A profile is one Claude Code settings folder on the Mac. Two come ready: `claude
 
 ### Settings
 
-`~/.plandesk/config.json`. The runner reads it again whenever it changes. A file it can't read keeps the last good settings in use, and `status` says what is wrong. After the first `add`, the file lists every setting.
+`~/.plandesk/config.json`. The runner reads it again whenever it changes. A file it can't read keeps the last good settings in use, and `status` says what is wrong. After the first `add` or `set`, the file lists every setting.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -177,7 +177,23 @@ A profile is one Claude Code settings folder on the Mac. Two come ready: `claude
 | `drivers` | `claude`, `claude2` | By profile name: `command` (`claude`), `config_dir` (the profile's settings folder; leave it out for the CLI's own), `permission_mode` (`auto`), `mcp_server` (`pm`, the name of the Plan desk connection in that profile), `strict_mcp` (`false`) |
 | `repos` | none | By project name: `path`, `test_command` (for example `"npm test"`), `deliver` (`"pr"` or `"branch"`; left out, the remote decides) |
 
-- **`permission_mode`.** A run has nobody to ask, so anything that would prompt is denied. The default is `auto`, Claude Code's own classifier. The runner never chooses `bypassPermissions`; it is used only if you write it in the file.
+Change a setting without opening the file:
+
+```sh
+npm run runner -- config                                    # the settings in use, as JSON
+npm run runner -- set default_profile claude2
+npm run runner -- set repos.shop.test_command "npm test"
+npm run runner -- set repos.shop.test_command --default     # back to the default; an optional value is taken out
+npm run runner -- set --json '{"server":"https://desk.example","repos":{"shop":{"deliver":null}}}'
+npm run runner -- remove shop                               # stop serving a repository
+```
+
+- **`config`** prints what the file says, with the default for everything it leaves out, and for each repository what its remote decides about the hand-in (`remote_delivers`). It writes nothing.
+- **`set`** takes a key as the table names it: `server`, `drivers.claude2.permission_mode`, `repos.shop.deliver`. The field is what follows the last dot, so a project name may have dots of its own. `--default` puts a setting back to its default. `--json` takes a JSON merge patch: several settings in one write, with `null` for "back to the default".
+- **A change is laid onto the settings in use**, and the file is then written whole. Changing one field of `claude2` keeps its `config_dir`, also when the file never named that account.
+- **What `set` refuses:** a key that is not a setting, and an account or a repository that is not in the config (it says which there are). It makes no account and no repository, and takes none out: a repository comes with `add` and goes with `remove`, its `path` is changed by removing and adding it, and a third account is written in the file by hand. It never chooses `bypassPermissions`. A refused change writes nothing, and so does one that changes nothing.
+- **`remove <project>`** takes the repository out of the config, so the runner starts nothing more for it. Its folder, its branches and its worktrees stay as they are. It is refused while the runner runs a step of that project: remove it when the step is over.
+- **`permission_mode`.** A run has nobody to ask, so anything that would prompt is denied. The default is `auto`, Claude Code's own classifier. The runner never chooses `bypassPermissions`; it is used only if you write it in the file: `set` refuses to choose it.
 - **`strict_mcp`.** A run loads every MCP server its profile has: on the Mac this was written on, 11 servers and 355 tools. With `"strict_mcp": true` the CLI starts with only Plan desk's server (42 tools) and still uses the profile's stored sign-in. It is off by default, so an agent has what your own sessions have. On is leaner, and worth trying once the runner is in daily use.
 - **`PLANDESK_HOME`** moves the whole folder somewhere else.
 
@@ -455,7 +471,7 @@ Layout:
 - `server/publicPost.ts`: the request to a push service: a POST that only ever connects to a public address.
 - `web/src/`: the React UI. The text behind every info icon is in `components/Explanations.tsx`; `components/Info.tsx` is the icon itself.
 - `web/public/`: what makes the UI installable: the service worker (`sw.js`), the manifest and the icons.
-- `runner/`: the [runner](#runner), TypeScript that Node runs directly, with no dependency of its own. `index.ts` has the commands, `loop.ts` the runner itself, `scheduler.ts` decides what to start, `worktree.ts` and `lock.ts` do the git work, `drivers.ts` starts the CLI and reads its output, `gate.ts` is the check on a hand-in, `auth.ts` the sign-in, `launchd.ts` the LaunchAgent, `status.ts` the file the menu bar app reads.
+- `runner/`: the [runner](#runner), TypeScript that Node runs directly, with no dependency of its own. `index.ts` has the commands, `settings.ts` what a change to the settings may touch, `loop.ts` the runner itself, `scheduler.ts` decides what to start, `worktree.ts` and `lock.ts` do the git work, `drivers.ts` starts the CLI and reads its output, `gate.ts` is the check on a hand-in, `auth.ts` the sign-in, `launchd.ts` the LaunchAgent, `status.ts` the file the menu bar app reads.
 - `apps/macos/`: the menu bar app, a Swift package. `Sources/PlanDeskCore` reads the status, edits the config and starts the runner's commands, and is what the tests cover; `Sources/PlanDesk` is the menu.
 - `docs/design.md`: the rules in more detail.
 

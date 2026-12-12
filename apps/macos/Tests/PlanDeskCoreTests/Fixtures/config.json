@@ -1,0 +1,51 @@
+{
+  "file": "/Users/me/.plandesk/config.json",
+  "config": {
+    "server": "https://desk.example",
+    "max_active_tasks": 3,
+    "default_profile": "claude2",
+    "paused": false,
+    "run_timeout_minutes": 90,
+    "drivers": {
+      "claude": {
+        "command": "claude",
+        "permission_mode": "auto",
+        "mcp_server": "pm",
+        "strict_mcp": false
+      },
+      "claude2": {
+        "command": "claude",
+        "config_dir": "~/.claude-2",
+        "permission_mode": "plan",
+        "mcp_server": "pm",
+        "strict_mcp": true
+      }
+    },
+    "repos": {
+      "shop": {
+        "path": "/Users/me/code/shop",
+        "test_command": "npm test",
+        "deliver": "branch"
+      },
+      "notes": {
+        "path": "/Users/me/code/notes"
+      },
+      "gone": {
+        "path": "/Users/me/.plandesk/no-such-folder"
+      }
+    }
+  },
+  "remote_delivers": {
+    "shop": "pr",
+    "notes": "branch",
+    "gone": "branch"
+  },
+  "permission_modes": [
+    "acceptEdits",
+    "auto",
+    "bypassPermissions",
+    "manual",
+    "dontAsk",
+    "plan"
+  ]
+}

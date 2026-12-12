@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { startServer } from '../server/app.ts';
@@ -366,7 +366,213 @@ test('login at a Plan desk in local mode says that none is needed', async (t) =>
 test('help lists every command', async () => {
   const help = await run(tmp('home'), 'help');
   assert.equal(help.code, 0);
-  for (const command of ['run', 'login', 'add <path>', 'doctor', 'install', 'uninstall', 'status [--json]', 'retry <task>']) {
+  for (const command of ['run', 'login', 'add <path>', 'remove <project>', 'config', 'set <key> <value>', 'doctor', 'install', 'uninstall', 'status [--json]', 'retry <task>']) {
     assert.match(help.out, new RegExp(`^  ${command.replace(/[[\]<>]/g, '\\$&')}\\s`, 'm'), command);
+  }
+});
+
+/** The six modes of the CLI, in the order the runner lists them. */
+const MODES = ['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan'];
+
+test('config prints the settings in use, for a person and for the app', async () => {
+  const home = tmp('home');
+  const shop = makeRepo();
+  sh(shop, 'remote', 'add', 'origin', 'https://github.com/acme/shop.git');
+  const notes = makeRepo();
+  writeFileSync(
+    join(home, 'config.json'),
+    JSON.stringify({
+      server: 'https://desk.example',
+      max_active_tasks: 3,
+      default_profile: 'claude2',
+      run_timeout_minutes: 90,
+      drivers: { claude2: { config_dir: '~/.claude-2', permission_mode: 'plan', strict_mcp: true } },
+      repos: { shop: { path: shop, test_command: 'npm test', deliver: 'branch' }, notes: { path: notes }, gone: { path: join(home, 'no-such-folder') } },
+    }),
+  );
+  const before = readFileSync(join(home, 'config.json'), 'utf8');
+
+  const res = await run(home, 'config');
+  assert.equal(res.code, 0, res.err);
+  const got = JSON.parse(res.out);
+  assert.equal(got.file, join(home, 'config.json'));
+  // What the file leaves out is there with its default.
+  assert.equal(got.config.drivers.claude.permission_mode, 'auto');
+  assert.equal(got.config.paused, false);
+  // What the remote decides, whatever `deliver` says; a folder that cannot be asked pushes nothing.
+  assert.deepEqual(got.remote_delivers, { shop: 'pr', notes: 'branch', gone: 'branch' });
+  assert.deepEqual(got.permission_modes, MODES);
+  assert.equal(readFileSync(join(home, 'config.json'), 'utf8'), before);
+
+  // The Swift tests decode this file. A change to what `config` prints fails here until the
+  // fixture is that output again, which is when the app's model gets the change.
+  const fixture = join(import.meta.dirname, '..', 'apps', 'macos', 'Tests', 'PlanDeskCoreTests', 'Fixtures', 'config.json');
+  assert.equal(res.out.replaceAll(shop, '/Users/me/code/shop').replaceAll(notes, '/Users/me/code/notes').replaceAll(home, '/Users/me/.plandesk'), readFileSync(fixture, 'utf8'));
+
+  const fresh = tmp('home');
+  const none = await run(fresh, 'config');
+  assert.equal(none.code, 0, none.err);
+  assert.equal(JSON.parse(none.out).config.server, 'http://127.0.0.1:4317');
+  assert.equal(existsSync(join(fresh, 'config.json')), false);
+
+  writeFileSync(join(fresh, 'config.json'), '{ "max_active_tasks": "many" }');
+  const broken = await run(fresh, 'config');
+  assert.equal(broken.code, 1);
+  assert.match(broken.err, /max_active_tasks must be a whole number from 1 to 64/);
+  assert.equal(broken.out, '');
+
+  const words = await run(home, 'config', 'now');
+  assert.equal(words.code, 1);
+  assert.match(words.err, /Usage:/);
+});
+
+test('set changes one setting, says what it changed, and writes nothing when nothing changes', async () => {
+  const home = tmp('home');
+  const file = join(home, 'config.json');
+  writeFileSync(file, JSON.stringify({ repos: { shop: { path: makeRepo() } } }));
+
+  const one = await run(home, 'set', 'default_profile', 'claude2');
+  assert.equal(one.code, 0, one.err);
+  assert.match(one.out, /^Set default_profile: "claude2"$/m);
+  assert.match(one.out, /A runner that is running picks it up in a few seconds\./);
+  assert.equal(loadConfig(home).default_profile, 'claude2');
+
+  // A write puts a new file in the place of the old one: the same file means nothing was written.
+  const written = statSync(file).ino;
+  const again = await run(home, 'set', 'default_profile', 'claude2');
+  assert.equal(again.code, 0, again.err);
+  assert.match(again.out, /Nothing changed: the config already says that\./);
+  assert.equal(statSync(file).ino, written);
+
+  const command = await run(home, 'set', 'repos.shop.test_command', 'npm test');
+  assert.match(command.out, /^Set repos\.shop\.test_command: "npm test"$/m);
+  assert.equal(loadConfig(home).repos.shop.test_command, 'npm test');
+  const back = await run(home, 'set', 'repos.shop.test_command', '--default');
+  assert.equal(back.code, 0, back.err);
+  assert.match(back.out, /^Took out repos\.shop\.test_command\.$/m);
+  assert.equal('test_command' in loadConfig(home).repos.shop, false);
+
+  const moved = await run(home, 'set', 'server', 'https://desk.example');
+  assert.equal(moved.code, 0, moved.err);
+  assert.match(moved.out, /stops what it runs and starts over with the new Plan desk/);
+  assert.doesNotMatch(moved.out, /picks it up in a few seconds/);
+
+  for (const args of [[], ['paused'], ['a', 'b', 'c'], ['--json']]) {
+    const res = await run(home, 'set', ...args);
+    assert.equal(res.code, 1, args.join(' '));
+    assert.match(res.err, /Usage:/, args.join(' '));
+  }
+});
+
+test('set --json changes several settings in one write, and keeps what it does not name', async () => {
+  const home = tmp('home');
+  const file = join(home, 'config.json');
+  writeFileSync(file, JSON.stringify({ server: 'http://127.0.0.1:1', note: 'mine', repos: { shop: { path: makeRepo() } } }));
+
+  const res = await run(home, 'set', '--json', '{"drivers":{"claude2":{"permission_mode":"plan"}},"max_active_tasks":3}');
+  assert.equal(res.code, 0, res.err);
+  assert.match(res.out, /^Set drivers\.claude2\.permission_mode: "plan"$/m);
+  assert.match(res.out, /^Set max_active_tasks: 3$/m);
+  // The account keeps the folder of its own sign-in, which the patch did not name.
+  const account = loadConfig(home).drivers.claude2;
+  assert.equal(account.config_dir, '~/.claude-2');
+  assert.equal(account.permission_mode, 'plan');
+  assert.equal(loadConfig(home).max_active_tasks, 3);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).note, 'mine');
+
+  // What somebody else changed meanwhile (the menu's Pause) stays.
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), paused: true }));
+  const later = await run(home, 'set', '--json', '{"run_timeout_minutes":90}');
+  assert.equal(later.code, 0, later.err);
+  assert.equal(loadConfig(home).paused, true);
+  assert.equal(loadConfig(home).run_timeout_minutes, 90);
+  assert.equal(loadConfig(home).max_active_tasks, 3);
+});
+
+test('set refuses what it may not do, and leaves the file as it was', async () => {
+  const home = tmp('home');
+  const file = join(home, 'config.json');
+  writeFileSync(file, JSON.stringify({ repos: { shop: { path: makeRepo() } } }));
+  const before = readFileSync(file, 'utf8');
+
+  const refused: [string[], RegExp][] = [
+    [['run_timeout_minutes', '0'], /^run_timeout_minutes must be a whole number of minutes from 1 to 1440\.$/m],
+    [['max_tasks', '3'], /max_tasks is not a setting/],
+    [['drivers.cluade2.permission_mode', 'plan'], /No account named "cluade2"/],
+    [['drivers.claude.permission_mode', 'bypassPermissions'], /bypassPermissions is chosen only by hand/],
+    [['--json', '{"repos":{"shop":null}}'], /takes no account and no repository out/],
+    [['--json', '{"paused":'], /The patch is not valid JSON/],
+  ];
+  for (const [args, said] of refused) {
+    const res = await run(home, 'set', ...args);
+    assert.equal(res.code, 1, args.join(' '));
+    assert.match(res.err, said);
+    assert.equal(res.out, '', args.join(' '));
+    assert.equal(readFileSync(file, 'utf8'), before, args.join(' '));
+  }
+  // The sentence about bypassPermissions names the file to write it in.
+  assert.ok((await run(home, 'set', 'drivers.claude.permission_mode', 'bypassPermissions')).err.includes(file));
+
+  // A config file that does not load is the user's to put right.
+  writeFileSync(file, '{ "max_active_tasks": "many" }');
+  const broken = await run(home, 'set', 'paused', 'true');
+  assert.equal(broken.code, 1);
+  assert.match(broken.err, /max_active_tasks must be a whole number from 1 to 64/);
+  assert.equal(readFileSync(file, 'utf8'), '{ "max_active_tasks": "many" }');
+});
+
+test('remove takes a repository out of the config and leaves everything of it on the disk', async () => {
+  const home = tmp('home');
+  const shop = makeRepo();
+  const notes = makeRepo();
+  writeFileSync(join(home, 'config.json'), JSON.stringify({ repos: { shop: { path: shop }, notes: { path: notes } } }));
+
+  const unknown = await run(home, 'remove', 'shp');
+  assert.equal(unknown.code, 1);
+  assert.match(unknown.err, /No repository named "shp" is in the config/);
+
+  const running: RunnerStatus = {
+    version: 1,
+    pid: process.pid,
+    runner_id: 'runner-test-0001',
+    host: 'test-mac',
+    runner_version: '0.1.0',
+    server: 'http://127.0.0.1:4317',
+    updated_at: new Date().toISOString(),
+    connection: 'connected',
+    connection_detail: '',
+    paused: false,
+    max_active_tasks: 2,
+    running: [{ task_id: 12, title: 'Add CSV export', project: 'shop', profile: 'claude', step: 'build', attempt: 1, started_at: new Date().toISOString(), pid: 4250 }],
+    waiting: 0,
+    skipped: [],
+    profiles: [],
+    config_error: null,
+    last_problem: null,
+  };
+  writeStatus(home, running);
+  const busy = await run(home, 'remove', 'shop');
+  assert.equal(busy.code, 1);
+  assert.match(busy.err, /Task #12 of "shop" is running a step now/);
+  assert.equal('shop' in loadConfig(home).repos, true);
+  // A step of one project does not keep another one in.
+  const other = await run(home, 'remove', 'notes');
+  assert.equal(other.code, 0, other.err);
+  assert.deepEqual(Object.keys(loadConfig(home).repos), ['shop']);
+
+  // A status file nobody has written for two minutes is of a runner that is gone.
+  writeStatus(home, { ...running, updated_at: new Date(Date.now() - 120_000).toISOString() });
+  const done = await run(home, 'remove', 'shop');
+  assert.equal(done.code, 0, done.err);
+  assert.match(done.out, /^Removed "shop" from the config\.$/m);
+  assert.match(done.out, /its branches and its worktrees under .* are left as they are/);
+  assert.ok(done.out.includes(shop), done.out);
+  assert.deepEqual(loadConfig(home).repos, {});
+  assert.equal(existsSync(join(shop, 'README.md')), true);
+
+  for (const args of [[], ['a', 'b']]) {
+    const res = await run(home, 'remove', ...args);
+    assert.equal(res.code, 1, args.join(' '));
+    assert.match(res.err, /Usage:/, args.join(' '));
   }
 });

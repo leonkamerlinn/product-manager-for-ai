@@ -5,10 +5,11 @@ import { hostname } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { login, tokenSource } from './auth.ts';
 import { ServerError, createClient } from './client.ts';
-import { configPath, expandHome, loadConfig, plandeskHome, runnerId, saveConfig, watchConfig, type RunnerConfig } from './config.ts';
+import { PERMISSION_MODES, configPath, expandHome, loadConfig, plandeskHome, runnerId, saveConfig, watchConfig, type RunnerConfig } from './config.ts';
 import { doctor } from './doctor.ts';
 import { install, uninstall } from './launchd.ts';
 import { createRunner } from './loop.ts';
+import { change, patchFor, withoutRepo } from './settings.ts';
 import { clearStatus, isFresh, readStatus, writeStatus, type RunnerStatus } from './status.ts';
 import { deliveryOf, git } from './worktree.ts';
 
@@ -17,6 +18,9 @@ const USAGE = `Usage: npm run runner -- <command>
   run              Run in the foreground: start an agent for each step that waits for one.
   login            Sign this Mac's runner in to a hosted Plan desk (in the browser, with the owner password).
   add <path>       Serve the repository at <path>: the tasks of its project are run on this Mac.
+  remove <project> Stop serving a repository. Its folder, its branches and its worktrees stay.
+  config           The settings in use, as JSON: what the config file says, and the default for the rest.
+  set <key> <value>  Change a setting. "set <key> --default" puts it back; "set --json <patch>" changes several at once.
   doctor           Check what the runner needs on this Mac: the CLIs, git, the repositories, gh.
   install          Keep the runner running: start it now and at every login (launchd).
   uninstall        Stop that, and remove it from launchd.
@@ -105,9 +109,9 @@ function goodConfig(home: string, first: string, ending: Promise<void>): Promise
  * PLANDESK_CAFFEINATE=0 turns it off; any other value is the command to use in its place.
  */
 function stayAwake(): void {
-  const set = process.env.PLANDESK_CAFFEINATE;
-  if (process.platform !== 'darwin' || set === '0') return;
-  const child = spawn(set || '/usr/bin/caffeinate', ['-ims', '-w', String(process.pid)], { stdio: 'ignore', detached: true });
+  const chosen = process.env.PLANDESK_CAFFEINATE;
+  if (process.platform !== 'darwin' || chosen === '0') return;
+  const child = spawn(chosen || '/usr/bin/caffeinate', ['-ims', '-w', String(process.pid)], { stdio: 'ignore', detached: true });
   child.on('error', (e) => log(`The Mac could not be kept awake (caffeinate: ${e.message}). It may sleep while a task runs.`));
   child.unref();
 }
@@ -183,6 +187,65 @@ async function add(args: string[]): Promise<number> {
   say(`Added "${name}" (${root}).`);
   say(deliver === 'pr' ? 'Its work is handed in as a pull request on GitHub.' : 'Its work stays on a branch here: nothing is pushed.');
   say('A runner that is running picks it up in a few seconds.');
+  return 0;
+}
+
+function remove(args: string[]): number {
+  if (args.length !== 1) throw new WrongUse();
+  const home = plandeskHome();
+  const [name] = args;
+  const before = loadConfig(home);
+  // Not while a step runs in it: the agent would go on in a repository the runner no longer serves.
+  const config = withoutRepo(before, name, readStatus(home), Date.now());
+  saveConfig(home, config);
+  say(`Removed "${name}" from the config.`);
+  say('The runner starts nothing more for it.');
+  say(`Its folder (${before.repos[name].path}), its branches and its worktrees under ${join(home, 'worktrees')} are left as they are.`);
+  say('A runner that is running picks it up in a few seconds.');
+  return 0;
+}
+
+/** The settings in use, for a person to read and for the menu bar app's window to show. */
+async function settings(args: string[]): Promise<number> {
+  if (args.length) throw new WrongUse();
+  const home = plandeskHome();
+  const config = loadConfig(home);
+  // What each repository's remote decides, whatever its `deliver` says: it is what "left out" would give.
+  const asked = await Promise.all(
+    Object.entries(config.repos).map(async ([name, repo]) => [name, await deliveryOf(expandHome(repo.path)).catch(() => 'branch' as const)] as const),
+  );
+  say(JSON.stringify({ file: configPath(home), config, remote_delivers: Object.fromEntries(asked), permission_modes: PERMISSION_MODES }, null, 2));
+  return 0;
+}
+
+function set(args: string[]): number {
+  if (args.length !== 2) throw new WrongUse();
+  const home = plandeskHome();
+  // A config file that does not load is the user's to put right, here as in `add`.
+  const before = loadConfig(home);
+  const [key, value] = args;
+  let patch: unknown;
+  if (key === '--json') {
+    try {
+      patch = JSON.parse(value);
+    } catch (e) {
+      throw new Fail(`The patch is not valid JSON: ${(e as Error).message}`);
+    }
+  } else {
+    patch = patchFor(key, value === '--default' ? null : value);
+  }
+  const { config, changed } = change(before, patch, configPath(home));
+  if (!changed.length) {
+    say('Nothing changed: the config already says that.');
+    return 0;
+  }
+  saveConfig(home, config);
+  for (const c of changed) say(c.value === undefined ? `Took out ${c.key}.` : `Set ${c.key}: ${JSON.stringify(c.value)}`);
+  say(
+    changed.some((c) => c.key === 'server')
+      ? 'A runner that is running stops what it runs and starts over with the new Plan desk.'
+      : 'A runner that is running picks it up in a few seconds.',
+  );
   return 0;
 }
 
@@ -288,6 +351,9 @@ async function main(argv: string[]): Promise<number> {
     if (command === 'run' && !args.length) return await run();
     if (command === 'login') return await signIn(args);
     if (command === 'add') return await add(args);
+    if (command === 'remove') return remove(args);
+    if (command === 'config') return await settings(args);
+    if (command === 'set') return set(args);
     if (command === 'doctor') return await check(args);
     if ((command === 'install' || command === 'uninstall') && !args.length) {
       for (const line of await (command === 'install' ? install() : uninstall())) say(line);
