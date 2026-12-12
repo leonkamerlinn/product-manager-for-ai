@@ -34,9 +34,24 @@ export function redact(text: string): string {
 
 /** A file whose contents never leave the Mac: env files, credentials, keys and certificates. */
 const SECRET_FILE =
-  /(?:^|[/\s'"=])(?:\.env(?:\.[\w.-]{1,40})?|[\w.-]{0,60}credentials[\w.-]{0,40}|[\w.-]{0,60}secrets?\.\w{1,10}|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|\.npmrc|\.netrc|\.pgpass|[\w.-]{1,100}\.(?:pem|key|p12|pfx|keystore|jks))(?=$|[\s'"|;&)<>])/i;
+  /(?:^|[/\s'"=*])(?:\.env(?:\.[\w.*-]{1,40}|\*)?|[\w.*-]{0,60}credentials[\w.*-]{0,40}|[\w.*-]{0,60}secrets?\.[\w*]{1,10}|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|\.npmrc|\.netrc|\.pgpass|[\w.*-]{1,100}\.(?:pem|key|p12|pfx|keystore|jks))(?=$|[\s'"|;&)<>*:])/i;
 
-/** The path, or a command's text, names a secret file. */
+/** A command that prints the environment, where secrets often are. */
+const ENV_DUMP = /(?:^|[;&|(]\s*|\bsudo\s+)(?:printenv|env|set|export\s+-p|declare\s+-x)\s*(?:$|[|;&)>])/m;
+
+/** The path, or a command's text, names a secret file (or prints the environment). The first 64 KB are read. */
 export function namesSecretFile(text: string): boolean {
-  return SECRET_FILE.test(text);
+  const t = text.slice(0, 65_536);
+  return SECRET_FILE.test(t) || ENV_DUMP.test(t);
+}
+
+/** A result's lines without those that come from a secret file (grep's "path:line:text"). */
+export function withoutSecretLines(text: string): string {
+  return text
+    .split('\n')
+    .filter((line) => {
+      const path = /^([^\s:]{1,300}):/.exec(line)?.[1];
+      return !path || !SECRET_FILE.test(`/${path}:`);
+    })
+    .join('\n');
 }

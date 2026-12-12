@@ -2,7 +2,7 @@
 // page. What the agent thought (Claude Code's summaries), said, and each tool call with its answer.
 // Every text is cleaned of known secret shapes and cut to the feed's limits before it leaves the Mac.
 import type { AgentEntryIn } from '../server/domain/types.ts';
-import { namesSecretFile, redact } from './redact.ts';
+import { namesSecretFile, redact, withoutSecretLines } from './redact.ts';
 
 export interface FeedState {
   /** A tool call's id → its tool's name, so its answer knows what it answers. */
@@ -98,8 +98,10 @@ export function entriesOf(event: Record<string, unknown>, state: FeedState): Ent
         const name = str(block.name);
         const input = (typeof block.input === 'object' && block.input !== null ? block.input : {}) as Record<string, unknown>;
         state.tools.set(id, name);
-        const summary = summaryOf(name, input).slice(0, LIMIT.summary);
-        if (namesSecretFile(summary) || namesSecretFile(str(input.file_path))) (state.secret ??= new Set()).add(id);
+        // The whole command and every field that names a path or a pattern: a cut summary could hide the file.
+        const summary = summaryOf(name, input);
+        const named = [summary, ...['file_path', 'path', 'notebook_path', 'glob', 'pattern'].map((k) => str(input[k]))];
+        if (named.some((t) => t && namesSecretFile(t))) (state.secret ??= new Set()).add(id);
         out.push(EDITS.has(name) ? editOf(id, name, input) : { kind: 'tool', data: { id, name, summary: clean(summary, LIMIT.summary) } });
       }
     }
@@ -109,7 +111,7 @@ export function entriesOf(event: Record<string, unknown>, state: FeedState): Ent
       const id = str(block.tool_use_id);
       const ok = block.is_error !== true;
       const answer = answerOf(block.content);
-      const first = state.secret?.has(id) ? SECRET_NOT_SENT : lines(answer.text).slice(0, LIMIT.resultLines).join('\n');
+      const first = state.secret?.has(id) ? SECRET_NOT_SENT : withoutSecretLines(lines(answer.text).slice(0, LIMIT.resultLines).join('\n'));
       out.push({ kind: 'result', data: { id, ok, text: clean(first, LIMIT.result), image: answer.image } });
       // The hand-in gate answers submit_for_review: a refusal is its sentence.
       if (/__submit_for_review$/.test(state.tools.get(id) ?? '')) out.push({ kind: 'gate', data: { passed: ok, text: ok ? '' : clean(answer.text, LIMIT.result) } });

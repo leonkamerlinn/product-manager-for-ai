@@ -190,3 +190,26 @@ test('cleaning 64 KB of one long word is quick (the git view cleans diffs that l
   redact(`password${'b'.repeat(64_000)}`);
   assert.ok(Date.now() - started < 500, `${Date.now() - started} ms`);
 });
+
+test('the secret-file check also covers wildcards, other path fields, environment dumps and long commands', () => {
+  const s = fresh();
+  const calls: [string, string, Record<string, unknown>][] = [
+    ['w1', 'Bash', { command: 'cat .env*' }],
+    ['w2', 'Bash', { command: 'printenv' }],
+    ['w3', 'Bash', { command: 'env | sort' }],
+    ['w4', 'Grep', { pattern: 'KEY', path: '.env.local' }],
+    ['w5', 'Glob', { pattern: '**/*.pem' }],
+    ['w6', 'Bash', { command: `echo ${'x'.repeat(5000)} && cat .env` }],
+    ['ok1', 'Bash', { command: 'env FOO=1 npm test' }],
+  ];
+  entriesOf(assistant(...calls.map(([id, name, input]) => toolUse(id, name, input))), s);
+  const back = entriesOf(results(...calls.map(([id]) => toolResult(id, 'out'))), s);
+  assert.deepEqual(back.map((e) => e.data.text), [...Array(6).fill('[a secret file: not sent]'), 'out']);
+});
+
+test("a result's lines that come from a secret file are left out", () => {
+  const s = fresh();
+  entriesOf(assistant(toolUse('g', 'Grep', { pattern: 'TOKEN', path: '.', output_mode: 'content' })), s);
+  const [r] = entriesOf(results(toolResult('g', 'src/a.ts:3:findToken(text)\n.env:2:TOKEN=abc\n./config/.env.prod:1:X=1\nsecrets.json:4:"k"')), s);
+  assert.equal(r.data.text, 'src/a.ts:3:findToken(text)');
+});
