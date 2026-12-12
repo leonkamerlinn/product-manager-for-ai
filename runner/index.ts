@@ -10,6 +10,7 @@ import { doctor } from './doctor.ts';
 import { install, uninstall } from './launchd.ts';
 import { createRunner } from './loop.ts';
 import { change, patchFor, withoutRepo } from './settings.ts';
+import { serversSeen } from './servers.ts';
 import { clearStatus, isFresh, readStatus, writeStatus, type RunnerStatus } from './status.ts';
 import { deliveryOf, git } from './worktree.ts';
 
@@ -214,7 +215,11 @@ async function settings(args: string[]): Promise<number> {
   const asked = await Promise.all(
     Object.entries(config.repos).map(async ([name, repo]) => [name, await deliveryOf(expandHome(repo.path)).catch(() => 'branch' as const)] as const),
   );
-  const printed = JSON.stringify({ file: configPath(home), config, remote_delivers: Object.fromEntries(asked), permission_modes: PERMISSION_MODES }, null, 2);
+  const printed = JSON.stringify(
+    { file: configPath(home), config, remote_delivers: Object.fromEntries(asked), permission_modes: PERMISSION_MODES, servers_seen: serversSeen(home) },
+    null,
+    2,
+  );
   // The menu bar app reads this line by line, and for it these three characters end a line as a
   // line feed does. JSON.stringify leaves them as they are (in a test command pasted from a web
   // page, say), so they are written as escapes: the same JSON, and no value over two lines.

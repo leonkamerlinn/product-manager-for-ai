@@ -36,6 +36,8 @@ export interface StreamFacts {
   limitedUntil: number | null;
   /** In words, why the run failed; null when it did not. */
   error: string | null;
+  /** The tool servers the session loaded, by name (from `system/init`); [] when it never started. */
+  servers: string[];
 }
 
 export interface RunEnd {
@@ -87,6 +89,7 @@ export function streamReader(mcpServer = 'pm'): { line(raw: string): void; facts
   let limitedUntil: number | null = null;
   let assistantError: string | null = null;
   let result: { failed: boolean; said: string } | null = null;
+  let servers: string[] = [];
 
   return {
     line(raw) {
@@ -101,9 +104,10 @@ export function streamReader(mcpServer = 'pm'): { line(raw: string): void; facts
       // Found by its type: hook events come before it.
       if (e.type === 'system' && e.subtype === 'init') {
         init = true;
-        const servers: { name?: string; status?: string }[] = Array.isArray(e.mcp_servers) ? e.mcp_servers : [];
+        const listed: { name?: string; status?: string }[] = Array.isArray(e.mcp_servers) ? e.mcp_servers : [];
         // Still connecting is not known yet. A server that is not listed, or that failed, is not connected.
-        const mine = servers.find((s) => s.name === mcpServer)?.status;
+        const mine = listed.find((s) => s.name === mcpServer)?.status;
+        servers = listed.map((s) => s.name).filter((n): n is string => typeof n === 'string' && n !== '');
         mcpConnected = mine === 'connected' ? true : mine === 'pending' ? null : false;
       } else if (e.type === 'rate_limit_event') {
         // `allowed` with only the paid overage refused is not a limit.
@@ -124,7 +128,7 @@ export function streamReader(mcpServer = 'pm'): { line(raw: string): void; facts
       let error: string | null = null;
       if (result) error = result.failed ? [assistantError, result.said].filter(Boolean).join(': ') : null;
       else error = assistantError;
-      return { init, mcpConnected, signedOut, limitedUntil, error: error === null ? null : error.slice(0, ERROR_MAX) };
+      return { init, mcpConnected, signedOut, limitedUntil, error: error === null ? null : error.slice(0, ERROR_MAX), servers };
     },
   };
 }

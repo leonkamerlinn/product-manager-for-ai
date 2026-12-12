@@ -200,3 +200,18 @@ test('an object is checked with the same rules, and the sentence has no file in 
   assert.throws(() => checkConfig({ drivers: { manual: {} } }), { message: /^drivers\.manual cannot be a driver/ });
   assert.throws(() => checkConfig([]), /must be one JSON object/);
 });
+
+test('an account may list the tool servers its runs load', () => {
+  const dir = home();
+  write(dir, { drivers: { claude: { mcp_servers: ['playwright', 'plugin:context7:context7'] }, claude2: { mcp_servers: [] } } });
+  const config = loadConfig(dir);
+  assert.deepEqual(config.drivers.claude.mcp_servers, ['playwright', 'plugin:context7:context7']);
+  assert.deepEqual(config.drivers.claude2.mcp_servers, []);
+  // Left out: every server the account has, as before.
+  assert.equal(loadConfig(home()).drivers.claude.mcp_servers, undefined);
+  for (const wrong of ['playwright', [''], ['x'.repeat(101)], Array.from({ length: 51 }, (_, i) => `s${i}`)]) {
+    const bad = home();
+    write(bad, { drivers: { claude: { mcp_servers: wrong } } });
+    assert.throws(() => loadConfig(bad), /drivers\.claude\.mcp_servers/, JSON.stringify(wrong).slice(0, 40));
+  }
+});

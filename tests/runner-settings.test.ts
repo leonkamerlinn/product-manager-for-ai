@@ -157,3 +157,14 @@ test('a repository is taken out, but not one a step runs in', () => {
   // And a step of another project is not in the way.
   assert.equal('shop' in withoutRepo(base(), 'shop', status('my.shop', '2026-12-12T09:59:50Z'), NOW).repos, false);
 });
+
+test('the tool servers of an account: a list from the command line, empty for Plan desk only, back to every server', () => {
+  assert.deepEqual(patchFor('drivers.claude.mcp_servers', 'playwright, cloudflare'), { drivers: { claude: { mcp_servers: ['playwright', 'cloudflare'] } } });
+  assert.deepEqual(patchFor('drivers.claude.mcp_servers', ''), { drivers: { claude: { mcp_servers: [] } } });
+  const listed = set('drivers.claude.mcp_servers', 'playwright');
+  assert.deepEqual(listed.config.drivers.claude.mcp_servers, ['playwright']);
+  assert.deepEqual(keys(listed), ['drivers.claude.mcp_servers']);
+  const back = change(listed.config, { drivers: { claude: { mcp_servers: null } } }, FILE);
+  assert.equal('mcp_servers' in back.config.drivers.claude, false);
+  assert.deepEqual(keys(back), ['drivers.claude.mcp_servers']);
+});

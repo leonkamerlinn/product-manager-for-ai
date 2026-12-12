@@ -9,6 +9,7 @@ import { ClaudeDriver, sessionGone, type AgentDriver, type RunningAgent, type St
 import { followEvents, type Down } from './events.ts';
 import { noRun, runStep, type RunOutcome } from './run.ts';
 import { schedule, type PlannedRun, type Schedule } from './scheduler.ts';
+import { noteServers } from './servers.ts';
 import { clearStatus, writeStatus, type RunnerStatus } from './status.ts';
 import { deliveryOf, prState, removeIfFinished, worktreeTaskIds, type PrState } from './worktree.ts';
 
@@ -449,6 +450,14 @@ export function createRunner(deps: RunnerDeps): Runner {
     active.delete(item.task_id);
     const where = `task #${item.task_id} (${item.project})`;
     const context = { task_id: item.task_id, project: item.project, step: item.key, profile: run.profile, attempts: run.attempts, log: o.logPath };
+    // The tool servers the session loaded: the settings window offers them by account.
+    if (o.facts.servers.length) {
+      try {
+        noteServers(home, run.profile, o.facts.servers);
+      } catch {
+        // a convenience for the window: a full disk must not stop the runner
+      }
+    }
     // A usage limit: the profile is left alone until it is over.
     const atLimit = o.facts.limitedUntil !== null;
     if (atLimit) limited[run.profile] = Math.max(o.facts.limitedUntil!, now() + LIMIT_MIN_MS);
