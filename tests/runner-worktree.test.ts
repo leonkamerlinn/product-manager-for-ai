@@ -1,9 +1,9 @@
 // One worktree per task, on the task's own branch, cut from the newest default branch.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { baseRef, branchFor, deliveryOf, ensureWorktree, slug, worktreePath } from '../runner/worktree.ts';
+import { baseRef, branchFor, deliveryOf, ensureWorktree, slug, worktreePath, worktreeTaskIds } from '../runner/worktree.ts';
 import { commit, isolateGit, makeRepo, makeRepoWithRemote, pushFromElsewhere, sh, tmp } from './support/git.ts';
 
 isolateGit();
@@ -134,4 +134,48 @@ test('delivery is by pull request only for a GitHub remote', async () => {
   assert.equal(await deliveryOf(repo), 'pr');
   sh(repo, 'remote', 'set-url', 'origin', 'https://gitlab.com/someone/github.com-mirror');
   assert.equal(await deliveryOf(repo), 'branch');
+});
+
+test("a worktree that left its branch: the task's branch is still the one the runner made it for", async () => {
+  const { repo } = makeRepoWithRemote();
+  const home = tmp('home');
+  const made = await ask(home, repo);
+  assert.equal(made.branch, 'pm/12-add-csv-export');
+  // A run was cut in the middle of a rebase: the folder is on no branch.
+  sh(made.path, 'checkout', '-q', '--detach');
+  assert.deepEqual(await ask(home, repo), { path: made.path, branch: 'pm/12-add-csv-export', created: false });
+  // An agent switched the folder to the default branch, which the user's own checkout had left.
+  sh(repo, 'switch', '-q', '-c', 'my-own-work');
+  sh(made.path, 'switch', '-q', 'main');
+  assert.equal((await ask(home, repo)).branch, 'pm/12-add-csv-export', 'never the default branch');
+  // Nor a branch the agent made up, whatever Plan desk has on record by now.
+  sh(made.path, 'switch', '-q', '-c', 'a-better-name');
+  assert.equal((await ask(home, repo, { recordedBranch: 'a-better-name' })).branch, 'pm/12-add-csv-export');
+  assert.deepEqual(worktreeTaskIds(home, 'alpha'), [12], 'what the runner keeps beside the folder is not taken for a task');
+
+  // A worktree made on the branch Plan desk had on record keeps that one.
+  sh(repo, 'branch', 'feature/handmade');
+  const used = await ask(home, repo, { taskId: 30, recordedBranch: 'feature/handmade' });
+  sh(used.path, 'checkout', '-q', '--detach');
+  assert.equal((await ask(home, repo, { taskId: 30, recordedBranch: null })).branch, 'feature/handmade');
+});
+
+test('a worktree with nothing on record (made by an earlier runner): its own branch, never the default one or none', async () => {
+  const { repo } = makeRepoWithRemote();
+  const home = tmp('home');
+  const made = await ask(home, repo);
+  const forget = () => {
+    for (const name of readdirSync(join(home, 'worktrees', 'alpha'))) if (name !== 'task-12') rmSync(join(home, 'worktrees', 'alpha', name));
+  };
+  forget();
+  assert.equal((await ask(home, repo)).branch, 'pm/12-add-csv-export', 'the branch it is on');
+  forget();
+  sh(made.path, 'checkout', '-q', '--detach');
+  assert.equal((await ask(home, repo)).branch, 'pm/12-add-csv-export', "on no branch: the task's own branch in the repository");
+  // Nothing to tell its branch by: refused, in words, rather than guessed.
+  forget();
+  sh(repo, 'switch', '-q', '-c', 'my-own-work');
+  sh(made.path, 'switch', '-q', 'main');
+  sh(repo, 'branch', '-q', '-D', 'pm/12-add-csv-export');
+  await assert.rejects(ask(home, repo), /is on "main", and the runner has no record of the branch it made it for/);
 });

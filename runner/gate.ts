@@ -37,6 +37,8 @@ export interface GateArgs {
 }
 
 export const GATE_MATCHER = '^mcp__.*__submit_for_review$';
+/** Refused outright, in every permission mode. No step needs it: merging a pull request is the user's to do. */
+export const DENIED = ['Bash(gh pr merge:*)'];
 const TEST_TIMEOUT_S = 20 * 60;
 /** Beside the tests: a wait for the repository's lock and a fetch, each two minutes at most, and room to spare. */
 const OTHER_S = 300;
@@ -57,13 +59,14 @@ function flagsOf(a: GateArgs): string[] {
 }
 
 /**
- * The settings file for a run: one hook, on `submit_for_review` only. `onFailure: "block"` is what
- * makes a hook that breaks or runs out of time refuse the call; without it the call goes through.
+ * The settings file for a run: one hook, on `submit_for_review` only, and what is refused outright.
+ * `onFailure: "block"` is what makes a hook that breaks or runs out of time refuse the call;
+ * without it the call goes through.
  */
 export function hookSettings(args: GateArgs): string {
   const command = [process.execPath, '--disable-warning=ExperimentalWarning', GATE_PATH, ...flagsOf(args)].map(quote).join(' ');
   const timeout = Math.ceil((args.testTimeout ?? TEST_TIMEOUT_S) + OTHER_S);
-  return JSON.stringify({ hooks: { PreToolUse: [{ matcher: GATE_MATCHER, hooks: [{ type: 'command', command, timeout, onFailure: 'block' }] }] } });
+  return JSON.stringify({ permissions: { deny: DENIED }, hooks: { PreToolUse: [{ matcher: GATE_MATCHER, hooks: [{ type: 'command', command, timeout, onFailure: 'block' }] }] } });
 }
 
 /** A check that failed: what is wrong and what to do, for the agent. */

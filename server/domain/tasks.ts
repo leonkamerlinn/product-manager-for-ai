@@ -245,6 +245,9 @@ export function normalizeExecution(raw: unknown): ExecutionConfig {
 const RUNNER_QUIET_MS = 90_000;
 const RUNNER_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 
+/** On a run that a runner left as running when it stopped without a word, once it has started again. */
+const RUNNER_RESTARTED = 'The runner stopped unexpectedly while this ran. It is running again.';
+
 /** What a runner says about itself, as stored. `stopping`: it said goodbye, so it is not connected. */
 type StoredRunner = Omit<RunnerInfo, 'id' | 'last_seen_at' | 'connected'> & { stopping: boolean };
 
@@ -253,7 +256,7 @@ const shortText = (v: unknown, max: number): v is string => typeof v === 'string
 const wholeNumber = (v: unknown, min: number, max: number): v is number => Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
 
 /** A runner's hello: who it is, what it serves and how it is doing. */
-export function normalizeHello(raw: unknown): { id: string; info: StoredRunner } {
+export function normalizeHello(raw: unknown): { id: string; info: StoredRunner; starting: boolean } {
   const refuse = (message: string): never => {
     throw new DomainError('invalid_input', message);
   };
@@ -280,6 +283,7 @@ export function normalizeHello(raw: unknown): { id: string; info: StoredRunner }
   if (!wholeNumber(raw.running, 0, 1000)) refuse('running must be a whole number, 0 or more.');
   if (typeof raw.paused !== 'boolean') refuse('paused must be true or false.');
   if (raw.stopping !== undefined && typeof raw.stopping !== 'boolean') refuse('stopping must be true or false.');
+  if (raw.starting !== undefined && typeof raw.starting !== 'boolean') refuse('starting must be true or false.');
   return {
     id: raw.id as string,
     info: {
@@ -292,6 +296,8 @@ export function normalizeHello(raw: unknown): { id: string; info: StoredRunner }
       paused: raw.paused as boolean,
       stopping: raw.stopping === true,
     },
+    // Not stored: it is said once, by the first hello of a runner's process.
+    starting: raw.starting === true,
   };
 }
 
@@ -2045,6 +2051,18 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
       info,
       new Date(clock()).toISOString(),
     );
+    // It has just started, so nothing of its runs now. Back inside the 90 seconds (launchd restarts it at once),
+    // the runs it left as running when it stopped without a word would read as running again.
+    if (h.starting) {
+      const cut = all<{ task_id: number }>("SELECT task_id FROM task_runtime WHERE runner_id = ? AND state = 'running'", h.id);
+      if (cut.length) {
+        run("UPDATE task_runtime SET state = 'stopped', detail = ?, updated_at = ? WHERE runner_id = ? AND state = 'running'", RUNNER_RESTARTED, new Date(clock()).toISOString(), h.id);
+        for (const { task_id } of cut) {
+          const task = one<Task>('SELECT * FROM tasks WHERE id = ?', task_id);
+          if (task) emit(task);
+        }
+      }
+    }
     const is = runnerById(h.id)!;
     // A heartbeat that says nothing new is not news. What the runner says, or its coming back, is.
     if (!before || before.info !== info || was!.connected !== is.connected) {

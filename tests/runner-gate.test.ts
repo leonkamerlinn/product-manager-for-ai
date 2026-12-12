@@ -211,6 +211,12 @@ test('what it cannot check, it refuses', async () => {
   assert.match(noArgs.err, /could not be done, so the hand-in is refused: The gate was started without --repo\./);
 });
 
+test('the settings of a run refuse merging a pull request, whatever the permission mode', () => {
+  const settings = JSON.parse(hookSettings(world().args)) as { permissions?: { deny?: string[] } };
+  // The prompt says the user merges. This is the stop for an agent that tries anyway: no step ever needs it.
+  assert.deepEqual(settings.permissions?.deny, ['Bash(gh pr merge:*)']);
+});
+
 test('hookSettings has the matcher, a timeout and onFailure block', async () => {
   const w = world();
   // A folder with a space and an apostrophe in its name: the command must survive a shell.

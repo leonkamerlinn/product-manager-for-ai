@@ -51,14 +51,16 @@ test('the argument list: first run, resume, model, effort, strict_mcp; no --mode
 
 test('readStream finds system/init after hook events', async () => {
   const facts = await readStream(lines(HOOK, HOOK, HOOK_DONE, '', 'not json at all', INIT, ALLOWED, DONE));
-  assert.deepEqual(facts, { init: true, mcpConnected: true, limitedUntil: null, error: null });
+  assert.deepEqual(facts, { init: true, mcpConnected: true, signedOut: false, limitedUntil: null, error: null });
 
   const failed = await readStream(lines(HOOK, { ...INIT, mcp_servers: [{ name: 'other', status: 'connected' }, { name: 'pm', status: 'failed' }] }, DONE));
   assert.equal(failed.mcpConnected, false);
   assert.equal((await readStream(lines({ ...INIT, mcp_servers: [] }, DONE))).mcpConnected, false, 'Plan desk is not among the servers');
   // The profile calls the server by another name.
   assert.equal((await readStream(lines({ ...INIT, mcp_servers: [{ name: 'plandesk', status: 'connected' }] }, DONE), 'plandesk')).mcpConnected, true);
-  assert.deepEqual(await readStream(lines()), { init: false, mcpConnected: null, limitedUntil: null, error: null });
+  // Still connecting when the session started: not known, and not held against the profile.
+  assert.equal((await readStream(lines({ ...INIT, mcp_servers: [{ name: 'pm', status: 'pending' }] }, DONE))).mcpConnected, null);
+  assert.deepEqual(await readStream(lines()), { init: false, mcpConnected: null, signedOut: false, limitedUntil: null, error: null });
 });
 
 test('a rejected rate limit gives the reset time in milliseconds', async () => {
@@ -84,8 +86,10 @@ test('authentication_failed and is_error are errors even with subtype success', 
   );
   assert.equal(facts.error, 'authentication_failed: Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again.');
   assert.equal(facts.init, true);
+  assert.equal(facts.signedOut, true, 'the profile is signed out: that is not the task\'s fault');
 
   assert.equal((await readStream(lines(INIT, DONE))).error, null, 'a clean run has no error, whatever it said');
+  assert.equal((await readStream(lines(INIT, { type: 'assistant', error: 'rate_limit' }, DONE))).signedOut, false);
   const noAssistant = await readStream(lines(INIT, { type: 'result', subtype: 'success', is_error: true, terminal_reason: 'max_turns', result: '' }));
   assert.equal(noAssistant.error, 'max_turns');
   // A refused tool call is not a failed run.
@@ -120,7 +124,7 @@ test('the config folder is set only when the driver has one, and standard input 
     assert.ok(first.pid > 0);
     const done = await first.done;
     assert.equal(done.exitCode, 0);
-    assert.deepEqual(done.facts, { init: true, mcpConnected: true, limitedUntil: null, error: null });
+    assert.deepEqual(done.facts, { init: true, mcpConnected: true, signedOut: false, limitedUntil: null, error: null });
 
     const second = new ClaudeDriver('claude2', driver({ command, config_dir: '~/.claude-2' }), { serverUrl: SERVER, env });
     await second.start(run({ cwd: dir, logPath: join(dir, 'logs', 'run-2.jsonl'), resume: true })).done;

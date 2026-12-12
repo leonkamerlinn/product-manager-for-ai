@@ -108,7 +108,7 @@ The rules stay where they were:
 - **Nothing is built before you accept.** The sessions the runner starts work through the same MCP tools, and every guard applies to them unchanged.
 - **You see the exact text.** The task page shows what the runner gives the agent, under **What the runner tells the agent**. The runner adds nothing to it.
 - **The runner can't decide for you.** Its own sign-in reads the work queue and reports what runs. It can't answer questions, accept plans or mark tasks done.
-- **You merge.** The runner and its agents never merge a pull request, and the runner never deletes a branch.
+- **You merge.** The runner and its agents never merge a pull request, and the runner never deletes a branch. The agent is told so, and each run's settings refuse `gh pr merge` outright. For a guarantee that holds against any command, protect the default branch on GitHub.
 
 ### Set it up
 
@@ -143,6 +143,7 @@ On the Mac that does the work. It needs Node 24+, git, this repository (`npm ins
 - **Where it shows.** The list, the board and the task page say **A runner on mac-mini serves this project (1 of 2 running)**, and a task an agent works on carries **Running on mac-mini**. A runner that stops saying hello reads as **was last seen 12 min ago** after 90 seconds.
 - **One step, one run.** Claiming and planning, reading your feedback, starting an accepted plan, building it, and answering a check are each a run. Whether the step got done is read from Plan desk, never from what the CLI printed.
 - **When a run fails**, the runner tries the step again after 15 seconds: 3 attempts in all. Then it gives up: the task page shows the last error with **Try again** (or `npm run runner -- retry 12`), and the Problems page has a row from **Runner**. A run longer than `run_timeout_minutes` is stopped and counts as a failed attempt.
+- **What is not the task's fault uses no attempt.** A run that could not start (the repository's remote can't be reached, say) is tried again five minutes later. A profile that is signed out of Claude, or has no working `pm` connection, is set aside: nothing more is started with it. A signed-out profile is tried again every five minutes; one without its connection after five minutes, then ten, twenty, and so on up to an hour apart, because each of those tries is a run you pay for. Saving the config file makes the runner try at once. The task page, `status` and the Problems page say why, with the command to put it right; the runner goes on by itself once it is.
 - **A task that waits for another** (**Waits for tasks** in its hold) starts building only once the other task's pull request is merged. Until then the task page says what it waits for. A pull request that was closed, or that GitHub can't be asked about, keeps it waiting.
 
 Each task gets one worktree, `~/.plandesk/worktrees/<project>/task-<id>`, on a branch `pm/<id>-<title>` cut from the remote's default branch. The runner removes the folder when the task is done or closed, nothing in it is uncommitted, and its pull request is merged or closed. The branch stays.
@@ -214,7 +215,8 @@ It needs Swift 6.2 or later (Xcode, or the command line tools). Its menu has **O
 
 ### What to know
 
-- **Sign-in lost.** After 90 days offline, or when you remove the client, the runner needs `login` again, and someone at the Mac. It can't report that to Plan desk: `status` and the menu bar say so.
+- **Sign-in lost.** After 90 days offline, or when you remove the client, the runner needs `login` again, and someone at the Mac. It can't report that to Plan desk: `status` and the menu bar say so. Until then it does not ask Plan desk for a token again; a `login` is picked up at once.
+- **A runner that dies** (a crash, a power cut) says nothing. When it starts again it stops the agents it left behind, and tells Plan desk that the runs it had are over; their sessions go on in new runs.
 - **A server restart.** For the seconds before the runner says hello again, a `/pm:work` session could pick up one of the runner's tasks. A draft can't be claimed twice; an accepted plan could be started by both.
 - **Old sessions.** Claude Code keeps a session for 30 days. A task idle for longer starts a new session, which reads the whole history with `get_task`.
 - **Two Macs, one project.** Should two connected runners serve the same project, one gets all of its tasks and the other none.

@@ -1,7 +1,7 @@
 // A git worktree for each task: its own folder under the runner's home and its own branch, so an
 // agent never works in the user's checkout, and two agents never work in one folder.
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { withRepoLock } from './lock.ts';
 
@@ -117,6 +117,20 @@ async function worktrees(repoPath: string): Promise<{ path: string; branch: stri
     }));
 }
 
+/**
+ * Where the runner keeps the name of the branch it made a task's worktree for: beside the folder,
+ * not in it. What the folder is on says nothing: a run cut in the middle of a rebase leaves it on
+ * no branch, and an agent may have switched it, even to the default branch.
+ */
+const branchNote = (path: string) => `${path}.branch`;
+const notedBranch = (path: string): string | null => {
+  try {
+    return readFileSync(branchNote(path), 'utf8').trim() || null;
+  } catch {
+    return null;
+  }
+};
+
 export interface WorktreeRequest {
   home: string;
   project: string;
@@ -142,7 +156,18 @@ export async function ensureWorktree(req: WorktreeRequest): Promise<{ path: stri
     const trees = await worktrees(repoPath);
     const mine = existsSync(path) ? trees.find((t) => t.path === real(path)) : undefined;
     if (mine) {
-      const branch = mine.branch ?? (await git(path, ['rev-parse', '--abbrev-ref', 'HEAD']));
+      let branch = notedBranch(path);
+      if (!branch) {
+        // Made by a runner that kept no note: the branch it is on unless that is the default one, else the task's own in the repository.
+        const main = (await baseRef(repoPath)).replace(/^origin\//, '');
+        const others = new Set(trees.filter((t) => t !== mine).map((t) => t.branch));
+        branch = mine.branch !== null && mine.branch !== main ? mine.branch : ((await taskBranches(repoPath, taskId)).find((b) => !others.has(b)) ?? null);
+        if (!branch) {
+          const on = mine.branch === null ? 'no branch' : `"${mine.branch}"`;
+          throw new Error(`The worktree ${path} is on ${on}, and the runner has no record of the branch it made it for. Switch it to the task's branch, or remove the folder.`);
+        }
+        writeFileSync(branchNote(path), `${branch}\n`);
+      }
       return { path, branch, created: false };
     }
     mkdirSync(dirname(path), { recursive: true });
@@ -152,10 +177,12 @@ export async function ensureWorktree(req: WorktreeRequest): Promise<{ path: stri
 
     const onExisting = async (branch: string) => {
       await git(repoPath, ['worktree', 'add', '--quiet', path, branch]);
+      writeFileSync(branchNote(path), `${branch}\n`);
       return { path, branch, created: true };
     };
     const onNew = async (branch: string, from: string) => {
       await git(repoPath, ['worktree', 'add', '--quiet', '--no-track', '-b', branch, path, from]);
+      writeFileSync(branchNote(path), `${branch}\n`);
       return { path, branch, created: true };
     };
 
@@ -167,9 +194,7 @@ export async function ensureWorktree(req: WorktreeRequest): Promise<{ path: stri
       if (remote && (await refExists(repoPath, `refs/remotes/origin/${recorded}`))) return onNew(recorded, `origin/${recorded}`);
     }
     // A branch the runner made for this task before (its folder was removed since): the work on it goes on.
-    const earlier = (await git(repoPath, ['for-each-ref', '--format=%(refname:short)', `refs/heads/pm/${taskId}`, `refs/heads/pm/${taskId}-*`]))
-      .split('\n')
-      .filter(Boolean);
+    const earlier = await taskBranches(repoPath, taskId);
     const free = earlier.find((b) => !taken.has(b));
     if (free) return onExisting(free);
 
@@ -178,6 +203,11 @@ export async function ensureWorktree(req: WorktreeRequest): Promise<{ path: stri
     for (let n = 2; earlier.includes(branch); n++) branch = `${wanted}-${n}`;
     return onNew(branch, base);
   });
+}
+
+/** The branches the runner made for a task in a repository: `pm/<id>` and `pm/<id>-…`. */
+async function taskBranches(repoPath: string, taskId: number): Promise<string[]> {
+  return (await git(repoPath, ['for-each-ref', '--format=%(refname:short)', `refs/heads/pm/${taskId}`, `refs/heads/pm/${taskId}-*`])).split('\n').filter(Boolean);
 }
 
 /** The ids of the tasks of a project that have a worktree folder here. */
@@ -239,7 +269,8 @@ export async function removeIfFinished(req: RemoveRequest): Promise<boolean> {
   }
   return withRepoLock(req.home, req.repoPath, async () => {
     // Without --force git refuses a folder with changes, should some have appeared since the look above.
-    const removed = (await tryGit(req.repoPath, ['worktree', 'remove', path])) !== null;
-    return removed && !existsSync(path);
+    const removed = (await tryGit(req.repoPath, ['worktree', 'remove', path])) !== null && !existsSync(path);
+    if (removed) rmSync(branchNote(path), { force: true });
+    return removed;
   });
 }

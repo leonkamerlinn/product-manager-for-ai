@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { ServerError, type Delivery, type HelloBody, type Queue, type RunnerClient, type RunnerItem, type Runtime, type RuntimeBody } from './client.ts';
 import { startOf, stopLeftovers, writeChildren, type Child } from './children.ts';
 import { expandHome, watchConfig, type RunnerConfig } from './config.ts';
-import { ClaudeDriver, sessionGone, type AgentDriver, type RunningAgent } from './drivers.ts';
+import { ClaudeDriver, sessionGone, type AgentDriver, type RunningAgent, type StreamFacts } from './drivers.ts';
 import { followEvents, type Down } from './events.ts';
 import { noRun, runStep, type RunOutcome } from './run.ts';
 import { schedule, type PlannedRun, type Schedule } from './scheduler.ts';
@@ -25,6 +25,10 @@ const PR_CHECK_MS = 60_000;
 const TIDY_MS = 5 * 60_000;
 /** A profile that reported a usage limit is left alone at least this long, whatever time the CLI gave. */
 const LIMIT_MIN_MS = 60_000;
+/** What is not the task's fault is waited out this long: a profile that cannot work, a run that could not start. */
+const BACK_OFF_MS = 5 * 60_000;
+/** A profile whose every try is a run that is paid for is tried less and less often, up to this far apart. */
+const BACK_OFF_MAX_MS = 60 * 60_000;
 /** On a stop, how long the agents get to end before the runner goes on without them. */
 const STOP_WAIT_MS = 15_000;
 
@@ -96,6 +100,7 @@ const hhmm = (ms: number) => iso(ms).slice(11, 16);
 /** The steps that build: they start only on top of merged work, and end in a hand-in. */
 const isBuild = (key: string) => key.startsWith('start:') || key.startsWith('build:');
 const short = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+const sentence = (text: string) => (/[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`);
 
 export function createRunner(deps: RunnerDeps): Runner {
   const { home, client, runnerId, host, version } = deps;
@@ -116,7 +121,13 @@ export function createRunner(deps: RunnerDeps): Runner {
 
   const active = new Map<number, ActiveRun>();
   const limited: Record<string, number> = {};
+  /** By profile: why it cannot work (signed out, no connection to Plan desk), and until when it is left alone. It stays until a run with it works. */
+  const down: Record<string, { detail: string; until: number; wait: number; since: number }> = {};
+  /** What the profiles are like changed since the last hello. */
+  let profilesChanged = false;
   const notBefore: Record<number, number> = {};
+  /** By task: what kept its run from starting, as the owner was last told. */
+  const couldNotStart = new Map<number, string>();
   /** What GitHub said of a pull request, and when. */
   const prSeen = new Map<string, { state: PrState; at: number }>();
   let tidiedAt = 0;
@@ -129,6 +140,9 @@ export function createRunner(deps: RunnerDeps): Runner {
   let lastProblem: RunnerStatus['last_problem'] = null;
   /** How many runs the last hello told of. */
   let helloRunning = -1;
+  /** Plan desk took a hello from this process. Its first one says that the runner has just started. */
+  let announced = false;
+  let announcing: Promise<boolean> | null = null;
   let started = false;
   let stopping = false;
   let stopped: Promise<void> | null = null;
@@ -183,8 +197,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       skipped,
       profiles: Object.keys(config.drivers).map((name) => ({
         name,
-        ok: health[name]?.ok ?? false,
-        detail: health[name]?.detail ?? 'Not checked yet.',
+        ...stateOf(name),
         limited_until: (limited[name] ?? 0) > t ? iso(limited[name]) : null,
       })),
       config_error: configError,
@@ -216,7 +229,29 @@ export function createRunner(deps: RunnerDeps): Runner {
     checkedAt = now();
   }
 
-  const unusable = () => Object.fromEntries(Object.entries(health).flatMap(([name, h]) => (h.ok ? [] : [[name, h.detail]])));
+  /** How a profile is: what a run with it showed comes before what `--version` said. */
+  const stateOf = (name: string): { ok: boolean; detail: string } =>
+    down[name] ? { ok: false, detail: down[name].detail } : { ok: health[name]?.ok ?? false, detail: health[name]?.detail ?? 'Not checked yet.' };
+
+  const unusable = () => {
+    const out: Record<string, string> = Object.fromEntries(Object.entries(health).flatMap(([name, h]) => (h.ok ? [] : [[name, h.detail]])));
+    // After a while a run is started with it again: that is how the runner learns it works.
+    for (const [name, d] of Object.entries(down)) if (d.until > now()) out[name] ??= d.detail;
+    return out;
+  };
+
+  /** Why a profile cannot work, as a run with it showed; null when the run does not say so. */
+  function troubleOf(profile: string, facts: StreamFacts): string | null {
+    const d = config.drivers[profile];
+    // The folder is named either way: the user's own terminal may have another one set.
+    const cli = d?.config_dir ? `CLAUDE_CONFIG_DIR=${d.config_dir} ${d.command}` : `env -u CLAUDE_CONFIG_DIR ${d?.command ?? 'claude'}`;
+    const then = 'its steps go on by themselves after that.';
+    if (facts.signedOut) return `The ${profile} profile is signed out of Claude. Sign it in on this Mac (${cli} auth login); ${then}`;
+    if (facts.init && facts.mcpConnected === false) {
+      return `The ${profile} profile has no connection to Plan desk: its MCP server "${d?.mcp_server ?? 'pm'}" is not connected. Check it on this Mac (${cli} mcp list); ${then}`;
+    }
+    return null;
+  }
 
   // ---------- calls to Plan desk ----------
   async function projects(): Promise<HelloBody['projects']> {
@@ -233,8 +268,21 @@ export function createRunner(deps: RunnerDeps): Runner {
     return out;
   }
 
-  /** Also the heartbeat. True when Plan desk took it. */
-  async function hello(more: { stopping?: boolean } = {}): Promise<boolean> {
+  /**
+   * Also the heartbeat. True when Plan desk took it. Until it took one, every hello is the same
+   * call, and it says that the runner has just started: no run begins before Plan desk heard that.
+   */
+  function hello(more: { stopping?: boolean } = {}): Promise<boolean> {
+    if (announced || more.stopping) return sayHello(more);
+    announcing ??= sayHello({ starting: true }).then((took) => {
+      announced = took;
+      announcing = null;
+      return took;
+    });
+    return announcing;
+  }
+
+  async function sayHello(more: { stopping?: boolean; starting?: boolean }): Promise<boolean> {
     const running = more.stopping ? 0 : [...active.values()].filter((r) => !r.outcome).length;
     try {
       await client.hello({
@@ -242,7 +290,7 @@ export function createRunner(deps: RunnerDeps): Runner {
         host,
         version,
         projects: await projects(),
-        drivers: Object.entries(health).map(([name, h]) => ({ name, ok: h.ok, detail: h.detail })),
+        drivers: Object.keys(health).map((name) => ({ name, ...stateOf(name) })),
         max_active_tasks: config.max_active_tasks,
         running,
         paused: config.paused,
@@ -399,8 +447,15 @@ export function createRunner(deps: RunnerDeps): Runner {
     if (atLimit) limited[run.profile] = Math.max(o.facts.limitedUntil!, now() + LIMIT_MIN_MS);
     // A session the CLI no longer has (it keeps them 30 days): the next run starts a new one.
     const gone = o.started && sessionGone(o.facts, run.resume);
+    // The profile itself cannot work: that is not the task's fault, and the next task would fare the same.
+    const trouble = o.started ? troubleOf(run.profile, o.facts) : null;
+    if (o.started) couldNotStart.delete(item.task_id);
+    if (o.started && o.facts.init && !trouble && down[run.profile]) {
+      delete down[run.profile];
+      profilesChanged = true;
+    }
     // A CLI that ends before its session starts is how a changed flag or event shape shows.
-    if (o.started && !o.facts.init && o.failure && !gone && !atLimit) await problem('warning', where, o.failure, context);
+    if (o.started && !o.facts.init && o.failure && !gone && !atLimit && !trouble) await problem('warning', where, o.failure, context);
 
     const still = items.some((i) => i.task_id === item.task_id && i.key === item.key);
     const body: Omit<RuntimeBody, 'runner_id'> = {
@@ -429,9 +484,31 @@ export function createRunner(deps: RunnerDeps): Runner {
       body.attempts = run.attempts - 1;
       body.detail = `The ${run.profile} profile reached its usage limit (over at ${hhmm(limited[run.profile])} UTC). The step goes on under another profile, or when the limit is over.`;
       log(`Task #${item.task_id}: ${body.detail}`);
+    } else if (trouble) {
+      // No attempt of the task is used, and nothing more is started with the profile for a while.
+      body.attempts = run.attempts - 1;
+      body.detail = trouble;
+      const was = down[run.profile];
+      // A run that was under way when the profile was set aside says nothing new about it.
+      if (!was || Date.parse(run.startedAt) >= was.since) {
+        // Signed out, a try ends at once and costs nothing. Without Plan desk's connection it is a whole run: those are spaced out.
+        const wait = was?.detail === trouble && !o.facts.signedOut ? Math.min(was.wait * 2, BACK_OFF_MAX_MS) : BACK_OFF_MS;
+        down[run.profile] = { detail: trouble, until: now() + wait, wait, since: now() };
+        profilesChanged = true;
+        if (was?.detail !== trouble) await problem('warning', `profile ${run.profile}`, trouble, context);
+      }
     } else if (gone) {
       body.attempts = run.attempts - 1;
       body.detail = 'The session of this step is no longer on this Mac. The next attempt starts a new one.';
+      log(`Task #${item.task_id}: ${body.detail}`);
+    } else if (!o.started) {
+      // No agent ran (the repository's remote could not be reached, say): not an attempt either, and a later try may well work.
+      const why = sentence(o.failure ?? 'The run could not be started.');
+      body.attempts = run.attempts - 1;
+      body.detail = `${why} The runner tries again in ${BACK_OFF_MS / 60_000} minutes.`;
+      notBefore[item.task_id] = now() + BACK_OFF_MS;
+      if (couldNotStart.get(item.task_id) !== why) await problem('warning', where, `Task #${item.task_id} "${short(item.title, 80)}" could not be started: ${why}`, context);
+      couldNotStart.set(item.task_id, why);
       log(`Task #${item.task_id}: ${body.detail}`);
     } else {
       body.detail = o.failure ?? NOT_DONE;
@@ -536,6 +613,11 @@ export function createRunner(deps: RunnerDeps): Runner {
     // The tasks that have a worktree here: Plan desk says where each of them stands.
     const trees = new Map<number, string>();
     for (const project of Object.keys(config.repos)) for (const id of worktreeTaskIds(home, project)) trees.set(id, project);
+    // Not before Plan desk heard that this runner has just started: see hello().
+    if (!announced && !(await hello())) {
+      saveStatus();
+      return;
+    }
     let queue: Queue;
     try {
       queue = await withHello(() => client.queue(runnerId, [...trees.keys()]));
@@ -557,8 +639,11 @@ export function createRunner(deps: RunnerDeps): Runner {
     }
     skipped = plan.skipped;
     waiting = queue.items.filter((i) => !active.has(i.task_id)).length;
-    // The project's page says how many run: tell it when that changed.
-    if (!stopping && active.size !== helloRunning) await hello();
+    // The project's page says how many run, and how the profiles are: tell it when that changed.
+    if (!stopping && (active.size !== helloRunning || profilesChanged)) {
+      profilesChanged = false;
+      await hello();
+    }
     saveStatus();
     if (!stopping && now() - tidiedAt >= tidyMs) {
       tidiedAt = now();
@@ -596,6 +681,8 @@ export function createRunner(deps: RunnerDeps): Runner {
     config = next;
     configError = null;
     deliveries.clear();
+    // What was wrong with a profile may be what the file now puts right.
+    for (const name of Object.keys(down)) delete down[name];
     log('The config file changed. Using it.');
     void (async () => {
       buildDrivers();
