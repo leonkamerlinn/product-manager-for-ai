@@ -1,0 +1,154 @@
+// The runner's live feed of a run: the CLI's events turned into short entries, secrets blanked,
+// and sent to Plan desk in batches that never make the run wait.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { entriesOf, type FeedState } from '../runner/feed.ts';
+import { feedSender } from '../runner/feedSender.ts';
+import { redact } from '../runner/redact.ts';
+import { watchRun } from '../runner/watch.ts';
+import type { RunnerClient } from '../runner/client.ts';
+import type { AgentEntryIn } from '../server/domain/types.ts';
+import { until } from './support/runner.ts';
+
+const fresh = (): FeedState => ({ tools: new Map() });
+const assistant = (...content: unknown[]) => ({ type: 'assistant', message: { role: 'assistant', content } });
+const results = (...content: unknown[]) => ({ type: 'user', message: { role: 'user', content } });
+const toolUse = (id: string, name: string, input: unknown) => ({ type: 'tool_use', id, name, input });
+const toolResult = (id: string, content: unknown, is_error = false) => ({ type: 'tool_result', tool_use_id: id, content, is_error });
+
+test('entriesOf turns a stream into short entries', () => {
+  const s = fresh();
+  const said = entriesOf(
+    assistant(
+      { type: 'thinking', thinking: 'The crosshair is synced through one store.', signature: 'x' },
+      { type: 'thinking', thinking: '', signature: 'y' },
+      { type: 'text', text: 'Starting.' },
+      toolUse('t1', 'Bash', { command: 'npm test', description: 'Run the tests' }),
+      toolUse('t2', 'Read', { file_path: '/w/src/sync.ts' }),
+      toolUse('t3', 'Edit', { file_path: '/w/src/sync.ts', old_string: 'old', new_string: 'new' }),
+      toolUse('t4', 'MultiEdit', { file_path: '/w/a.ts', edits: [{ old_string: 'a', new_string: 'b' }, { old_string: 'c', new_string: 'd\ne' }] }),
+      toolUse('t5', 'Write', { file_path: '/w/new.ts', content: 'one\ntwo\nthree\n' }),
+      toolUse('t6', 'mcp__pm__report_progress', { task_id: 7, note: 'Sync works' }),
+    ),
+    s,
+  );
+  assert.deepEqual(
+    said.map((e) => e.kind),
+    ['thinking', 'text', 'tool', 'tool', 'edit', 'edit', 'edit', 'tool'],
+  );
+  assert.deepEqual(said[0].data, { text: 'The crosshair is synced through one store.' });
+  assert.equal(said[2].data.summary, 'npm test');
+  assert.equal(said[3].data.summary, '/w/src/sync.ts');
+  assert.deepEqual(said[4].data, { id: 't3', name: 'Edit', file: '/w/src/sync.ts', diff: '-old\n+new', added: 1, removed: 1 });
+  assert.equal(said[5].data.added, 3);
+  assert.equal(said[5].data.removed, 2);
+  assert.deepEqual([said[6].data.diff, said[6].data.added, said[6].data.removed], ['+one\n+two\n+three', 3, 0]);
+  assert.equal(said[7].data.name, 'mcp__pm__report_progress');
+  assert.match(said[7].data.summary as string, /Sync works/);
+
+  const back = entriesOf(
+    results(
+      toolResult('t1', Array.from({ length: 100 }, (_, i) => `line ${i}`).join('\n')),
+      toolResult('t2', [{ type: 'image', source: {} }]),
+      toolResult('t6', [{ type: 'text', text: 'Recorded.' }], true),
+    ),
+    s,
+  );
+  assert.deepEqual(back.map((e) => e.kind), ['result', 'result', 'result']);
+  const lines = (back[0].data.text as string).split('\n');
+  assert.equal(lines.length, 40);
+  assert.ok((back[0].data.text as string).length <= 2048);
+  assert.deepEqual([back[1].data.image, back[1].data.text], [true, '[image]']);
+  assert.equal(back[2].data.ok, false);
+  // Events of other kinds say nothing here.
+  assert.deepEqual(entriesOf({ type: 'system', subtype: 'init' }, s), []);
+  assert.deepEqual(entriesOf({ type: 'user', tool: 'x', text: 'old shape' }, s), []);
+});
+
+test('a submit_for_review refusal and a pass give gate entries', () => {
+  const s = fresh();
+  entriesOf(assistant(toolUse('g1', 'mcp__pm__submit_for_review', { task_id: 7 }), toolUse('g2', 'mcp__pm__submit_for_review', { task_id: 7 })), s);
+  const back = entriesOf(results(toolResult('g1', 'Blocked by a hook: the tests failed', true), toolResult('g2', 'Handed in.')), s);
+  const gates = back.filter((e) => e.kind === 'gate').map((e) => e.data);
+  assert.deepEqual(gates, [
+    { passed: false, text: 'Blocked by a hook: the tests failed' },
+    { passed: true, text: '' },
+  ]);
+});
+
+test('a Write of 1 MB gives an edit entry of at most 16 KB', () => {
+  const [e] = entriesOf(assistant(toolUse('w', 'Write', { file_path: '/w/big.json', content: 'x'.repeat(100) + '\n'.repeat(1) + 'y'.repeat(1_000_000) })), fresh());
+  assert.equal(e.kind, 'edit');
+  assert.ok((e.data.diff as string).length <= 16 * 1024);
+  assert.ok(JSON.stringify(e).length < 17 * 1024);
+});
+
+test('redact blanks the known secret shapes', () => {
+  const cases = [
+    'Authorization: Bearer abc.def-123',
+    'key sk-abcdefghijklmnop',
+    'ghp_abcdefghijklmnopqrstuvwxyz0123456789',
+    'github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz',
+    'AKIAABCDEFGHIJKLMNOP',
+    '-----BEGIN RSA PRIVATE KEY-----\nMIIabc\n-----END RSA PRIVATE KEY-----',
+    'password=hunter2',
+    'token: abc123',
+    'API_KEY="s3cr3t"',
+  ];
+  for (const c of cases) {
+    const out = redact(c);
+    assert.match(out, /\[redacted\]/, c);
+    for (const secret of ['abc.def-123', 'abcdefghijklmnop', 'abcdefghijklmnopqrstuvwxyz0123456789', 'ABCDEFGHIJKLMNOP', 'MIIabc', 'hunter2', 'abc123', 's3cr3t'])
+      if (c.includes(secret)) assert.ok(!out.includes(secret), `${c} → ${out}`);
+  }
+  assert.equal(redact('npm test passed: 4 tokens left'), 'npm test passed: 4 tokens left');
+});
+
+test('feedSender sends by time and by size, and never more than 200 KB a call', async () => {
+  const calls: AgentEntryIn[][] = [];
+  const sender = feedSender({ send: async (entries) => void calls.push(entries), everyMs: 20 });
+  for (let i = 0; i < 60; i++) sender.push({ kind: 'text', data: { text: 'q'.repeat(8000) } });
+  await until(() => calls.flat().length === 60, 'every entry sent');
+  assert.ok(calls.length >= 3, `${calls.length} calls`);
+  for (const c of calls) assert.ok(JSON.stringify(c).length <= 200_000);
+  assert.deepEqual(calls.flat().map((e) => e.seq), Array.from({ length: 60 }, (_, i) => i + 1));
+  await sender.close();
+});
+
+test('feedSender keeps entries while Plan desk is down, sends them in order later, and drops the oldest past 2 MB', async () => {
+  let down = true;
+  const got: AgentEntryIn[] = [];
+  const sender = feedSender({
+    send: async (entries) => {
+      if (down) throw new Error('Plan desk does not answer');
+      got.push(...entries);
+    },
+    everyMs: 10,
+  });
+  const started = Date.now();
+  for (let i = 0; i < 300; i++) sender.push({ kind: 'text', data: { text: 'r'.repeat(8000) } });
+  assert.ok(Date.now() - started < 1000, 'push never waits');
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(got.length, 0);
+  assert.ok(sender.dropped() > 0, 'past 2 MB the oldest went');
+  down = false;
+  await until(() => got.length === 300 - sender.dropped(), 'the rest sent');
+  const seqs = got.map((e) => e.seq);
+  assert.deepEqual(seqs, [...seqs].sort((a, b) => a - b));
+  assert.equal(seqs[0], sender.dropped() + 1);
+  await sender.close();
+});
+
+test('watchRun sends a run start, the entries and a run end with the outcome', async () => {
+  const sent: AgentEntryIn[] = [];
+  const client = { addActivity: async (_id: number, b: { entries: AgentEntryIn[] }) => void sent.push(...b.entries), setGitView: async () => {} } as unknown as RunnerClient;
+  const w = watchRun({ client, runnerId: 'runner-x-00000001', taskId: 7, runId: 'r1', step: 'build:2', profile: 'claude2', model: 'opus', effort: 'high', resumed: true });
+  w.event(assistant({ type: 'text', text: 'Working.' }));
+  w.event({ type: 'result', is_error: false, total_cost_usd: 0.42, usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100, cache_creation_input_tokens: 0 } });
+  await w.ended({ exitCode: 0, facts: { init: true, mcpConnected: true, signedOut: false, limitedUntil: null, error: null, servers: [] }, timedOut: false, gatePassed: false, sessionId: 's', logPath: '', started: true, failure: null, worktree: '/w', branch: 'pm/7' });
+  assert.deepEqual(sent.map((e) => e.kind), ['run', 'text', 'run']);
+  assert.deepEqual(sent[0].data, { phase: 'start', step: 'build:2', profile: 'claude2', model: 'opus', effort: 'high', resumed: true });
+  const end = sent[2].data;
+  assert.deepEqual([end.phase, end.outcome, end.cost_usd, end.tokens, end.dropped], ['end', 'ok', 0.42, 115, 0]);
+  assert.equal(typeof end.duration_ms, 'number');
+});

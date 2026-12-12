@@ -98,6 +98,24 @@ test("an accepted plan is built in the task's worktree", async (t) => {
   assert.equal(existsSync(join(w.repo, `task-${id}.txt`)), false);
 });
 
+test("a run's feed reaches Plan desk", async (t) => {
+  const w = await world(t);
+  await w.client.hello({ id: RUNNER, host: 'test-mac', version: '0.0.0-test', projects: [{ name: 'alpha', deliver: 'branch' }], drivers: [], max_active_tasks: 2, running: 0, paused: false });
+  const id = await w.newTask('Add CSV export');
+  await w.make().start();
+  await w.settled(id, 'waiting_for_me');
+  type E = { kind: string; data: Record<string, unknown> };
+  const entries = await until(async () => {
+    const got = ((await w.api('GET', `/api/tasks/${id}/activity?after=0`)).data as { entries: E[] }).entries;
+    return got.some((e) => e.kind === 'run' && e.data.phase === 'end') ? got : null;
+  }, 'the end of the run in the feed');
+  assert.deepEqual(entries[0].data, { phase: 'start', step: 'claim', profile: 'claude', model: null, effort: null, resumed: false });
+  assert.ok(entries.some((e) => e.kind === 'thinking' && e.data.text === 'Reading the task.'));
+  assert.ok(entries.some((e) => e.kind === 'tool' && e.data.summary === 'echo hi'));
+  assert.equal(entries.at(-1)!.data.outcome, 'ok');
+  assert.ok((await w.detail(id)).agent_view, 'the task page has an Agent section');
+});
+
 test('a run that does nothing is tried three times, then the runner gives up with a Problem', async (t) => {
   const w = await world(t, { mode: 'nothing' });
   const runner = w.make();

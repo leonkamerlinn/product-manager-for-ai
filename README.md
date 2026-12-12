@@ -159,6 +159,15 @@ To hand in a build, the agent pushes the task's branch, opens a pull request and
 
 The agent fixes what the check names (a rebase, a failing test) in the same session and calls again. With branch delivery nothing is pushed, and the agent passes the commit instead.
 
+### Watching a run
+
+The task page's **Agent** section shows what the runner's agent does, live, on a phone too: what it thinks (as Claude Code's summaries), says, reads, edits and runs, with each result, grouped by run. Beside it, the task's git state: the branch against the default branch, its worktree, its commits and the changed files with their diff, including what is not committed yet.
+
+- The runner sends a short form of each run: long texts, outputs and diffs are cut, and known secret shapes (tokens, keys, `password=`) are blanked before anything leaves the Mac. Screenshots and the full log stay on the Mac (`~/.plandesk/logs/`).
+- Plan desk keeps at most 5 MB of it per task, and lets it go 30 days after the task is done or closed.
+- It shows runs the runner starts. A task built by hand with `/pm:work` has the branch, pull request and commit line as before.
+- You watch from it; steering stays with **Message Claude**.
+
 ### Two Claude accounts
 
 A profile is one Claude Code settings folder on the Mac. Two come ready: `claude` (the CLI's own folder) and `claude2` (`~/.claude-2`). When one account reaches its usage limit, the runner goes on with the same session on the other, and a run cut short by a limit doesn't count as a failed attempt. With both at their limit it waits, and `status` says until when. Each profile needs its own sign-in to Claude and its own `pm` connection.
