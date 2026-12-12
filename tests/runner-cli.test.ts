@@ -19,8 +19,12 @@ const INDEX = join(import.meta.dirname, '..', 'runner', 'index.ts');
 
 /** Starts a command of the runner. `done` gives how it ended; `out` is what it printed so far. */
 function start(home: string, ...args: string[]) {
+  return startWith({}, home, ...args);
+}
+function startWith(env: Record<string, string>, home: string, ...args: string[]) {
   const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', INDEX, ...args], {
-    env: { ...process.env, PLANDESK_HOME: home },
+    // A test's runner does not keep this Mac awake.
+    env: { ...process.env, PLANDESK_HOME: home, PLANDESK_CAFFEINATE: '0', ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const got = { out: '', err: '' };
@@ -267,4 +271,61 @@ test('an unknown command prints the commands', async () => {
   const help = await run(tmp('home'), '--help');
   assert.equal(help.code, 0);
   assert.match(help.out, /Usage:/);
+});
+
+test('run keeps the Mac awake for as long as it runs', { skip: process.platform !== 'darwin' && 'caffeinate is part of macOS' }, async (t) => {
+  const d = await desk();
+  t.after(d.close);
+  const home = tmp('home');
+  const bin = tmp('bin');
+  saveConfig(home, configFor(d.base, makeRepo(), bin));
+  // In the place of /usr/bin/caffeinate: it writes down how it was started.
+  const seen = join(bin, 'caffeinate-args');
+  const standIn = join(bin, 'caffeinate');
+  writeFileSync(standIn, `#!/bin/sh\necho "$@" > '${seen}'\n`, { mode: 0o755 });
+
+  const runner = startWith({ PLANDESK_CAFFEINATE: standIn }, home, 'run');
+  t.after(() => void runner.child.kill('SIGKILL'));
+  await until(() => existsSync(seen), 'caffeinate to be started');
+  // No idle sleep, no disk sleep, no system sleep; and it ends with the runner, however that ends.
+  assert.equal(readFileSync(seen, 'utf8').trim(), `-ims -w ${runner.child.pid}`);
+  runner.child.kill('SIGTERM');
+  assert.equal((await runner.done).code, 0);
+});
+
+test('doctor lists what it checked: 0 when all is well, 1 with what is wrong', async () => {
+  const home = tmp('home');
+  const bin = tmp('bin');
+  const config = configFor('http://127.0.0.1:9', makeRepo(), bin);
+  saveConfig(home, config);
+  const well = await run(home, 'doctor');
+  assert.equal(well.code, 0, well.out + well.err);
+  assert.match(well.out, /^ok  Profile claude: \d/m);
+  assert.match(well.out, /^ok  Project alpha: /m);
+  assert.match(well.out, /Nothing is wrong\./);
+
+  saveConfig(home, { ...config, drivers: { ...config.drivers, claude2: { ...config.drivers.claude2, command: join(bin, 'no-such-cli') } } });
+  const ill = await run(home, 'doctor');
+  assert.equal(ill.code, 1);
+  assert.match(ill.out, /^no  Profile claude2: .*no-such-cli is not installed or not on the PATH\.$/m);
+  assert.match(ill.out, /^ok  Profile claude: /m);
+});
+
+test('login at a Plan desk in local mode says that none is needed', async (t) => {
+  const d = await desk();
+  t.after(d.close);
+  const home = tmp('home');
+  saveConfig(home, configFor(d.base, makeRepo(), tmp('bin')));
+  const done = await run(home, 'login');
+  assert.equal(done.code, 0, done.err);
+  assert.match(done.out, /runs in local mode: it needs no sign-in/);
+  assert.equal(existsSync(join(home, 'credentials.json')), false);
+});
+
+test('help lists every command', async () => {
+  const help = await run(tmp('home'), 'help');
+  assert.equal(help.code, 0);
+  for (const command of ['run', 'login', 'add <path>', 'doctor', 'install', 'uninstall', 'status [--json]', 'retry <task>']) {
+    assert.match(help.out, new RegExp(`^  ${command.replace(/[[\]<>]/g, '\\$&')}\\s`, 'm'), command);
+  }
 });

@@ -1,9 +1,13 @@
 // The runner's commands: `npm run runner -- <command>`, or `node runner/index.ts <command>`.
+import { spawn } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { basename, join, resolve } from 'node:path';
+import { login, tokenSource } from './auth.ts';
 import { ServerError, createClient } from './client.ts';
 import { configPath, expandHome, loadConfig, plandeskHome, runnerId, saveConfig, watchConfig, type RunnerConfig } from './config.ts';
+import { doctor } from './doctor.ts';
+import { install, uninstall } from './launchd.ts';
 import { createRunner } from './loop.ts';
 import { clearStatus, isFresh, readStatus, writeStatus, type RunnerStatus } from './status.ts';
 import { deliveryOf, git } from './worktree.ts';
@@ -11,7 +15,11 @@ import { deliveryOf, git } from './worktree.ts';
 const USAGE = `Usage: npm run runner -- <command>
 
   run              Run in the foreground: start an agent for each step that waits for one.
+  login            Sign this Mac's runner in to a hosted Plan desk (in the browser, with the owner password).
   add <path>       Serve the repository at <path>: the tasks of its project are run on this Mac.
+  doctor           Check what the runner needs on this Mac: the CLIs, git, the repositories, gh.
+  install          Keep the runner running: start it now and at every login (launchd).
+  uninstall        Stop that, and remove it from launchd.
   status [--json]  What the runner is doing now.
   retry <task>     Try again a step the runner gave up on.
 `;
@@ -91,6 +99,19 @@ function goodConfig(home: string, first: string, ending: Promise<void>): Promise
   });
 }
 
+/**
+ * Keeps the Mac awake while this process lives: no idle, disk or system sleep. `caffeinate -w`
+ * ends with the process it watches, so nothing is left holding the Mac awake after a crash.
+ * PLANDESK_CAFFEINATE=0 turns it off; any other value is the command to use in its place.
+ */
+function stayAwake(): void {
+  const set = process.env.PLANDESK_CAFFEINATE;
+  if (process.platform !== 'darwin' || set === '0') return;
+  const child = spawn(set || '/usr/bin/caffeinate', ['-ims', '-w', String(process.pid)], { stdio: 'ignore', detached: true });
+  child.on('error', (e) => log(`The Mac could not be kept awake (caffeinate: ${e.message}). It may sleep while a task runs.`));
+  child.unref();
+}
+
 async function run(): Promise<number> {
   const home = plandeskHome();
   const other = readStatus(home);
@@ -115,7 +136,10 @@ async function run(): Promise<number> {
     }
   }
 
-  const runner = createRunner({ home, config, client: createClient({ server: config.server }), runnerId: runnerId(home), host: host(), version: version(), log });
+  stayAwake();
+  // The sign-in is read at each call: one made while the runner is up is used at once.
+  const client = createClient({ server: config.server, token: tokenSource(home, config.server) });
+  const runner = createRunner({ home, config, client, runnerId: runnerId(home), host: host(), version: version(), log });
   const up = runner.start().then(() => {
     const projects = Object.keys(config.repos);
     log(`The runner is up: ${host()} serves ${projects.length ? projects.join(', ') : 'no project yet (use "add <path>")'} at ${config.server}.`);
@@ -204,7 +228,8 @@ async function retry(args: string[]): Promise<number> {
   const id = Number((args[0] ?? '').replace(/^#/, ''));
   if (args.length !== 1 || !Number.isInteger(id) || id <= 0) throw new WrongUse();
   const home = plandeskHome();
-  const client = createClient({ server: loadConfig(home).server });
+  const { server } = loadConfig(home);
+  const client = createClient({ server, token: tokenSource(home, server) });
   const me = runnerId(home);
   const queue = await client.queue(me, []).catch((e) => {
     // A runner Plan desk has never heard of has given up on nothing.
@@ -222,11 +247,44 @@ async function retry(args: string[]): Promise<number> {
   return 0;
 }
 
+async function signIn(args: string[]): Promise<number> {
+  if (args.length) throw new WrongUse();
+  const home = plandeskHome();
+  await login({
+    server: loadConfig(home).server,
+    home,
+    log: say,
+    open: (url) => {
+      // On another system the address is printed: the user opens it.
+      if (process.platform !== 'darwin') return;
+      const child = spawn('/usr/bin/open', [url], { stdio: 'ignore', detached: true });
+      child.on('error', () => {});
+      child.unref();
+    },
+  });
+  return 0;
+}
+
+async function check(args: string[]): Promise<number> {
+  if (args.length) throw new WrongUse();
+  const report = await doctor(loadConfig(plandeskHome()));
+  for (const line of report.lines) say(line);
+  say('');
+  say(report.ok ? 'Nothing is wrong.' : 'Put right what is marked "no", then run doctor again.');
+  return report.ok ? 0 : 1;
+}
+
 async function main(argv: string[]): Promise<number> {
   const [command, ...args] = argv;
   try {
     if (command === 'run' && !args.length) return await run();
+    if (command === 'login') return await signIn(args);
     if (command === 'add') return await add(args);
+    if (command === 'doctor') return await check(args);
+    if ((command === 'install' || command === 'uninstall') && !args.length) {
+      for (const line of await (command === 'install' ? install() : uninstall())) say(line);
+      return 0;
+    }
     if (command === 'status') return status(args);
     if (command === 'retry') return await retry(args);
     if (command === 'help' || command === '--help' || command === '-h') {

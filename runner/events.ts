@@ -103,7 +103,13 @@ export async function followEvents(opts: FollowOptions): Promise<void> {
         why = { message: 'The connection to Plan desk was lost.' };
       }
     } catch (e) {
-      why = wentQuiet ? { message: 'Plan desk said nothing for a while.' } : { message: `The connection to Plan desk was lost: ${(e as Error).message}.` };
+      // A sign-in that Plan desk no longer accepts is not a lost connection: it says so itself (status 401).
+      const refused = (e as { status?: unknown }).status === 401;
+      why = wentQuiet
+        ? { message: 'Plan desk said nothing for a while.' }
+        : refused
+          ? { status: 401, message: (e as Error).message }
+          : { message: `The connection to Plan desk was lost: ${(e as Error).message}.` };
     } finally {
       clearTimeout(quiet);
       signal.removeEventListener('abort', stop);

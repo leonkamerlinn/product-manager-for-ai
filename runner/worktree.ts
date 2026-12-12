@@ -1,7 +1,7 @@
 // A git worktree for each task: its own folder under the runner's home and its own branch, so an
 // agent never works in the user's checkout, and two agents never work in one folder.
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { withRepoLock } from './lock.ts';
 
@@ -177,5 +177,69 @@ export async function ensureWorktree(req: WorktreeRequest): Promise<{ path: stri
     let branch = wanted;
     for (let n = 2; earlier.includes(branch); n++) branch = `${wanted}-${n}`;
     return onNew(branch, base);
+  });
+}
+
+/** The ids of the tasks of a project that have a worktree folder here. */
+export function worktreeTaskIds(home: string, project: string): number[] {
+  try {
+    return readdirSync(dirname(worktreePath(home, project, 0)))
+      .map((name) => name.match(/^task-(\d+)$/)?.[1])
+      .filter((id): id is string => id !== undefined)
+      .map(Number);
+  } catch {
+    return [];
+  }
+}
+
+export type PrState = 'merged' | 'closed' | 'open' | 'unknown';
+
+/** What GitHub says of a pull request (asked through `gh`, which also knows a squash merge). `unknown`: it could not be asked. */
+export function prState(prUrl: string, gh = 'gh'): Promise<PrState> {
+  return new Promise((done) => {
+    execFile(gh, ['pr', 'view', prUrl, '--json', 'state'], { timeout: 30_000, env: { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' } }, (error, stdout) => {
+      if (error) return done('unknown');
+      let state: unknown;
+      try {
+        state = (JSON.parse(stdout) as { state?: unknown }).state;
+      } catch {
+        return done('unknown');
+      }
+      done(state === 'MERGED' ? 'merged' : state === 'CLOSED' ? 'closed' : state === 'OPEN' ? 'open' : 'unknown');
+    });
+  });
+}
+
+export interface RemoveRequest {
+  home: string;
+  project: string;
+  repoPath: string;
+  taskId: number;
+  /** Where the task stands in Plan desk. */
+  status: string;
+  prUrl: string | null;
+  gh?: string;
+  /** Asks GitHub; the runner passes one that remembers the answers for a while. */
+  prStateOf?: (prUrl: string) => Promise<PrState>;
+}
+
+/**
+ * Removes the worktree of a task that is over: done or closed in Plan desk, nothing uncommitted in
+ * the folder, and its pull request (if it has one) merged or closed. Never by force, and the branch
+ * is never deleted: whatever was committed is still there. True when the folder was removed.
+ */
+export async function removeIfFinished(req: RemoveRequest): Promise<boolean> {
+  if (req.status !== 'done' && req.status !== 'closed') return false;
+  const path = worktreePath(req.home, req.project, req.taskId);
+  if (!existsSync(path)) return false;
+  if ((await tryGit(path, ['status', '--porcelain'])) !== '') return false;
+  if (req.prUrl) {
+    const state = await (req.prStateOf ?? ((url: string) => prState(url, req.gh)))(req.prUrl);
+    if (state !== 'merged' && state !== 'closed') return false;
+  }
+  return withRepoLock(req.home, req.repoPath, async () => {
+    // Without --force git refuses a folder with changes, should some have appeared since the look above.
+    const removed = (await tryGit(req.repoPath, ['worktree', 'remove', path])) !== null;
+    return removed && !existsSync(path);
   });
 }

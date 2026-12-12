@@ -154,3 +154,16 @@ test('a profile whose CLI cannot run starts nothing, and nothing is handed over 
   assert.deepEqual(b.start, []);
   assert.deepEqual(b.skipped, [{ task_id: 2, reason: 'The "claude2" profile has reached its usage limit and no other profile can take over. It is free again at 13:00 UTC.' }]);
 });
+
+test('a held task is skipped with its reason and listed as held; one the runner gave up on is not', () => {
+  const reason = 'Waits for the pull request of task #4 to be merged: https://github.com/o/r/pull/9';
+  const out = plan([item(1, { key: 'start:3' }), item(2)], { held: { 1: reason } });
+  assert.deepEqual(out.start.map((s) => s.item.task_id), [2]);
+  assert.deepEqual(out.skipped, [{ task_id: 1, reason }]);
+  assert.deepEqual(out.held.map((h) => [h.item.task_id, h.reason]), [[1, reason]]);
+  // "Gave up" must stay on the task: its Try again button hangs on it.
+  const gaveUp = plan([item(1, { key: 'start:3', runtime: runtime({ state: 'gave_up', item_key: 'start:3' }) })], { held: { 1: reason } });
+  assert.deepEqual(gaveUp.held, []);
+  assert.match(gaveUp.skipped[0].reason, /gave up/);
+  assert.deepEqual(plan([item(1)]).held, []);
+});

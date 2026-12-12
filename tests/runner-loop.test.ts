@@ -1,129 +1,20 @@
 // The runner itself, against a real Plan desk in this process, a temporary repository and a
 // stand-in for the `claude` CLI that calls Plan desk's MCP tools the way an agent would.
-import { test, type TestContext } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
-import { startServer } from '../server/app.ts';
-import type { RunnerInfo, TaskDetail } from '../server/domain/types.ts';
-import { createClient, type RunnerClient } from '../runner/client.ts';
-import { configPath, loadConfig, saveConfig, type RunnerConfig } from '../runner/config.ts';
-import { createRunner, type Runner } from '../runner/loop.ts';
+import { configPath, saveConfig } from '../runner/config.ts';
+import { startOf } from '../runner/children.ts';
 import { readStatus } from '../runner/status.ts';
-import { isolateGit, makeRepoWithRemote, sh, tmp } from './support/git.ts';
-import { alive, fakeClaudeCommand, starts, until } from './support/runner.ts';
+import { isolateGit, sh } from './support/git.ts';
+import { alive, starts, until } from './support/runner.ts';
+import { RUNNER, world } from './support/world.ts';
 
 isolateGit();
 
-const RUNNER = 'runner-test-0001';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
-async function world(t: TestContext, opts: { mode?: string; watchConfig?: boolean } = {}) {
-  const server = await startServer({ dataDir: tmp('data'), port: 0, helper: async () => ({ text: 'stub' }) });
-  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const home = tmp('home');
-  const { repo } = makeRepoWithRemote();
-  const bin = tmp('bin');
-  const record = join(bin, 'starts.jsonl');
-  const modeFile = join(bin, 'mode');
-  writeFileSync(modeFile, opts.mode ?? 'work');
-  const config: RunnerConfig = {
-    server: base,
-    max_active_tasks: 2,
-    default_profile: 'claude',
-    paused: false,
-    run_timeout_minutes: 120,
-    // Both profiles are the stand-in: a config with one driver still gets the default for the other, which is the real CLI.
-    drivers: {
-      claude: { command: fakeClaudeCommand(bin), permission_mode: 'auto', mcp_server: 'pm', strict_mcp: false },
-      claude2: { command: fakeClaudeCommand(bin), config_dir: join(bin, 'profile2'), permission_mode: 'auto', mcp_server: 'pm', strict_mcp: false },
-    },
-    repos: { alpha: { path: repo } },
-  };
-  saveConfig(home, config);
-
-  // The real client, with the queue calls counted and, when a test asks, held back.
-  const real = createClient({ server: base });
-  const calls = { queue: 0 };
-  let gate: Promise<void> | null = null;
-  let open = () => {};
-  const client: RunnerClient = {
-    ...real,
-    queue: async (runnerId, have) => {
-      calls.queue++;
-      if (gate) await gate;
-      return real.queue(runnerId, have);
-    },
-  };
-  const hold = () => {
-    let release!: () => void;
-    gate = new Promise<void>((r) => (release = r));
-    open = () => {
-      gate = null;
-      release();
-    };
-    return open;
-  };
-
-  const runners: Runner[] = [];
-  const make = () => {
-    const runner = createRunner({
-      home,
-      config: loadConfig(home),
-      client,
-      runnerId: RUNNER,
-      host: 'test-mac',
-      version: '0.0.0-test',
-      driverEnv: { FAKE_CLAUDE: JSON.stringify({ server: base, record, modeFile }) },
-      retryDelayMs: 0,
-      watchConfig: opts.watchConfig ?? false,
-      log: () => {},
-    });
-    runners.push(runner);
-    return runner;
-  };
-  t.after(async () => {
-    // A test that failed while it held the queue back must still end.
-    open();
-    for (const r of runners) await r.stop();
-    // An agent a broken stop left behind would keep this process from ending.
-    for (const s of starts(record)) {
-      if (alive(s.pid)) process.kill(s.pid, 'SIGKILL');
-    }
-    server.closeAllConnections();
-    await new Promise((r) => server.close(r));
-  });
-
-  const api = async (method: string, path: string, body?: unknown) => {
-    const res = await fetch(base + path, {
-      method,
-      headers: body !== undefined ? { 'content-type': 'application/json' } : {},
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
-    const data = res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text();
-    return { status: res.status, data: data as any };
-  };
-  const detail = async (id: number) => (await api('GET', `/api/tasks/${id}`)).data as TaskDetail;
-  const newTask = async (title: string, released = true) => {
-    const made = await api('POST', '/api/tasks', { project: 'alpha', kind: 'feature', title, body: '', released });
-    assert.equal(made.status, 201, JSON.stringify(made.data));
-    return made.data.id as number;
-  };
-  /** Waits until the task is in `status` and the runner has reported its run as ended. */
-  const settled = (id: number, status: string, state = 'stopped') =>
-    until(async () => {
-      const d = await detail(id);
-      return d.task.status === status && d.runtime?.state === state ? d : null;
-    }, `task #${id} to be ${status} with its run ${state}`);
-  const accept = async (id: number) => {
-    const preview = (await api('GET', `/api/tasks/${id}/preview?kind=accept`)).data;
-    assert.equal((await api('POST', `/api/tasks/${id}/send`, { kind: 'accept', hash: preview.hash })).status, 200);
-  };
-  const projectRunner = async () => ((await api('GET', '/api/projects')).data as { name: string; runner: RunnerInfo | null }[]).find((p) => p.name === 'alpha')!.runner!;
-
-  return { server, base, home, repo, record, modeFile, config, client: real, calls, hold, make, api, detail, newTask, settled, accept, projectRunner, worktree: (id: number) => join(home, 'worktrees', 'alpha', `task-${id}`) };
-}
 
 test('a queued draft is planned with no session open', async (t) => {
   const w = await world(t);
@@ -380,4 +271,127 @@ test('a config saved while the runner was starting is followed', async (t) => {
   await runner.start();
   await until(() => readStatus(w.home)?.paused === true, 'the status to follow the file');
   await until(async () => (await w.projectRunner()).paused, 'the hello to say paused');
+});
+
+// ---------- usage limits, lost sessions, runs that take too long ----------
+
+test('a rate-limited run hands the same session to the other profile and does not count as an attempt', async (t) => {
+  const resetsAt = Math.floor(Date.now() / 1000) + 3600;
+  // The default profile is at its limit; the second one works.
+  const w = await world(t, { spec: { byConfigDir: { '': 'limit' }, resetsAt } });
+  const runner = w.make();
+  await runner.start();
+  const id = await w.newTask('Under a limit');
+  const d = await w.settled(id, 'waiting_for_me');
+
+  const runs = starts(w.record);
+  assert.equal(runs.length, 2);
+  assert.deepEqual([runs[0].configDir, runs[0].resumed], [null, false]);
+  assert.deepEqual([runs[1].configDir, runs[1].resumed, runs[1].sessionId], [join(w.bin, 'profile2'), true, runs[0].sessionId], 'the same session, under the other profile');
+  assert.equal(d.runtime!.attempts, 1, 'the run the limit cut short is not an attempt');
+  assert.equal(d.runtime!.agent_profile, 'claude2');
+  assert.equal(d.runtime!.session_id, runs[0].sessionId);
+  assert.deepEqual(w.problems(), [], 'a limit is not a problem');
+  // What the task page showed in between.
+  const cut = w.calls.runtime.find((r) => r.task === id && /usage limit/.test(r.detail));
+  assert.ok(cut, JSON.stringify(w.calls.runtime));
+  assert.equal(cut.state, 'stopped');
+  assert.match(cut.detail, /The claude profile reached its usage limit/);
+
+  const status = runner.status();
+  assert.deepEqual(status.profiles.map((p) => [p.name, p.limited_until]), [['claude', new Date(resetsAt * 1000).toISOString()], ['claude2', null]]);
+
+  // While the limit lasts, the next task goes to the second profile at once.
+  const next = await w.newTask('The next one');
+  await w.settled(next, 'waiting_for_me');
+  assert.deepEqual(starts(w.record).slice(2).map((r) => r.configDir), [join(w.bin, 'profile2')]);
+});
+
+test('with every profile at its limit a task waits, and its attempts stay', async (t) => {
+  const resetsAt = Math.floor(Date.now() / 1000) + 3600;
+  const w = await world(t, { mode: 'limit', spec: { resetsAt } });
+  const runner = w.make();
+  await runner.start();
+  const id = await w.newTask('Nobody can');
+  await until(() => starts(w.record).length === 2, 'both profiles to be tried');
+  await runner.idle();
+  await runner.sync();
+  const d = await w.detail(id);
+  assert.equal(d.task.status, 'draft');
+  assert.deepEqual([d.runtime!.state, d.runtime!.attempts], ['stopped', 0]);
+  assert.equal(starts(w.record).length, 2, 'nothing is started while both are limited');
+  assert.match(runner.status().skipped[0].reason, /Every profile has reached its usage limit/);
+  assert.deepEqual(w.problems(), []);
+});
+
+test('a resume that finds no session starts a new one', async (t) => {
+  const w = await world(t, { mode: 'gone' });
+  const lost = '11111111-2222-4333-8444-555555555555';
+  await w.client.hello({ id: RUNNER, host: 'test-mac', version: '0.0.0-test', projects: [{ name: 'alpha', deliver: 'branch' }], drivers: [], max_active_tasks: 2, running: 0, paused: false });
+  const id = await w.newTask('Its session is gone');
+  // An earlier run left a session behind; since then the CLI's session store lost it.
+  await w.client.setRuntime(id, { runner_id: RUNNER, state: 'stopped', agent_profile: 'claude', session_id: lost, item_key: 'claim', attempts: 1, detail: 'The agent ended its reply without doing the step.' });
+
+  await w.make().start();
+  const d = await w.settled(id, 'waiting_for_me');
+  const runs = starts(w.record);
+  assert.deepEqual(runs.map((r) => [r.resumed, r.sessionId === lost]), [[true, true], [false, false]]);
+  assert.match(runs[1].sessionId, UUID);
+  assert.equal(d.runtime!.session_id, runs[1].sessionId);
+  assert.equal(d.runtime!.attempts, 2, 'the resume that found nothing is not an attempt');
+  assert.deepEqual(w.problems(), [], 'a session that is gone is expected after 30 days: not a problem');
+});
+
+test('a run past run_timeout_minutes is stopped and counts as an attempt', async (t) => {
+  const w = await world(t, { mode: 'hang', deps: { runTimeoutMs: 400, maxAttempts: 1 } });
+  await w.make().start();
+  const id = await w.newTask('Never ends');
+  const d = await w.settled(id, 'draft', 'gave_up');
+  assert.equal(d.runtime!.attempts, 1);
+  assert.match(d.runtime!.detail, /^The run took longer than \d+ (seconds|minutes) and was stopped\.$/);
+  const [run] = starts(w.record);
+  await until(() => !alive(run.pid), 'the agent to be stopped');
+  assert.equal(w.problems().length, 1);
+  assert.match(w.problems()[0].title, /stopped trying task #\d+ "Never ends" after 1 attempts: The run took longer than/);
+});
+
+test('a start stops the agents a crashed runner left behind', async (t) => {
+  const w = await world(t, { mode: 'hang' });
+  const first = w.make();
+  await first.start();
+  const id = await w.newTask('Outlives its runner');
+  const [run] = await until(() => (starts(w.record).length ? starts(w.record) : null), 'the agent to start');
+  const file = join(w.home, 'children.json');
+  const children = () => (existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as { pid: number; started: string; task_id: number }[]) : []);
+  // While it runs, the agent is on record: its process id and when that process started.
+  await until(() => children().length === 1, 'the agent to be on record');
+  assert.deepEqual(children().map((c) => [c.pid, c.task_id]), [[run.pid, id]]);
+  assert.equal(children()[0].started, await startOf(run.pid));
+  await first.stop();
+  assert.deepEqual(children(), [], 'a clean stop leaves nobody on record');
+
+  // A runner that died without a word left two on record: an agent that still runs, and one whose
+  // process id belongs to another program by now (the id is alive, its start is not the one on record).
+  const idle = () => {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+    t.after(() => {
+      if (alive(child.pid!)) process.kill(child.pid!, 'SIGKILL');
+    });
+    return child.pid!;
+  };
+  const leftover = idle();
+  const stranger = idle();
+  await until(async () => (await startOf(leftover)) !== null && (await startOf(stranger)) !== null, 'both to be up');
+  writeFileSync(
+    file,
+    JSON.stringify([
+      { pid: leftover, started: await startOf(leftover), task_id: id },
+      { pid: stranger, started: 'Thu Jan  1 00:00:00 1970', task_id: id },
+    ]),
+  );
+
+  await w.make().start();
+  await until(() => !alive(leftover), 'the leftover agent to be stopped');
+  assert.equal(alive(stranger), true, 'a process that only has the same id is left alone');
+  assert.ok(w.lines.some((l) => /Stopped 1 agent that an earlier runner left running/.test(l)), w.lines.join('\n'));
 });

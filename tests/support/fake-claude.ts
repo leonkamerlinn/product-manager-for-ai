@@ -1,19 +1,32 @@
 // A stand-in for the `claude` CLI in the runner's tests. It takes the same arguments, prints the
 // same kind of event lines, and (in the modes that do work) calls Plan desk's MCP tools the way an
 // agent would. What it does is set by the FAKE_CLAUDE variable, a JSON object:
-//   mode      work | nothing | hang | crash | auth | limit | gone      (default: nothing)
-//   modeFile  a file whose text is the mode, read at each start: a test changes it between runs
-//   server    Plan desk's address, for `work`
-//   record  a file that gets one JSON line for each start: the arguments, the folder, the environment
-//   resetsAt  for `limit`: when the limit is over, in epoch seconds
-import { execFileSync } from 'node:child_process';
+//   mode            work | nothing | hang | crash | auth | limit | gone      (default: nothing)
+//   modeFile        a file whose text is the mode, read at each start: a test changes it between runs
+//   byConfigDir     the mode for a profile, by its CLAUDE_CONFIG_DIR ('' for the default profile); it comes first
+//   server          Plan desk's address, for `work`
+//   record          a file that gets one JSON line for each start: the arguments, the folder, the environment
+//   resetsAt        for `limit`: when the limit is over, in epoch seconds
+//   prUrl           for `work`: the pull request the build is handed in with
+//   ignoreSettings  for `work`: the hooks of `--settings` are not run, as when the CLI finds the file invalid
+// `gone` is a session store that lost everything: a resumed session is not found, a new one works.
+import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 const args = process.argv.slice(2);
-const spec = JSON.parse(process.env.FAKE_CLAUDE || '{}') as { mode?: string; modeFile?: string; server?: string; record?: string; resetsAt?: number };
+const spec = JSON.parse(process.env.FAKE_CLAUDE || '{}') as {
+  mode?: string;
+  modeFile?: string;
+  byConfigDir?: Record<string, string>;
+  server?: string;
+  record?: string;
+  resetsAt?: number;
+  prUrl?: string;
+  ignoreSettings?: boolean;
+};
 const flag = (name: string) => {
   const i = args.indexOf(name);
   return i === -1 ? null : (args[i + 1] ?? null);
@@ -50,7 +63,11 @@ const record = () => {
 const result = (more: Record<string, unknown>) =>
   say({ type: 'result', subtype: 'success', is_error: false, terminal_reason: 'completed', permission_denials: [], result: 'Done.', ...more });
 
-const mode = (spec.modeFile && existsSync(spec.modeFile) ? readFileSync(spec.modeFile, 'utf8').trim() : '') || spec.mode || 'nothing';
+const mode =
+  spec.byConfigDir?.[process.env.CLAUDE_CONFIG_DIR ?? ''] ||
+  (spec.modeFile && existsSync(spec.modeFile) ? readFileSync(spec.modeFile, 'utf8').trim() : '') ||
+  spec.mode ||
+  'nothing';
 
 if (mode === 'crash') {
   // Ends before anything started, as after an update that no longer knows a flag.
@@ -98,7 +115,7 @@ if (mode === 'hang') {
   await new Promise(() => {});
 }
 
-if (mode === 'work') {
+if (mode === 'work' || mode === 'gone') {
   const taskId = Number(prompt.match(/^Task: #(\d+)/m)?.[1]);
   const step = prompt.match(/^Step: (.*)$/m)?.[1] ?? '';
   const client = new Client({ name: 'fake-claude', version: '1.0.0' });
@@ -111,25 +128,49 @@ if (mode === 'work') {
     return text;
   };
   const git = (...a: string[]) => execFileSync('git', a, { cwd: process.cwd(), encoding: 'utf8' }).trim();
+  /** Runs the PreToolUse hooks of `--settings` for a tool call, as the CLI does. Gives what a hook that refused said; null when none did. */
+  const refusedByHook = (tool: string, input: Record<string, unknown>): string | null => {
+    const file = flag('--settings');
+    if (!file || spec.ignoreSettings) return null;
+    const settings = JSON.parse(readFileSync(file, 'utf8')) as { hooks?: { PreToolUse?: { matcher: string; hooks: { command: string; onFailure?: string }[] }[] } };
+    for (const entry of settings.hooks?.PreToolUse ?? []) {
+      if (!new RegExp(entry.matcher).test(tool)) continue;
+      for (const hook of entry.hooks) {
+        const ran = spawnSync('sh', ['-c', hook.command], {
+          cwd: process.cwd(),
+          input: JSON.stringify({ session_id: sessionId, hook_event_name: 'PreToolUse', tool_name: tool, cwd: process.cwd(), tool_input: input }),
+          encoding: 'utf8',
+        });
+        if (ran.status === 2 || (ran.status !== 0 && hook.onFailure === 'block')) return ran.stderr.trim() || `the hook ended with code ${ran.status}`;
+      }
+    }
+    return null;
+  };
   try {
     if (/claim_task/.test(step)) {
       await call('claim_task', { task_id: taskId });
       await call('submit_plan', { task_id: taskId, plan: '1. Add the file.\n2. Test it.', questions: [] });
-    } else if (/submit_plan/.test(step)) {
+    } else if (/submit_plan/.test(step) && !/^Implement the accepted plan/.test(step)) {
       await call('submit_plan', { task_id: taskId, plan: '1. Add the file.\n2. Test it.', questions: [], changes: 'Changed as asked.' });
     } else if (/start_implementation|Implement the accepted plan/.test(step)) {
       const branch = git('rev-parse', '--abbrev-ref', 'HEAD');
-      await call('start_implementation', { task_id: taskId, branch, worktree_path: process.cwd() });
+      // A build that an earlier run began is not begun again.
+      if (/start_implementation/.test(step)) await call('start_implementation', { task_id: taskId, branch, worktree_path: process.cwd() });
       writeFileSync(join(process.cwd(), `task-${taskId}.txt`), `built by the fake agent\n`);
       git('add', '.');
-      git('commit', '-q', '-m', `task ${taskId}`);
-      await call('submit_for_review', {
+      if (git('status', '--porcelain')) git('commit', '-q', '-m', `task ${taskId}`);
+      const handIn = {
         task_id: taskId,
         summary: 'Added the file.',
         test_steps: [{ action: 'Open the file', expected: 'It says it was built by the fake agent' }],
         branch,
         commit_sha: git('rev-parse', 'HEAD'),
-      });
+        ...(spec.prUrl ? { pr_url: spec.prUrl } : {}),
+      };
+      const refused = refusedByHook('mcp__pm__submit_for_review', handIn);
+      // A real agent would now put right what the hook says. This one gives up: the step stays open.
+      if (refused !== null) say({ type: 'user', tool: 'submit_for_review', is_error: true, text: `Blocked by a hook: ${refused}`.slice(0, 600) });
+      else await call('submit_for_review', handIn);
     }
   } catch (e) {
     result({ is_error: true, terminal_reason: 'error', result: (e as Error).message });
