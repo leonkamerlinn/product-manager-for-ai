@@ -101,8 +101,11 @@ export function entriesOf(event: Record<string, unknown>, state: FeedState): Ent
         // The whole command and every field that names a path or a pattern: a cut summary could hide the file.
         const summary = summaryOf(name, input);
         const named = [summary, ...['file_path', 'path', 'notebook_path', 'glob', 'pattern'].map((k) => str(input[k]))];
-        if (named.some((t) => t && namesSecretFile(t))) (state.secret ??= new Set()).add(id);
-        out.push(EDITS.has(name) ? editOf(id, name, input) : { kind: 'tool', data: { id, name, summary: clean(summary, LIMIT.summary) } });
+        const secret = named.some((t) => t && namesSecretFile(t));
+        if (secret) (state.secret ??= new Set()).add(id);
+        // A command that names a secret file may carry what it writes there (a heredoc, an echo): only its program is shown.
+        const shown = secret && name === 'Bash' ? `${summary.trim().split(/\s+/)[0]} … (names a secret file: the rest is not sent)` : summary;
+        out.push(EDITS.has(name) ? editOf(id, name, input) : { kind: 'tool', data: { id, name, summary: clean(shown, LIMIT.summary) } });
       }
     }
   } else if (event.type === 'user') {

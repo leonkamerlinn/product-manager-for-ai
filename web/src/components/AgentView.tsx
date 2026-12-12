@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AgentEntry, AgentViewSummary, GitView, GitViewFile } from '../../../server/domain/types.ts';
 import { api, onAgentEvent } from '../api.ts';
-import { diffRows, following, groupRuns, toolName, type RunGroup } from '../agentView.ts';
+import { diffRows, following, groupRuns, openAfter, toolName, type RunGroup } from '../agentView.ts';
 import { ago } from '../time.ts';
 import { AgentViewInfo } from './Explanations.tsx';
 
@@ -22,52 +22,74 @@ export function AgentView({ taskId, summary, running }: Props) {
   const [git, setGit] = useState<GitView | null>(null);
   const [tab, setTab] = useState<'activity' | 'changes'>('activity');
   const [error, setError] = useState<string | null>(null);
-  const lastId = useRef(0);
-  const busy = useRef(false);
-  const again = useRef(false);
+  // Open while a run goes; it never closes by itself, and what the owner closes stays closed.
+  const [open, setOpen] = useState(running);
+  const wasRunning = useRef(running);
+  useEffect(() => {
+    setOpen((was) => openAfter({ open: was, running, wasRunning: wasRunning.current }));
+    wasRunning.current = running;
+  }, [running]);
+  // Nothing is loaded before the section is first opened: a closed section costs a phone nothing.
+  const [seen, setSeen] = useState(running);
+  useEffect(() => {
+    if (open) setSeen(true);
+  }, [open]);
 
-  /** Everything after the last entry the page has, 500 at a time, and the newest git view. */
-  const refresh = useCallback(async () => {
-    if (busy.current) {
-      again.current = true;
-      return;
-    }
-    busy.current = true;
-    try {
-      do {
-        again.current = false;
-        for (;;) {
-          const page = await api.agentEntries(taskId, lastId.current);
-          if (page.entries.length) {
-            lastId.current = page.entries.at(-1)!.id;
-            setEntries((had) => [...had, ...page.entries]);
-          }
-          if (!page.more) break;
-        }
-        setGit((await api.gitView(taskId)).view);
-        setError(null);
-      } while (again.current);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      busy.current = false;
-    }
-  }, [taskId]);
+  const lastId = useRef(0);
+  const busy = useRef({ feed: false, git: false });
+  const again = useRef({ feed: false, git: false });
+
+  /** One part, once at a time: the feed after the last entry the page has (500 a call), or the newest git view. */
+  const load = useCallback(
+    async (part: 'feed' | 'git') => {
+      if (busy.current[part]) {
+        again.current[part] = true;
+        return;
+      }
+      busy.current[part] = true;
+      try {
+        do {
+          again.current[part] = false;
+          if (part === 'git') setGit((await api.gitView(taskId)).view);
+          else
+            for (;;) {
+              const page = await api.agentEntries(taskId, lastId.current);
+              if (page.entries.length) {
+                lastId.current = page.entries.at(-1)!.id;
+                setEntries((had) => [...had, ...page.entries]);
+              }
+              if (!page.more) break;
+            }
+          setError(null);
+        } while (again.current[part]);
+      } catch (e) {
+        setError((e as Error).message);
+      } finally {
+        busy.current[part] = false;
+      }
+    },
+    [taskId],
+  );
 
   useEffect(() => {
+    if (!seen) return;
     lastId.current = 0;
     setEntries([]);
     setGit(null);
-    void refresh();
-    return onAgentEvent((id) => {
-      if (id === null || id === taskId) void refresh();
+    void load('feed');
+    void load('git');
+    // A feed batch fetches the feed's new entries; a snapshot the git view; a reconnect both.
+    return onAgentEvent((id, part) => {
+      if (id !== null && id !== taskId) return;
+      if (part !== 'git') void load('feed');
+      if (part !== 'feed') void load('git');
     });
-  }, [taskId, refresh]);
+  }, [taskId, load, seen]);
 
   const runs = useMemo(() => groupRuns(entries), [entries]);
 
   return (
-    <details className="block agent-view" open={running || undefined}>
+    <details className="block agent-view" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>
         <h2>
           Agent {running && <span className="agent-live" aria-label="working now" title="Working now" />}

@@ -211,7 +211,9 @@ describe('over HTTP, local mode', () => {
   test('an agent event reaches /api/events and not /runner/events', async () => {
     const send = () => call('POST', `/runner/tasks/${taskId}/activity`, batch([entry(1, 'text', { text: 'hi' })], 'run-http'));
     const browser = await heard('/api/events', send);
-    assert.match(browser, new RegExp(`"type":"agent","taskId":${taskId}`));
+    assert.match(browser, new RegExp(`"type":"agent","taskId":${taskId},"part":"feed"`));
+    const snapshot = await heard('/api/events', () => call('PUT', `/runner/tasks/${taskId}/git`, { runner_id: RUNNER, view: VIEW }));
+    assert.match(snapshot, new RegExp(`"type":"agent","taskId":${taskId},"part":"git"`));
     const runner = await heard('/runner/events', () => call('POST', `/runner/tasks/${taskId}/activity`, batch([entry(2, 'text', { text: 'again' })], 'run-http')));
     assert.doesNotMatch(runner, /"type":"agent"/);
   });

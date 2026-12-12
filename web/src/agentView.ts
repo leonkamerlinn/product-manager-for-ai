@@ -87,3 +87,11 @@ export function diffRows(diff: string): { kind: DiffRowKind; text: string }[] {
 export function following(o: { scrollTop: number; scrollHeight: number; clientHeight: number }): boolean {
   return o.scrollHeight - o.scrollTop - o.clientHeight <= 40;
 }
+
+/**
+ * Whether the section is open after a render: it opens when a run starts, and never closes by
+ * itself (not when the run ends while you read). What you close stays closed.
+ */
+export function openAfter(o: { open: boolean; running: boolean; wasRunning: boolean }): boolean {
+  return o.open || (o.running && !o.wasRunning);
+}

@@ -6,6 +6,7 @@ const SHAPES: [RegExp, string][] = [
   // A password in an address: scheme://user:password@host.
   [/(\b[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)[^@\s/]+@/gi, '$1[redacted]@'],
   [/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]'],
+  [/\b(Basic\s+)[A-Za-z0-9+/=]{8,}/g, '$1[redacted]'],
   [/\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+/g, '[redacted]'],
   [/\bsk-[A-Za-z0-9_-]{8,}/g, '[redacted]'],
   [/\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{8,}/g, '[redacted]'],
@@ -15,9 +16,17 @@ const SHAPES: [RegExp, string][] = [
   [/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, '[redacted]'],
   [/\bAIza[0-9A-Za-z_-]{30,}/g, '[redacted]'],
   [/\bAKIA[0-9A-Z]{16}\b/g, '[redacted]'],
+  // Passwords on command lines: curl -u user:password, mysql -ppassword, --password value.
+  [/(\s(?:-u|--user)\s+[^\s:'"]{1,100}:)[^\s'"]+/g, '$1[redacted]'],
+  [/(\bmysql\w*\b[^\n]{0,200}?\s-p)([^\s'"]+)/g, '$1[redacted]'],
+  [/(--(?:password|passwd|pass|token|secret)[= ]\s*)(["']?)[^\s'"]+/gi, '$1$2[redacted]'],
+  // A form a browser tool fills: {"name": "Password", "value": "…"}.
+  [/("name"\s*:\s*"[^"]{0,40}(?:password|passwd|secret|token)[^"]{0,40}"\s*,\s*"value"\s*:\s*")[^"]*/gi, '$1[redacted]'],
+  // `pass` only as the end of a name (db_pass:, pass=), not passed: 4.
+  [/((?:\b|[A-Za-z0-9.-]{0,40}[_-])pass)(["']?\s*[=:]\s*)(["']?)[^\s"'&,;]+/gi, '$1$2$3[redacted]'],
   // A value after a name that says it is secret, prefixed or not (DATABASE_PASSWORD=, "apiKey": , token:).
   [
-    /([A-Za-z0-9_.-]{0,40}(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)[A-Za-z0-9_.-]{0,40})(["']?\s*[=:]\s*)(["']?)[^\s"'&,;]+/gi,
+    /([A-Za-z0-9_.-]{0,40}(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|session[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key)[A-Za-z0-9_.-]{0,40})(["']?\s*[=:]\s*)(["']?)[^\s"'&,;]+/gi,
     '$1$2$3[redacted]',
   ],
 ];
@@ -32,9 +41,28 @@ export function redact(text: string): string {
   return out;
 }
 
-/** A file whose contents never leave the Mac: env files, credentials, keys and certificates. */
-const SECRET_FILE =
-  /(?:^|[/\s'"=*])(?:\.env(?:\.[\w.*-]{1,40}|\*)?|[\w.*-]{0,60}credentials[\w.*-]{0,40}|[\w.*-]{0,60}secrets?\.[\w*]{1,10}|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|\.npmrc|\.netrc|\.pgpass|[\w.*-]{1,100}\.(?:pem|key|p12|pfx|keystore|jks))(?=$|[\s'"|;&)<>*:]|-\d)/im;
+/**
+ * A secret file's name, after a start, a space, a quote, `=`, `*` or a slash. `keyFiles`: `*.key`
+ * without a folder counts too (a command's argument or a path field), not in output, where
+ * `event.key` is code. Bare `credentials` counts only as a file (`credentials.json`, `.aws/credentials`).
+ */
+function secretFile(keyFiles: boolean): RegExp {
+  const names = [
+    String.raw`\.env(?:\.[\w.*-]{1,40}|\*)?`,
+    String.raw`[\w.*-]{0,60}credentials\.[\w*]{1,10}`,
+    String.raw`(?<=/)credentials`,
+    String.raw`[\w.*-]{0,60}secrets?\.[\w*]{1,10}`,
+    String.raw`secrets?(?=/)`,
+    String.raw`id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?`,
+    String.raw`\.npmrc|\.netrc|\.pgpass`,
+    String.raw`[\w.*-]{1,100}\.(?:pem|p12|pfx|keystore|jks)`,
+    keyFiles ? String.raw`[\w.*-]{1,100}\.key` : String.raw`(?<=/)[\w.*-]{1,100}\.key`,
+  ];
+  return new RegExp(String.raw`(?:^|[/\s'"=*])(?:${names.join('|')})(?=$|[\s'"|;&)<>*:/]|-\d)`, 'im');
+}
+
+const SECRET_FILE = secretFile(true);
+const SECRET_FILE_IN_OUTPUT = secretFile(false);
 
 /** A command that prints the environment, where secrets often are. */
 const ENV_DUMP = /(?:^|[;&|(]\s*|\bsudo\s+)(?:printenv|env|set|export\s+-p|declare\s+-x)\s*(?:$|[|;&)>])/m;
@@ -50,5 +78,5 @@ export function namesSecretFile(text: string): boolean {
  * diff header): its contents may be in it, so none of it is sent. The first 64 KB are read.
  */
 export function mentionsSecretFile(text: string): boolean {
-  return SECRET_FILE.test(text.slice(0, 65_536));
+  return SECRET_FILE_IN_OUTPUT.test(text.slice(0, 65_536));
 }

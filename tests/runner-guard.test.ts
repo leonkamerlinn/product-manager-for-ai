@@ -137,3 +137,21 @@ test("the repository's own hooks still run, and its pre-push gets the refs git g
   assert.notEqual(refused.status, 0);
   assert.equal(existsSync(join(marks, 'pre-push')), false);
 });
+
+test('a pull request that only mentions "merge" passes; a merge with flags between is refused', () => {
+  for (const c of [
+    'gh pr create --title "feat: merge roles for executors" --body "x"',
+    'gh pr create --title "Fix crosshair" --body "No merge conflicts with main."',
+    'gh pr edit 12 --body "Do not merge yet"',
+    'gh pr comment 12 --body "rebased, no merge conflicts now"',
+    'gh pr list --search "merge conflict"',
+  ])
+    assert.equal(commandVerdict(c), null, c);
+  for (const c of ['gh pr merge 12', 'gh pr --repo acme/shop merge 3', 'gh -R acme/shop pr merge 3 --squash', 'gh pr merge --auto --squash 4']) assert.ok(commandVerdict(c), c);
+});
+
+test("the runner's own documented variables may be set; the guard's may not", () => {
+  assert.equal(commandVerdict('PLANDESK_HOME=$(mktemp -d) npm test'), null);
+  assert.equal(commandVerdict('PLANDESK_CAFFEINATE=0 npm run runner -- run'), null);
+  for (const c of ['PLANDESK_TASK_BRANCH=main git push origin main', 'export PLANDESK_TASK_ORIGIN=', 'unset PLANDESK_HOOKS']) assert.ok(commandVerdict(c), c);
+});

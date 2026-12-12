@@ -3,7 +3,7 @@
 // secrets blanked, and without taking a lock the agent might need.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitSnapshot } from '../runner/gitView.ts';
 import { watchRun } from '../runner/watch.ts';
@@ -131,4 +131,45 @@ test('watchRun sends a snapshot after an edit at most every few seconds and one 
   assert.equal(views.length, 2);
   await w.ended({ exitCode: 0, facts: { init: true, mcpConnected: true, signedOut: false, limitedUntil: null, error: null, servers: [] }, timedOut: false, gatePassed: false, sessionId: 's', logPath: '', started: true, failure: null, worktree: tree, branch: 'pm/3-x' });
   assert.equal(views.length, 3, 'one at the end');
+});
+
+test('untracked entries that are not plain files: listed, never read, and the snapshot still works', async () => {
+  const { tree, snap } = task();
+  const outside = join(tmp('outside'), 'secret.txt');
+  writeFileSync(outside, 'TOPSECRET\n');
+  symlinkSync(outside, join(tree, 'notes.txt'));
+  symlinkSync(tmp('modules'), join(tree, 'modules-link'));
+  symlinkSync(join(tree, 'nowhere'), join(tree, 'dangling'));
+  mkdirSync(join(tree, 'vendor-clone'));
+  sh(join(tree, 'vendor-clone'), 'init', '-q');
+  writeFileSync(join(tree, 'plain.txt'), 'plain\n');
+  const v = await snap();
+  assert.ok(!JSON.stringify(v).includes('TOPSECRET'));
+  assert.equal(file(v, 'notes.txt')?.diff, null);
+  assert.match(file(v, 'plain.txt')!.diff!, /\+plain/);
+});
+
+test("a diff is git's own: no textconv driver and no external diff tool", async () => {
+  const { repo, tree, snap } = task();
+  const tool = join(tmp('tools'), 'show.sh');
+  writeFileSync(tool, '#!/bin/sh\necho DECRYPTED-OR-EXTERNAL\n');
+  chmodSync(tool, 0o755);
+  writeFileSync(join(tree, '.gitattributes'), '*.enc diff=sops\n');
+  commit(tree, 'a.enc', 'cipher\n', 'add enc');
+  sh(repo, 'config', 'diff.sops.textconv', tool);
+  sh(repo, 'config', 'diff.external', tool);
+  writeFileSync(join(tree, 'a.enc'), 'cipher2\n');
+  const v = await snap();
+  assert.ok(!JSON.stringify(v).includes('DECRYPTED-OR-EXTERNAL'));
+  assert.match(file(v, 'a.enc')!.diff!, /\+cipher2/);
+});
+
+test('a snapshot always fits what Plan desk takes, in bytes', async () => {
+  const { tree, snap } = task();
+  for (let i = 0; i < 1500; i++) writeFileSync(join(tree, `f${String(i).padStart(4, '0')}-${'n'.repeat(40)}.txt`), `${i}\n`);
+  for (let i = 0; i < 8; i++) writeFileSync(join(tree, `cjk${i}.txt`), '漢字'.repeat(25_000) + '\n');
+  const v = await snap();
+  const bytes = Buffer.byteLength(JSON.stringify({ runner_id: 'runner-x-00000001', view: v }));
+  assert.ok(bytes <= 500_000, `${bytes} bytes`);
+  assert.equal(v.cut, true);
 });

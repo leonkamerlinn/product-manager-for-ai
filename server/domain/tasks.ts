@@ -444,7 +444,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
   mkdirSync(uploadsDir, { recursive: true });
   const events = new EventEmitter();
   events.setMaxListeners(200);
-  // The live view's own events ({ taskId }): only the task page listens, not the lists nor a runner.
+  // The live view's own events ({ taskId, part: 'feed' | 'git' }): only the task page listens, not the lists nor a runner.
   const agentEvents = new EventEmitter();
   agentEvents.setMaxListeners(200);
 
@@ -2218,7 +2218,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
       return n;
     });
     pruneAgentData();
-    if (added) agentEvents.emit('agent', { taskId });
+    if (added) agentEvents.emit('agent', { taskId, part: 'feed' });
     return { added };
   }
 
@@ -2285,7 +2285,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
       JSON.stringify(view),
       view.at,
     );
-    agentEvents.emit('agent', { taskId });
+    agentEvents.emit('agent', { taskId, part: 'git' });
   }
 
   /** The feed after the entry `after` (an id), oldest first, at most `limit`; `more` when there are others. */

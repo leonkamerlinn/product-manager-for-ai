@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { entriesOf, type FeedState } from '../runner/feed.ts';
 import { feedSender } from '../runner/feedSender.ts';
-import { redact } from '../runner/redact.ts';
+import { namesSecretFile, redact } from '../runner/redact.ts';
 import { watchRun } from '../runner/watch.ts';
 import type { RunnerClient } from '../runner/client.ts';
 import type { AgentEntryIn } from '../server/domain/types.ts';
@@ -222,4 +222,80 @@ test('a result that names a secret file anywhere is not sent at all', () => {
     s,
   );
   assert.deepEqual(back.map((e) => e.data.text), ['[a secret file: not sent]', '[a secret file: not sent]', '[a secret file: not sent]', 'src/a.ts:3:findToken(text)']);
+});
+
+test('a command that writes a secret file is sent without its text', () => {
+  const s = fresh();
+  const said = entriesOf(
+    assistant(
+      toolUse('h1', 'Bash', { command: "cat > .env <<'EOF'\nSESSION_KEY=9f8e7d\nDB_PASS=hunter2\nEOF" }),
+      toolUse('h2', 'Bash', { command: 'echo "SENTRY_DSN=https://abc@sentry.io/1" >> .env.local' }),
+    ),
+    s,
+  );
+  for (const e of said) {
+    const summary = e.data.summary as string;
+    assert.ok(!/9f8e7d|hunter2|abc@sentry/.test(summary), summary);
+    assert.match(summary, /^(cat|echo) /);
+    assert.match(summary, /secret file/);
+  }
+});
+
+test('ordinary code that says key or credentials is sent; secret files and folders are not', () => {
+  const s = fresh();
+  const ordinary = ["if (event.key === 'Enter') submit();", "fetch(url, { credentials: 'include' });", 'const item = { key: 1 }; use(item.key);'];
+  const secret = ['config/credentials.json:1:{}', '.aws/credentials', 'certs/server.key', 'deploy/secrets/prod.yaml:2:db: x', 'secrets.json:3:"k"', '.env:2:X=1'];
+  const all = [...ordinary, ...secret];
+  entriesOf(assistant(...all.map((_, i) => toolUse(`r${i}`, 'Read', { file_path: `/w/src/file${i}.ts` }))), s);
+  const back = entriesOf(results(...all.map((text, i) => toolResult(`r${i}`, text))), s);
+  assert.deepEqual(back.map((e) => e.data.text), [...ordinary, ...secret.map(() => '[a secret file: not sent]')]);
+  assert.equal(namesSecretFile('/w/src/handler.ts'), false);
+  for (const p of ['/w/certs/server.key', '/home/me/.aws/credentials', '/w/config/credentials.json', '/w/secrets/prod.yaml']) assert.ok(namesSecretFile(p), p);
+});
+
+test('redact also blanks passwords on command lines, Basic auth, session keys and form fills', () => {
+  const cases: [string, string][] = [
+    ['curl -u admin:hunter2 https://x', 'hunter2'],
+    ['mysql -uroot -phunter2 shop', 'hunter2'],
+    ['psql --password hunter2', 'hunter2'],
+    ['Authorization: Basic YWRtaW46aHVudGVyMg==', 'YWRtaW46aHVudGVyMg=='],
+    ['SESSION_KEY=9f8e7d6c', '9f8e7d6c'],
+    ['db_pass: hunter2', 'hunter2'],
+    ['{"name":"Password","value":"hunter2"}', 'hunter2'],
+  ];
+  for (const [text, secret] of cases) assert.ok(!redact(text).includes(secret), `${text} → ${redact(text)}`);
+  for (const plain of ['mkdir -p build/out', 'ℹ pass 12', 'git push -u origin pm/7-fix']) assert.equal(redact(plain), plain);
+});
+
+test('feedSender counts bytes, sends at most 2000 entries a call, and drops a batch Plan desk refuses for good', async () => {
+  const sizes: number[] = [];
+  const counts: number[] = [];
+  const wide = feedSender({ send: async (entries) => void (sizes.push(Buffer.byteLength(JSON.stringify(entries))), counts.push(entries.length)), everyMs: 10 });
+  for (let i = 0; i < 40; i++) wide.push({ kind: 'text', data: { text: '漢'.repeat(8000) } });
+  for (let i = 0; i < 5000; i++) wide.push({ kind: 'text', data: { text: 'a' } });
+  await until(() => counts.reduce((a, b) => a + b, 0) === 5040, 'everything sent', 30_000);
+  for (const size of sizes) assert.ok(size <= 200_000, `${size} bytes`);
+  for (const n of counts) assert.ok(n <= 2000, `${n} entries`);
+  await wide.close();
+
+  const got: AgentEntryIn[] = [];
+  let refused = 0;
+  const strict = feedSender({
+    send: async (entries) => {
+      if (entries.some((e) => e.data.text === 'bad')) {
+        refused++;
+        throw Object.assign(new Error('refused'), { status: 400 });
+      }
+      got.push(...entries);
+    },
+    everyMs: 10,
+    // One entry a batch: the refused one goes alone.
+    maxBatch: 100,
+  });
+  strict.push({ kind: 'text', data: { text: 'bad' } });
+  for (let i = 0; i < 5; i++) strict.push({ kind: 'text', data: { text: `ok ${i}` } });
+  await until(() => got.length === 5, 'the later entries sent');
+  assert.equal(refused, 1, 'a refused batch is not tried again');
+  assert.equal(strict.dropped(), 1);
+  await strict.close();
 });

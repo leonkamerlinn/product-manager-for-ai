@@ -2,7 +2,7 @@
 // names short, diffs read line by line, and when to follow the newest entry.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { diffRows, following, groupRuns, stepLabel, toolName } from '../web/src/agentView.ts';
+import { diffRows, following, groupRuns, openAfter, stepLabel, toolName } from '../web/src/agentView.ts';
 import type { AgentEntry } from '../server/domain/types.ts';
 
 test('stepLabel names each kind of step', () => {
@@ -60,4 +60,11 @@ test('following is true at the bottom and false after scrolling up', () => {
   assert.equal(following({ scrollTop: 560, scrollHeight: 1000, clientHeight: 400 }), true);
   assert.equal(following({ scrollTop: 200, scrollHeight: 1000, clientHeight: 400 }), false);
   assert.equal(following({ scrollTop: 0, scrollHeight: 300, clientHeight: 400 }), true);
+});
+
+test('the section opens when a run starts and never closes by itself', () => {
+  assert.equal(openAfter({ open: false, running: true, wasRunning: false }), true);
+  assert.equal(openAfter({ open: true, running: false, wasRunning: true }), true, 'a run that ends leaves it open');
+  assert.equal(openAfter({ open: false, running: false, wasRunning: true }), false, 'closed by hand stays closed');
+  assert.equal(openAfter({ open: false, running: true, wasRunning: true }), false, 'closed by hand during a run stays closed');
 });

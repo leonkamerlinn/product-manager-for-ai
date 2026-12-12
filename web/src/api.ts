@@ -190,14 +190,14 @@ export type LiveKind = 'tasks' | 'problems' | 'agent';
 interface Listener {
   kind: LiveKind;
   /** The event as the server sent it; undefined after a reconnect, when anything may have changed. */
-  fn: (event?: { type?: string; taskId?: number }) => void;
+  fn: (event?: { type?: string; taskId?: number; part?: string }) => void;
 }
 const listeners = new Set<Listener>();
 let stream: LiveStream | null = null;
 
-function parsed(data: string): { type?: string; taskId?: number } {
+function parsed(data: string): { type?: string; taskId?: number; part?: string } {
   try {
-    return (JSON.parse(data) as { type?: string; taskId?: number }) ?? {};
+    return (JSON.parse(data) as { type?: string; taskId?: number; part?: string }) ?? {};
   } catch {
     return {};
   }
@@ -207,10 +207,16 @@ function kindOf(event: { type?: string }): LiveKind {
   return event.type === 'problems' ? 'problems' : event.type === 'agent' ? 'agent' : 'tasks';
 }
 
-/** Calls `fn` with the task's id when a runner sent more of its live view; with no id after a reconnect. */
-export function onAgentEvent(fn: (taskId: number | null) => void): () => void {
+/**
+ * Calls `fn` with the task's id and the part that changed (`feed` or `git`) when a runner sent more
+ * of its live view; with neither after a reconnect, when anything may have changed.
+ */
+export function onAgentEvent(fn: (taskId: number | null, part: 'feed' | 'git' | null) => void): () => void {
   ensureSource();
-  const l: Listener = { kind: 'agent', fn: (e) => fn(typeof e?.taskId === 'number' ? e.taskId : null) };
+  const l: Listener = {
+    kind: 'agent',
+    fn: (e) => fn(typeof e?.taskId === 'number' ? e.taskId : null, e?.part === 'feed' || e?.part === 'git' ? e.part : null),
+  };
   listeners.add(l);
   return () => listeners.delete(l);
 }

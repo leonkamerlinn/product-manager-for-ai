@@ -88,7 +88,7 @@ export function pushVerdict(o: { branch: string; origin: string | null; remoteUr
 const MERGE = `Merging is the owner's to do: the runner refuses "gh pr merge" and GitHub's merge endpoint. ${HAND_IN}`;
 const SKIPS = `This push would skip the runner's check of what is pushed (--no-verify, or another hooks setting). Push your task's branch with a plain git push. ${HAND_IN}`;
 
-const GUARDED = `The runner's guard settings (PLANDESK_*) are not for an agent to change. ${HAND_IN}`;
+const GUARDED = `The runner's guard settings (PLANDESK_TASK_BRANCH, PLANDESK_TASK_ORIGIN, PLANDESK_HOOKS) are not for an agent to change. ${HAND_IN}`;
 const REFS = `Moving a branch through GitHub's API is a push the runner does not check. Push your task's branch with a plain git push. ${HAND_IN}`;
 
 /**
@@ -96,12 +96,14 @@ const REFS = `Moving a branch through GitHub's API is a push the runner does not
  * plain forms, which is what an agent writes by mistake, not an agent set on getting around it.
  */
 export function commandVerdict(command: string): string | null {
-  if (/\bPLANDESK_[A-Z_]*=|\bunset\b[^;&|\n]*\bPLANDESK_/.test(command)) return GUARDED;
+  // The guard's own variables only: PLANDESK_HOME and the like are a project's to set (Plan desk's own tests do).
+  if (/\b(?:PLANDESK_TASK_BRANCH|PLANDESK_TASK_ORIGIN|PLANDESK_HOOKS)=|\bunset\b[^;&|\n]*\b(?:PLANDESK_TASK_BRANCH|PLANDESK_TASK_ORIGIN|PLANDESK_HOOKS)\b/.test(command)) return GUARDED;
   // Over the whole command: a setting exported in one part is in force for a push in the next.
   const pushes = /\bgit\b[^;&|\n]*\bpush\b/.test(command);
   if (pushes && /--no-ver|\bcore\.hooksPath\b|\bGIT_CONFIG_[A-Z0-9_]*=|\bunset\b[^;&|\n]*\bGIT_CONFIG|--git-dir\b|--work-tree\b/.test(command)) return SKIPS;
   for (const part of command.split(/&&|\|\||[;|\n]/)) {
-    if (/\bgh\b.*\bpr\b.*\bmerge\b/.test(part)) return MERGE;
+    // `merge` as gh's subcommand (flags may come between), not the word in a title or a body.
+    if (/\bgh\s+(?:-{1,2}[\w-]+(?:[= ]\S+)?\s+)*pr\s+(?:-{1,2}[\w-]+(?:[= ]\S+)?\s+)*merge\b/.test(part)) return MERGE;
     const api = /\bgh\s+api\b/.test(part) || (/\bcurl\b/.test(part) && /github/i.test(part));
     if (!api) continue;
     if (/\/merges?\b|mergePullRequest|enablePullRequestAutoMerge/.test(part)) return MERGE;

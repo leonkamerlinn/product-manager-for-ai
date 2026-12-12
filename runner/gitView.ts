@@ -3,13 +3,17 @@
 // known secret shapes. Git only reads here, with GIT_OPTIONAL_LOCKS=0, so the snapshot never holds
 // a lock the agent working in the same worktree needs.
 import { execFile } from 'node:child_process';
-import { openSync, readSync, closeSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, constants, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
+import { join, sep } from 'node:path';
 import type { GitView, GitViewFile } from '../server/domain/types.ts';
 import { namesSecretFile, redact } from './redact.ts';
 
 const TIMEOUT_MS = 30_000;
 const MAX_FILES = 5000;
+/** What a snapshot may come to in bytes: Plan desk takes 512 KB, with the call's own fields around it. */
+const MAX_BYTES = 480_000;
+/** git's own diff: never a textconv driver (it may decrypt) nor an external diff tool. */
+const DIFF = ['diff', '--no-renames', '--no-color', '--no-textconv', '--no-ext-diff'];
 
 function git(cwd: string, args: string[]): Promise<string> {
   return new Promise((done, fail) => {
@@ -27,14 +31,19 @@ function git(cwd: string, args: string[]): Promise<string> {
   });
 }
 
-/** The first `max` bytes of a file, and whether it looks binary (a NUL in them). */
-function head(path: string, max: number): { text: string; binary: boolean; size: number } {
-  const size = statSync(path).size;
-  const fd = openSync(path, 'r');
+/**
+ * The first `max` bytes of an untracked plain file inside the worktree; null for anything else (a
+ * link, a folder, a nested repository), which is listed and never read: a link may point anywhere.
+ */
+function head(worktree: string, path: string, max: number): { text: string; binary: boolean; size: number } | null {
+  const full = join(worktree, path);
+  const st = lstatSync(full);
+  if (!st.isFile() || !realpathSync(full).startsWith(realpathSync(worktree) + sep)) return null;
+  const fd = openSync(full, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
-    const buf = Buffer.alloc(Math.min(size, max));
+    const buf = Buffer.alloc(Math.min(st.size, max));
     readSync(fd, buf, 0, buf.length, 0);
-    return { text: buf.toString('utf8'), binary: buf.includes(0), size };
+    return { text: buf.toString('utf8'), binary: buf.includes(0), size: st.size };
   } finally {
     closeSync(fd);
   }
@@ -71,8 +80,8 @@ export async function gitSnapshot(o: {
   const untracked = status.filter((e) => e.startsWith('?? ')).map((e) => e.slice(3));
 
   // Every tracked file changed between the base and the worktree, staged or not.
-  const nameStatus = (await g(['diff', '-z', '--name-status', '--no-renames', mergeBase])).split('\0').filter(Boolean);
-  const numstat = (await g(['diff', '-z', '--numstat', '--no-renames', mergeBase])).split('\0').filter(Boolean);
+  const nameStatus = (await g([...DIFF, '-z', '--name-status', mergeBase])).split('\0').filter(Boolean);
+  const numstat = (await g([...DIFF, '-z', '--numstat', mergeBase])).split('\0').filter(Boolean);
   const counts = new Map<string, { added: number | null; removed: number | null }>();
   for (const rec of numstat) {
     const [added, removed, ...rest] = rec.split('\t');
@@ -100,37 +109,47 @@ export async function gitSnapshot(o: {
     files.push({ path, status: 'A', uncommitted: true, added: null, removed: 0, binary: false, diff: null, cut: false });
   }
 
+  const untrackedSet = new Set(untracked);
   let spent = 0;
-  let cut = false;
   for (const f of files) {
     if (f.binary || namesSecretFile(`/${f.path}`)) continue;
-    let diff: string;
-    if (f.status === 'A' && untracked.includes(f.path)) {
-      const h = head(join(o.worktree, f.path), perFile + 1);
-      if (h.binary) {
-        f.binary = true;
-        continue;
+    // Past the budget no more diffs are asked for: a thousand files must not mean a thousand gits.
+    if (spent >= total) {
+      f.cut = true;
+      continue;
+    }
+    try {
+      let diff: string;
+      if (untrackedSet.has(f.path)) {
+        const h = head(o.worktree, f.path, perFile + 1);
+        if (!h) continue;
+        if (h.binary) {
+          f.binary = true;
+          continue;
+        }
+        if (h.size > perFile) {
+          f.cut = true;
+          continue;
+        }
+        f.added = lineCount(h.text);
+        const lines = h.text.replace(/\n$/, '').split('\n');
+        diff = `--- /dev/null\n+++ b/${f.path}\n@@ -0,0 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join('\n')}\n`;
+      } else {
+        diff = await g([...DIFF, mergeBase, '--', f.path]);
       }
-      if (h.size > perFile) {
+      const bytes = Buffer.byteLength(diff);
+      if (bytes > perFile || spent + bytes > total) {
         f.cut = true;
         continue;
       }
-      f.added = lineCount(h.text);
-      const lines = h.text.replace(/\n$/, '').split('\n');
-      diff = `--- /dev/null\n+++ b/${f.path}\n@@ -0,0 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join('\n')}\n`;
-    } else {
-      diff = await g(['diff', '--no-renames', '--no-color', mergeBase, '--', f.path]);
+      spent += bytes;
+      f.diff = redact(diff);
+    } catch {
+      // one file that cannot be read is listed without its diff; the snapshot goes on
     }
-    if (diff.length > perFile || spent + diff.length > total) {
-      f.cut = true;
-      if (diff.length <= perFile) cut = true;
-      continue;
-    }
-    spent += diff.length;
-    f.diff = redact(diff);
   }
 
-  return {
+  const view: GitView = {
     at: new Date((o.now ?? Date.now)()).toISOString(),
     branch: o.branch,
     base: o.base,
@@ -140,6 +159,30 @@ export async function gitSnapshot(o: {
     commits,
     files,
     uncommitted: files.filter((f) => f.uncommitted).length,
-    cut,
+    cut: false,
   };
+  return fit(view);
+}
+
+/** The view within MAX_BYTES of JSON: diffs go first (in order, as long as they fit), then the end of the list. */
+function fit(view: GitView): GitView {
+  const bare = (v: GitView) => Buffer.byteLength(JSON.stringify({ ...v, files: v.files.map((f) => ({ ...f, diff: null })) }));
+  let base = bare(view);
+  while (base > MAX_BYTES && view.files.length) {
+    view.files = view.files.slice(0, Math.floor(view.files.length * (MAX_BYTES / base) * 0.95));
+    view.cut = true;
+    base = bare(view);
+  }
+  let room = MAX_BYTES - base;
+  for (const f of view.files) {
+    if (f.diff === null) continue;
+    const cost = Buffer.byteLength(JSON.stringify(f.diff)) - 4;
+    if (cost <= room) room -= cost;
+    else {
+      f.diff = null;
+      f.cut = true;
+    }
+  }
+  if (view.files.some((f) => f.cut)) view.cut = true;
+  return view;
 }
