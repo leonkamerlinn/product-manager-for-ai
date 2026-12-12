@@ -97,7 +97,7 @@ test('the token goes with each call, and a server that is not there is said in w
   const seen: (string | undefined)[] = [];
   const srv = await tiny((req, res) => {
     seen.push(req.headers.authorization);
-    if (req.url === '/runner/hello' && seen.length === 1) return void res.writeHead(401, { 'Content-Type': 'application/json' }).end('{"error":"invalid_token","error_description":"Token expired"}');
+    if (req.url === '/runner/hello' && seen.length === 1) return void res.writeHead(401, { 'Content-Type': 'application/json', 'WWW-Authenticate': 'Bearer error="invalid_token", error_description="Token expired"' }).end('{"error":"invalid_token","error_description":"Token expired"}');
     res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ runner: { id: RUNNER }, items: [], tasks: [] }));
   });
   let token = 'first';
@@ -176,6 +176,19 @@ test('the event stream gives each event, and opens again after the server drops 
   await following;
   assert.equal(log.length, 4, 'stopping is not a lost connection');
   await srv.close();
+});
+
+test('a 401 that is not from Plan desk\'s runner side is not a lost sign-in', async () => {
+  // A Plan desk from before the runner: its web app asks the owner to sign in. Signing the runner in again changes nothing there.
+  const srv = await tiny((_req, res) => void res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Sign in first.'));
+  const client = createClient({ server: srv.url, token: async () => 'a token' });
+  const refused = await client.hello(hello()).then(
+    () => null,
+    (e: unknown) => e as Error,
+  );
+  await srv.close();
+  assert.ok(refused instanceof Error && !(refused instanceof ServerError), 'not a refusal of the token');
+  assert.equal(refused.message, `${srv.url} answered 401 to PUT /runner/hello, but not the way Plan desk's runner side does. Is the Plan desk there older than this runner, or is the address wrong?`);
 });
 
 test('an address that answers with a web page is not the stream: it never counts as open, and is asked less and less often', async () => {

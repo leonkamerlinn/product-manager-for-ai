@@ -141,6 +141,17 @@ async function metadata(server: string): Promise<Metadata | null> {
   throw new Error(`No Plan desk answers at ${server}. Check "server" in the runner's config.`);
 }
 
+/**
+ * Whether the Plan desk at `server` has a runner side. One from before the runner signs in whoever
+ * asks, for any scope, and its token opens the tasks themselves: the scope it names proves nothing.
+ * The runner side refuses a call without a token the way OAuth says to, and nothing else there does.
+ */
+async function servesRunners(server: string): Promise<boolean> {
+  const res = await ask(`${server}/runner/events`, { headers: { accept: 'text/event-stream' }, redirect: 'manual' }, server);
+  await res.body?.cancel().catch(() => {});
+  return res.status === 401 && /^bearer\b/i.test(res.headers.get('www-authenticate') ?? '');
+}
+
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 function page(res: ServerResponse, status: number, title: string, text: string): void {
@@ -169,6 +180,10 @@ export async function login(opts: LoginOptions): Promise<void> {
   if (!meta) {
     log(`Plan desk at ${server} runs in local mode: it needs no sign-in.`);
     return;
+  }
+  // Before the browser opens: a token asked of an older Plan desk exists as soon as the owner says yes.
+  if (!(await servesRunners(server))) {
+    throw new Error(`Plan desk at ${server} is older than this runner: it has no runner side to sign in to. Update that Plan desk, then sign in again. Nothing was stored.`);
   }
 
   const state = randomBytes(16).toString('base64url');
