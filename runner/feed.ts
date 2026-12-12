@@ -2,7 +2,7 @@
 // page. What the agent thought (Claude Code's summaries), said, and each tool call with its answer.
 // Every text is cleaned of known secret shapes and cut to the feed's limits before it leaves the Mac.
 import type { AgentEntryIn } from '../server/domain/types.ts';
-import { namesSecretFile, redact, withoutSecretLines } from './redact.ts';
+import { mentionsSecretFile, namesSecretFile, redact } from './redact.ts';
 
 export interface FeedState {
   /** A tool call's id → its tool's name, so its answer knows what it answers. */
@@ -111,7 +111,8 @@ export function entriesOf(event: Record<string, unknown>, state: FeedState): Ent
       const id = str(block.tool_use_id);
       const ok = block.is_error !== true;
       const answer = answerOf(block.content);
-      const first = state.secret?.has(id) ? SECRET_NOT_SENT : withoutSecretLines(lines(answer.text).slice(0, LIMIT.resultLines).join('\n'));
+      const secret = state.secret?.has(id) || mentionsSecretFile(answer.text);
+      const first = secret ? SECRET_NOT_SENT : lines(answer.text).slice(0, LIMIT.resultLines).join('\n');
       out.push({ kind: 'result', data: { id, ok, text: clean(first, LIMIT.result), image: answer.image } });
       // The hand-in gate answers submit_for_review: a refusal is its sentence.
       if (/__submit_for_review$/.test(state.tools.get(id) ?? '')) out.push({ kind: 'gate', data: { passed: ok, text: ok ? '' : clean(answer.text, LIMIT.result) } });

@@ -207,9 +207,19 @@ test('the secret-file check also covers wildcards, other path fields, environmen
   assert.deepEqual(back.map((e) => e.data.text), [...Array(6).fill('[a secret file: not sent]'), 'out']);
 });
 
-test("a result's lines that come from a secret file are left out", () => {
+test('a result that names a secret file anywhere is not sent at all', () => {
   const s = fresh();
-  entriesOf(assistant(toolUse('g', 'Grep', { pattern: 'TOKEN', path: '.', output_mode: 'content' })), s);
-  const [r] = entriesOf(results(toolResult('g', 'src/a.ts:3:findToken(text)\n.env:2:TOKEN=abc\n./config/.env.prod:1:X=1\nsecrets.json:4:"k"')), s);
-  assert.equal(r.data.text, 'src/a.ts:3:findToken(text)');
+  const searches = ['g1', 'g2', 'g3', 'ok'];
+  entriesOf(assistant(...searches.map((id) => toolUse(id, 'Grep', { pattern: 'TOKEN', path: '.', output_mode: 'content' }))), s);
+  const back = entriesOf(
+    results(
+      toolResult('g1', 'src/a.ts:3:findToken(text)\n.env:2:TOKEN=abc'),
+      // grep's context lines: path-line-text
+      toolResult('g2', 'src/a.ts-2-// before\nconfig/.env.prod-1-X=1'),
+      toolResult('g3', 'deploy/secrets.json:4:"k"'),
+      toolResult('ok', 'src/a.ts:3:findToken(text)'),
+    ),
+    s,
+  );
+  assert.deepEqual(back.map((e) => e.data.text), ['[a secret file: not sent]', '[a secret file: not sent]', '[a secret file: not sent]', 'src/a.ts:3:findToken(text)']);
 });
