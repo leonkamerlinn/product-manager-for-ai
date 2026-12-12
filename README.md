@@ -161,7 +161,7 @@ The agent fixes what the check names (a rebase, a failing test) in the same sess
 
 ### Watching a run
 
-The task page's **Agent** section shows what the runner's agent does, live, on a phone too: what it thinks (as Claude Code's summaries), says, reads, edits and runs, with each result, grouped by run. Beside it, the task's git state: the branch against the default branch, its worktree, its commits and the changed files with their diff, including what is not committed yet.
+The task page's **Agent** section shows what the runner's agent does, live, on a phone too (side by side on a computer, two tabs, **Activity** and **Changes**, on a phone): what it thinks (as Claude Code's summaries), says, reads, edits and runs, with each result, grouped by run. Beside it, the task's git state: the branch against the default branch, its worktree, its commits and the changed files with their diff, including what is not committed yet.
 
 - The runner sends a short form of each run: long texts, outputs and diffs are cut, and known secret shapes (tokens and keys of the common services, JWTs, a password in an address, any value after a name like `DATABASE_PASSWORD=`) are blanked before anything leaves the Mac. What a secret file holds is not sent at all: reading or printing `.env`, credentials, keys or certificates shows as "a secret file: not sent", and a change to one is named without its diff. Screenshots and the full log stay on the Mac (`~/.plandesk/logs/`).
 - Plan desk keeps at most 5 MB of it per task, and lets it go 30 days after the task is done or closed.
@@ -295,6 +295,8 @@ It needs Swift 6.2 or later (Xcode, or the command line tools). Its menu has **O
 - **Connection lost**: the page stays as it is, with what you typed, and says **Couldn't refresh this page. Trying again…**; the top bar shows **Reconnecting…** until live updates are back. A button pressed meanwhile says why it didn't work (**Can't reach Plan desk. Check your connection and try again.**), and what you typed stays.
 
 **On a phone**, the main actions for the task (Accept plan, Request changes, Mark done, Send results, Message Claude) stay in a bar at the bottom while the Reply panel is off screen. Deleting a draft comment can be undone for 6 seconds.
+
+A task the runner works on has an **Agent** section under its title: the agent at work, live, and the task's branch, commits and diff (see [Watching a run](#watching-a-run)).
 
 Each task page has **What Claude sees**, showing the full text Claude gets for that task. **Sent to Claude** lists every message you sent, and when Claude read it.
 

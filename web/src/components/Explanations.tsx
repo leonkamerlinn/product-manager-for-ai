@@ -97,6 +97,23 @@ export function ExecutionInfo() {
   );
 }
 
+export function AgentViewInfo() {
+  return (
+    <Info about="Agent">
+      <InfoItem name="Activity">
+        What the runner's agent does for this task, live: what it thinks (Claude Code's summaries), says, reads, edits and runs, with each
+        result, by run. Long texts are cut, known secrets are blanked, and nothing a secret file holds (.env, keys, credentials) is sent. The
+        full log stays on your Mac.
+      </InfoItem>
+      <InfoItem name="Changes">
+        The task's branch against the default branch, its folder on your Mac, its commits, and every changed file with its diff, including
+        what is not committed yet. It is updated a few seconds after the agent changes files, and when a run ends.
+      </InfoItem>
+      <InfoItem name="Watch only">To tell the agent something, use Message Claude. Kept for 30 days after the task is done or closed.</InfoItem>
+    </Info>
+  );
+}
+
 export function RunnerInfo() {
   return (
     <Info about="The runner">
