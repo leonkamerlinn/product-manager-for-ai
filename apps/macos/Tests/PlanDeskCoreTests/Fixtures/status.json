@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "pid": 4242,
+  "runner_id": "runner-test-0001",
+  "host": "test-mac",
+  "runner_version": "0.1.0",
+  "server": "http://127.0.0.1:4317",
+  "updated_at": "2026-12-11T10:00:00.000Z",
+  "connection": "connected",
+  "connection_detail": "",
+  "paused": false,
+  "max_active_tasks": 2,
+  "running": [
+    {
+      "task_id": 12,
+      "title": "Add CSV export",
+      "project": "alpha",
+      "profile": "claude",
+      "step": "claim",
+      "attempt": 1,
+      "started_at": "2026-12-11T09:59:00.000Z",
+      "pid": 4250
+    }
+  ],
+  "waiting": 1,
+  "skipped": [
+    {
+      "task_id": 13,
+      "reason": "Waits for a free place: 1 tasks run at once."
+    }
+  ],
+  "profiles": [
+    {
+      "name": "claude",
+      "ok": true,
+      "detail": "2.1.341 (Claude Code)",
+      "limited_until": null
+    },
+    {
+      "name": "claude2",
+      "ok": false,
+      "detail": "claude is not installed or not on the PATH.",
+      "limited_until": "2026-12-11T14:30:00.000Z"
+    }
+  ],
+  "config_error": null,
+  "last_problem": {
+    "at": "2026-12-11T09:00:00.000Z",
+    "message": "The runner stopped trying task #9."
+  }
+}

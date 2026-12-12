@@ -248,3 +248,12 @@ test('a status older than 90 seconds reads as not running', () => {
   assert.equal(isFresh(STATUS, at + 91_000), false);
   assert.equal(isFresh(null, at), false);
 });
+
+test("the menu bar app's fixture is this status, as the runner writes it", () => {
+  // The Swift tests decode this file. A field added to the status changes STATUS above, and then
+  // this fails until the fixture is that file again, which is when the app's model gets the field.
+  const home = tmp('home');
+  writeStatus(home, STATUS);
+  const fixture = join(import.meta.dirname, '..', 'apps', 'macos', 'Tests', 'PlanDeskCoreTests', 'Fixtures', 'status.json');
+  assert.equal(readFileSync(fixture, 'utf8'), readFileSync(statusPath(home), 'utf8'));
+});
