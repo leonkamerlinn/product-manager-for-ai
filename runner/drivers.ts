@@ -23,6 +23,8 @@ export interface RunSpec {
   logPath: string;
   /** Added to the CLI's environment, after everything else (the guard's git settings). */
   env?: Record<string, string>;
+  /** Each event of the CLI's stream, as it comes (the Agents window's feed). Its errors never reach the run. */
+  onEvent?: (event: Record<string, unknown>) => void;
 }
 
 export interface StreamFacts {
@@ -82,7 +84,7 @@ export function claudeArgs(driver: DriverConfig, run: RunSpec, serverUrl: string
 const ERROR_MAX = 600;
 
 /** Takes the CLI's output a line at a time and keeps the few facts the runner needs. */
-export function streamReader(mcpServer = 'pm'): { line(raw: string): void; facts(): StreamFacts } {
+export function streamReader(mcpServer = 'pm', onEvent?: (event: Record<string, unknown>) => void): { line(raw: string): void; facts(): StreamFacts } {
   let init = false;
   let mcpConnected: boolean | null = null;
   let signedOut = false;
@@ -100,6 +102,13 @@ export function streamReader(mcpServer = 'pm'): { line(raw: string): void; facts
         e = JSON.parse(trimmed);
       } catch {
         return;
+      }
+      if (onEvent) {
+        try {
+          onEvent(e);
+        } catch {
+          // the feed is a convenience: the run goes on
+        }
       }
       // Found by its type: hook events come before it.
       if (e.type === 'system' && e.subtype === 'init') {
@@ -191,7 +200,7 @@ export class ClaudeDriver implements AgentDriver {
   start(run: RunSpec): RunningAgent {
     mkdirSync(dirname(run.logPath), { recursive: true });
     const log = openSync(run.logPath, 'a');
-    const reader = streamReader(this.config.mcp_server);
+    const reader = streamReader(this.config.mcp_server, run.onEvent);
     const { command } = this.config;
     // Standard input is closed: the CLI waits three seconds for a pipe. Its own process group, so a
     // stop reaches the tools it started too.

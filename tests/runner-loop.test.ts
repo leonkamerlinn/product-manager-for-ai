@@ -43,7 +43,7 @@ test('a queued draft is planned with no session open', async (t) => {
   assert.ok(d.runtime!.started_at, 'when the run started is on record');
 
   // The CLI's output is kept as it came.
-  const logs = readdirSync(join(w.home, 'logs', `task-${id}`)).filter((f) => f.endsWith('.jsonl'));
+  const logs = readdirSync(join(w.home, 'logs', `task-${id}`)).filter((f) => f.endsWith('.jsonl') && !f.endsWith('.feed.jsonl'));
   assert.equal(logs.length, 1);
   assert.match(readFileSync(join(w.home, 'logs', `task-${id}`, logs[0]), 'utf8'), /"subtype":"init"/);
 
@@ -96,6 +96,28 @@ test("an accepted plan is built in the task's worktree", async (t) => {
   assert.equal(sh(w.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
   assert.equal(sh(w.repo, 'status', '--porcelain'), '');
   assert.equal(existsSync(join(w.repo, `task-${id}.txt`)), false);
+});
+
+test("a run's feed is written beside its log", async (t) => {
+  const w = await world(t);
+  await w.client.hello({ id: RUNNER, host: 'test-mac', version: '0.0.0-test', projects: [{ name: 'alpha', deliver: 'branch' }], drivers: [], max_active_tasks: 2, running: 0, paused: false });
+  const id = await w.newTask('Add CSV export');
+  await w.make().start();
+  await w.settled(id, 'waiting_for_me');
+  const folder = join(w.home, 'logs', `task-${id}`);
+  type E = { kind: string; data: Record<string, unknown> };
+  const entries = await until(() => {
+    const feed = readdirSync(folder).find((f) => f.endsWith('.feed.jsonl'));
+    if (!feed) return null;
+    const lines = readFileSync(join(folder, feed), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as E);
+    return lines.some((e) => e.kind === 'run' && e.data.phase === 'end') ? lines : null;
+  }, 'the end of the run in its feed file');
+  assert.equal(entries[0].data.phase, 'start');
+  assert.equal(entries[0].data.step, 'claim');
+  assert.equal(entries[0].data.task_id, id);
+  assert.ok(entries.some((e) => e.kind === 'thinking' && e.data.text === 'Reading the task.'));
+  assert.ok(entries.some((e) => e.kind === 'tool' && e.data.summary === 'echo hi'));
+  assert.equal(entries.at(-1)!.data.outcome, 'ok');
 });
 
 test('a run that does nothing is tried three times, then the runner gives up with a Problem', async (t) => {

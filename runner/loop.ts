@@ -10,6 +10,7 @@ import { followEvents, type Down } from './events.ts';
 import { noRun, runStep, type RunOutcome } from './run.ts';
 import { schedule, type PlannedRun, type Schedule } from './scheduler.ts';
 import { noteServers } from './servers.ts';
+import { watchRun } from './watch.ts';
 import { clearStatus, writeStatus, type RunnerStatus } from './status.ts';
 import { deliveryOf, prState, removeIfFinished, worktreeTaskIds, type PrState } from './worktree.ts';
 
@@ -414,6 +415,20 @@ export function createRunner(deps: RunnerDeps): Runner {
             driver,
             now,
             timeoutMs: deps.runTimeoutMs,
+            watch: ({ runId }) =>
+              watchRun({
+                home,
+                taskId: item.task_id,
+                runId,
+                step: item.key,
+                profile,
+                model: item.execution.model,
+                effort: item.execution.effort_level,
+                resumed: run.resume,
+                title: item.title,
+                project: item.project,
+                taskUrl: `${config.server.replace(/\/+$/, '')}/#/t/${item.task_id}`,
+              }),
             onAgent: (agent) => {
               run.agent = agent;
               if (stopping) agent.stop();

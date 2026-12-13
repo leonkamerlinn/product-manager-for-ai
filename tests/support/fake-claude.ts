@@ -117,6 +117,19 @@ if (mode === 'hang') {
 }
 
 if (mode === 'work' || mode === 'gone') {
+  // What the real CLI prints of a turn: thinking (with showThinkingSummaries), text and a tool call, then its answer.
+  say({
+    type: 'assistant',
+    message: {
+      role: 'assistant',
+      content: [
+        { type: 'thinking', thinking: 'Reading the task.', signature: 'fake' },
+        { type: 'text', text: 'Starting.' },
+        { type: 'tool_use', id: 'toolu_fake_1', name: 'Bash', input: { command: 'echo hi', description: 'Say hi' } },
+      ],
+    },
+  });
+  say({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_fake_1', content: 'hi', is_error: false }] } });
   const taskId = Number(prompt.match(/^Task: #(\d+)/m)?.[1]);
   const step = prompt.match(/^Step: (.*)$/m)?.[1] ?? '';
   const client = new Client({ name: 'fake-claude', version: '1.0.0' });

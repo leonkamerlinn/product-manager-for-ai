@@ -1,0 +1,41 @@
+// The files whose contents never leave the agent's answer for the Agents window: env files,
+// credentials, keys and certificates. The full log on the Mac keeps everything as it came.
+/**
+ * A secret file's name, after a start, a space, a quote, `=`, `*` or a slash. `keyFiles`: `*.key`
+ * without a folder counts too (a command's argument or a path field), not in output, where
+ * `event.key` is code. Bare `credentials` counts only as a file (`credentials.json`, `.aws/credentials`).
+ */
+function secretFile(keyFiles: boolean): RegExp {
+  const names = [
+    String.raw`\.env(?:\.[\w.*-]{1,40}|\*)?`,
+    String.raw`[\w.*-]{0,60}credentials\.[\w*]{1,10}`,
+    String.raw`(?<=/)credentials`,
+    String.raw`[\w.*-]{0,60}secrets?\.[\w*]{1,10}`,
+    String.raw`secrets?(?=/)`,
+    String.raw`id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?`,
+    String.raw`\.npmrc|\.netrc|\.pgpass`,
+    String.raw`[\w.*-]{1,100}\.(?:pem|p12|pfx|keystore|jks)`,
+    keyFiles ? String.raw`[\w.*-]{1,100}\.key` : String.raw`(?<=/)[\w.*-]{1,100}\.key`,
+  ];
+  return new RegExp(String.raw`(?:^|[/\s'"=*])(?:${names.join('|')})(?=$|[\s'"|;&)<>*:/]|-\d)`, 'im');
+}
+
+const SECRET_FILE = secretFile(true);
+const SECRET_FILE_IN_OUTPUT = secretFile(false);
+
+/** A command that prints the environment, where secrets often are. */
+const ENV_DUMP = /(?:^|[;&|(]\s*|\bsudo\s+)(?:printenv|env|set|export\s+-p|declare\s+-x)\s*(?:$|[|;&)>])/m;
+
+/** The path, or a command's text, names a secret file (or prints the environment). The first 64 KB are read. */
+export function namesSecretFile(text: string): boolean {
+  const t = text.slice(0, 65_536);
+  return SECRET_FILE.test(t) || ENV_DUMP.test(t);
+}
+
+/**
+ * Some output names a secret file anywhere (grep's `path:line:` and `path-line-`, a listing, a
+ * diff header): its contents may be in it, so none of it is shown. The first 64 KB are read.
+ */
+export function mentionsSecretFile(text: string): boolean {
+  return SECRET_FILE_IN_OUTPUT.test(text.slice(0, 65_536));
+}
