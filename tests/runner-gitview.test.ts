@@ -185,3 +185,35 @@ test("a diff is git's own: no textconv driver and no external diff tool", async 
   assert.ok(!JSON.stringify(v).includes('DECRYPTED-OR-EXTERNAL'));
   assert.match(file(v, 'a.enc')!.diff!, /\+cipher2/);
 });
+
+test('past 300 changed files the rest are listed without a diff, so a snapshot stays quick', async () => {
+  const { tree, snap } = task();
+  for (let i = 0; i < 320; i++) writeFileSync(join(tree, `f${String(i).padStart(3, '0')}.txt`), `${i}\n`);
+  const v = await snap();
+  assert.equal(v.files.length, 320);
+  assert.equal(v.files.filter((f) => f.diff !== null).length, 300);
+  assert.ok(v.files.slice(300).every((f) => f.diff === null && f.cut));
+  assert.equal(v.cut, true);
+});
+
+test("a slow snapshot does not hold up the run's end", async () => {
+  const { tree } = task();
+  const w = watchRun({
+    home: tmp('home'),
+    taskId: 3,
+    runId: 'r1',
+    step: 'build:1',
+    profile: 'claude',
+    model: null,
+    effort: null,
+    resumed: false,
+    title: 'x',
+    project: 'p',
+    taskUrl: 'https://desk.example/#/t/3',
+    snapshot: () => new Promise((r) => setTimeout(() => r(gitSnapshot({ worktree: tree, branch: 'pm/3-x', base: 'origin/main' })), 20_000).unref()),
+  });
+  w.started({ worktree: tree, branch: 'pm/3-x', base: 'origin/main' });
+  const began = Date.now();
+  await w.ended({ exitCode: 0, facts: { init: true, mcpConnected: true, signedOut: false, limitedUntil: null, error: null, servers: [] }, timedOut: false, gatePassed: false, sessionId: 's', logPath: '', started: true, failure: null, worktree: tree, branch: 'pm/3-x' });
+  assert.ok(Date.now() - began < 5000, `${Date.now() - began} ms`);
+});

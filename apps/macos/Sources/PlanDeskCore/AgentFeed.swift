@@ -105,9 +105,87 @@ public struct FeedTail: Sendable {
     }
     let whole = data[data.startIndex...last]
     offset += UInt64(whole.count)
+    return (Self.decode(Data(whole)), startedOver)
+  }
+
+  /// The entries of whole lines of a feed; a line that does not decode is skipped.
+  public static func decode(_ lines: Data) -> [AgentEntry] {
     let decoder = JSONDecoder.runner
-    let entries = whole.split(separator: 0x0A).compactMap { try? decoder.decode(AgentEntry.self, from: Data($0)) }
-    return (entries, startedOver)
+    return lines.split(separator: 0x0A).compactMap { try? decoder.decode(AgentEntry.self, from: Data($0)) }
+  }
+
+  public static func decode(_ lines: String) -> [AgentEntry] {
+    decode(Data(lines.utf8))
+  }
+}
+
+/// One read of the chosen run's feed at a time, and none that lands on another choice: two reads
+/// from the same place would show every entry twice.
+public struct FeedReads: Sendable {
+  public private(set) var generation = 0
+  private var reading = false
+  private var again = false
+
+  public init() {}
+
+  /// Another run was chosen: a read in flight is of the one before.
+  public mutating func chose() {
+    generation += 1
+  }
+
+  /// The generation a read may start for now; nil while one is in flight (it reads once more after).
+  public mutating func begin() -> Int? {
+    if reading {
+      again = true
+      return nil
+    }
+    reading = true
+    return generation
+  }
+
+  /// A read that began at `started` is over. `apply`: its entries are of the run chosen now.
+  /// `again`: something asked to read meanwhile, so read once more.
+  public mutating func end(_ started: Int) -> (apply: Bool, again: Bool) {
+    reading = false
+    let more = again || started != generation
+    again = false
+    return (started == generation, more)
+  }
+}
+
+/// How the activity shows an entry's text, and a run's end.
+public enum AgentText {
+  /// A text longer than this on one line folds too.
+  public static let foldAt = 300
+
+  /// The text folds under its first line: it has more lines, is long, or was cut.
+  public static func folds(_ text: String, cut: Bool) -> Bool {
+    cut || text.contains("\n") || text.count > foldAt
+  }
+
+  /// The entries that are rows: all but the run's start (its facts are the header).
+  public static func shown(_ entries: [AgentEntry]) -> [AgentEntry] {
+    entries.filter { !($0.kind == .run && $0.data.phase == "start") }
+  }
+
+  /// A run's end in words: how it ended, how long it took, why when it failed, what it cost.
+  public static func ending(_ end: AgentEntry.Fields) -> String {
+    let how =
+      switch end.outcome {
+      case "ok": "Done"
+      case "failed": "Failed"
+      case "stopped": "Stopped"
+      case "limit": "Stopped at a usage limit"
+      default: "Ended"
+      }
+    var text = how
+    // In the menu's words for a length of time, whatever the Mac's language.
+    if let ms = end.durationMS { text += " after " + MenuSummary.length(of: ms / 1000) }
+    if let detail = end.detail, !detail.isEmpty { text += ": \(detail)" }
+    var parts = [text]
+    if let cost = end.costUSD { parts.append(String(format: "$%.2f", cost)) }
+    if let tokens = end.tokens { parts.append("\(tokens.formatted(.number.locale(Locale(identifier: "en_US")))) tokens") }
+    return parts.joined(separator: " · ")
   }
 }
 
@@ -135,9 +213,12 @@ public enum AgentScroll {
   /// How far from the bottom still counts as at it, in points.
   public static let nearBottom: Double = 40
 
-  /// `scrolled`: the list's top moved (you scrolled, or it was scrolled to the end), as opposed to
-  /// growing at the bottom. A scroll decides it: following is being at the bottom. New entries do not.
-  public static func following(was: Bool, scrolled: Bool, fromBottom: Double) -> Bool {
-    scrolled ? fromBottom <= nearBottom : was
+  /// `scrolled`: the list's top moved (you scrolled, or it was scrolled to the end). Else the list
+  /// grew: by new entries (`grewByEntries`), which do not change it, or by a row you opened, which
+  /// leaves follow once the end is out of view (the next entry would pull you away from it).
+  public static func following(was: Bool, scrolled: Bool, grewByEntries: Bool, fromBottom: Double) -> Bool {
+    if scrolled { return fromBottom <= nearBottom }
+    if grewByEntries { return was }
+    return was && fromBottom <= nearBottom
   }
 }

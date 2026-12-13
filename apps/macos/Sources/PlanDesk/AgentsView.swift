@@ -132,10 +132,8 @@ private struct ActivityColumn: View {
     if run.running {
       parts.append("started \(run.startedAt.formatted(.relative(presentation: .named)))")
     } else {
+      // How long it took, and why it failed, are in its last row.
       parts.append(Outcome.words(run.outcome))
-      if let ended = run.endedAt {
-        parts.append("after \(Duration.seconds(ended.timeIntervalSince(run.startedAt)).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated, maximumUnitCount: 2)))")
-      }
     }
     return parts.joined(separator: " · ")
   }
@@ -152,7 +150,7 @@ private struct ActivityList: View {
       GeometryReader { viewport in
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(model.entries, id: \.seq) { entry in
+            ForEach(AgentText.shown(model.entries), id: \.seq) { entry in
               EntryRow(entry: entry)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 5)
@@ -176,15 +174,18 @@ private struct ActivityList: View {
         .onPreferenceChange(ContentFrame.self) { [model] frame in
           Task { @MainActor in
             let scrolled = abs(frame.minY - Scrolled.top) > 0.5
+            let grewByEntries = model.entries.count != Scrolled.count
             Scrolled.top = frame.minY
-            model.following = AgentScroll.following(was: model.following, scrolled: scrolled, fromBottom: frame.maxY - viewport.size.height)
+            Scrolled.count = model.entries.count
+            model.following = AgentScroll.following(
+              was: model.following, scrolled: scrolled, grewByEntries: grewByEntries, fromBottom: frame.maxY - viewport.size.height)
           }
         }
         .onChange(of: model.entries.count) {
           if model.following { proxy.scrollTo(Self.end, anchor: .bottom) }
         }
         .overlay(alignment: .bottomTrailing) {
-          if !model.following && !model.entries.isEmpty {
+          if !model.following && !AgentText.shown(model.entries).isEmpty {
             Button("Jump to latest") {
               model.following = true
               proxy.scrollTo(Self.end, anchor: .bottom)
@@ -193,7 +194,7 @@ private struct ActivityList: View {
           }
         }
         .overlay {
-          if model.entries.isEmpty {
+          if AgentText.shown(model.entries).isEmpty {
             Placeholder(text: running ? "Waiting for the agent's first words…" : "This run left no activity.")
           }
         }
@@ -202,9 +203,11 @@ private struct ActivityList: View {
   }
 }
 
-/// The top of the list's content when it was last measured: a change is a scroll, not new entries.
+/// The list as it was last measured: a moved top is a scroll; more entries is new entries; growth
+/// with neither is a row you opened.
 @MainActor private enum Scrolled {
   static var top: CGFloat = 0
+  static var count = 0
 }
 
 private struct ContentFrame: PreferenceKey {
@@ -249,7 +252,9 @@ private struct EntryRow: View {
         Line(icon: "⛔", label: "The hand-in check refused", text: d.text ?? "", style: .failed, mono: true)
       }
     case .run:
-      EmptyView()
+      if d.phase == "end" {
+        Line(icon: d.outcome == "ok" ? "🏁" : "⛔", text: AgentText.ending(d), style: d.outcome == "ok" ? .plain : .failed)
+      }
     }
   }
 }
@@ -265,9 +270,8 @@ private struct Line: View {
   var cut = false
 
   var body: some View {
-    let lines = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
-    let first = lines.first.map(String.init) ?? ""
-    if lines.count > 1 || cut {
+    let first = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
+    if AgentText.folds(text, cut: cut) {
       DisclosureGroup {
         Text(text + (cut ? "\n… (cut: the runner keeps 512,000 characters of one entry)" : ""))
           .font(mono ? .system(.callout, design: .monospaced) : .callout)
@@ -291,7 +295,7 @@ private struct Line: View {
         .font(mono ? .system(.callout, design: .monospaced) : .body)
         .italic(style == .thinking)
         .foregroundStyle(color)
-        .lineLimit(style == .thinking ? 3 : nil)
+        .lineLimit(3)
         .textSelection(.enabled)
     }
   }
@@ -323,7 +327,8 @@ private struct DiffView: View {
   let text: String
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
+    // Lazy: a lockfile's diff is thousands of lines, and only those in view are laid out.
+    LazyVStack(alignment: .leading, spacing: 0) {
       ForEach(Array(diffRows(text).enumerated()), id: \.offset) { _, row in
         Text(row.text.isEmpty ? " " : row.text)
           .font(.system(.caption, design: .monospaced))
@@ -421,7 +426,8 @@ private struct GitColumn: View {
   }
 
   private func files(_ git: GitSnapshot) -> some View {
-    VStack(alignment: .leading, spacing: 4) {
+    // Lazy: a large refactoring changes thousands of files.
+    LazyVStack(alignment: .leading, spacing: 4) {
       if git.files.isEmpty {
         Text("No changes against \(git.base).").font(.callout).foregroundStyle(.secondary)
       }

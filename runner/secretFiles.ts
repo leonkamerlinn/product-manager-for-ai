@@ -20,22 +20,25 @@ function secretFile(keyFiles: boolean): RegExp {
   return new RegExp(String.raw`(?:^|[/\s'"=*])(?:${names.join('|')})(?=$|[\s'"|;&)<>*:/]|-\d)`, 'im');
 }
 
+/** As much as an entry of the feed keeps (feed.ts ENTRY_MAX): all that would be shown is checked. */
+const READ_MAX = 512_000;
+
 const SECRET_FILE = secretFile(true);
 const SECRET_FILE_IN_OUTPUT = secretFile(false);
 
 /** A command that prints the environment, where secrets often are. */
 const ENV_DUMP = /(?:^|[;&|(]\s*|\bsudo\s+)(?:printenv|env|set|export\s+-p|declare\s+-x)\s*(?:$|[|;&)>])/m;
 
-/** The path, or a command's text, names a secret file (or prints the environment). The first 64 KB are read. */
+/** The path, or a command's text, names a secret file (or prints the environment). As much is read as an entry keeps. */
 export function namesSecretFile(text: string): boolean {
-  const t = text.slice(0, 65_536);
+  const t = text.slice(0, READ_MAX);
   return SECRET_FILE.test(t) || ENV_DUMP.test(t);
 }
 
 /**
  * Some output names a secret file anywhere (grep's `path:line:` and `path-line-`, a listing, a
- * diff header): its contents may be in it, so none of it is shown. The first 64 KB are read.
+ * diff header): its contents may be in it, so none of it is shown. As much is read as an entry keeps.
  */
 export function mentionsSecretFile(text: string): boolean {
-  return SECRET_FILE_IN_OUTPUT.test(text.slice(0, 65_536));
+  return SECRET_FILE_IN_OUTPUT.test(text.slice(0, READ_MAX));
 }

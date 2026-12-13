@@ -22,6 +22,9 @@ export function feedPath(home: string, taskId: number, runId: string): string {
   return join(home, 'logs', `task-${taskId}`, `${runId}.feed.jsonl`);
 }
 
+/** How long a run's end waits for its last git snapshot. */
+const END_WAIT_MS = 3000;
+
 /** The tools whose answer may mean the worktree changed. */
 const CHANGES = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Bash']);
 
@@ -135,8 +138,9 @@ export function watchRun(o: {
     async ended(outcome) {
       if (timer) clearTimeout(timer);
       timer = null;
-      if (taking) await taking;
-      await take();
+      // The last snapshot gets a few seconds; past that it is written whenever it is done, and the run's end does not wait.
+      const last = (taking ?? Promise.resolve()).then(take);
+      await Promise.race([last, new Promise<void>((r) => setTimeout(r, END_WAIT_MS).unref())]);
       write({ kind: 'run', data: { phase: 'end', outcome: outcomeOf(outcome), detail: outcome.failure, duration_ms: now() - began, cost_usd: cost, tokens } });
     },
   };

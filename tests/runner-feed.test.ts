@@ -216,3 +216,11 @@ test('a write that fails never reaches the run', async () => {
   w.event(assistant({ type: 'text', text: 'Working.' }));
   await w.ended(OUTCOME);
 });
+
+test('a secret file named past the first 64 KB of an answer or a command is still hidden', () => {
+  const s = fresh();
+  const long = 'x'.repeat(70_000);
+  entriesOf(assistant(toolUse('g', 'Grep', { pattern: 'API', path: '.', output_mode: 'content' }), toolUse('c', 'Bash', { command: `echo ${long} && cat .env` })), s);
+  const back = entriesOf(results(toolResult('g', `${'src/a.ts:1:ok\n'.repeat(12_000)}./.env:3:API_SECRET=abc`), toolResult('c', 'API_SECRET=abc')), s);
+  assert.deepEqual(back.map((e) => e.data.text), ['[a secret file: not shown]', '[a secret file: not shown]']);
+});

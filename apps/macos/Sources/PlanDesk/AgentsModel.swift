@@ -22,6 +22,7 @@ final class AgentsModel {
   private let logs: URL
   private let runningTasks: () -> Set<Int>
   @ObservationIgnored private var tail: FeedTail?
+  @ObservationIgnored private var reads = FeedReads()
   @ObservationIgnored private var gitRead: Date?
   @ObservationIgnored private var loops: [Task<Void, Never>] = []
 
@@ -103,6 +104,7 @@ final class AgentsModel {
   // MARK: Reading
 
   private func chose() {
+    reads.chose()
     entries = []
     git = nil
     gitRead = nil
@@ -115,18 +117,21 @@ final class AgentsModel {
     }
   }
 
+  /// The chosen run's new lines. One read at a time: two from the same place would show every entry twice.
   private func readFeed() async {
-    guard let before = tail else { return }
-    let chosen = selected
-    let (after, read) = await Self.read(before)
-    // Chosen another meanwhile: this reading is of the one before.
-    guard chosen == selected else { return }
-    tail = after
-    if read.startedOver {
-      entries = read.entries
-    } else if !read.entries.isEmpty {
-      entries.append(contentsOf: read.entries)
+    guard tail != nil, let started = reads.begin() else { return }
+    let (after, read) = await Self.read(tail!)
+    let end = reads.end(started)
+    // Chosen another meanwhile: this reading is of the one before, and the new choice is read next.
+    if end.apply {
+      tail = after
+      if read.startedOver {
+        entries = read.entries
+      } else if !read.entries.isEmpty {
+        entries.append(contentsOf: read.entries)
+      }
     }
+    if end.again { await readFeed() }
   }
 
   private func readGit() async {

@@ -143,10 +143,55 @@ struct AgentsTests {
 
   @Test func `the activity follows the newest entry until you scroll up, and again once you are back at the bottom`() {
     // New entries (the content grows, the top stays): following does not change.
-    #expect(AgentScroll.following(was: true, scrolled: false, fromBottom: 500))
-    #expect(!AgentScroll.following(was: false, scrolled: false, fromBottom: 0))
+    #expect(AgentScroll.following(was: true, scrolled: false, grewByEntries: true, fromBottom: 500))
+    #expect(!AgentScroll.following(was: false, scrolled: false, grewByEntries: true, fromBottom: 0))
     // A scroll: following is whether it ended at the bottom.
-    #expect(!AgentScroll.following(was: true, scrolled: true, fromBottom: 300))
-    #expect(AgentScroll.following(was: false, scrolled: true, fromBottom: 30))
+    #expect(!AgentScroll.following(was: true, scrolled: true, grewByEntries: false, fromBottom: 300))
+    #expect(AgentScroll.following(was: false, scrolled: true, grewByEntries: false, fromBottom: 30))
+  }
+
+  @Test func `one read of the feed at a time, and none that lands on another choice`() {
+    var reads = FeedReads()
+    let first = reads.begin()
+    #expect(first == 0)
+    #expect(reads.begin() == nil, "a read is in flight: none starts beside it")
+    reads.chose()
+    let ended = reads.end(first!)
+    #expect(!ended.apply, "it was of the run chosen before")
+    #expect(ended.again, "one more read for the new choice")
+    let second = reads.begin()
+    #expect(second == 1)
+    #expect(reads.end(second!) == (apply: true, again: false))
+  }
+
+  @Test func `a long text folds even on one line`() {
+    #expect(!AgentText.folds("short", cut: false))
+    #expect(AgentText.folds("one\ntwo", cut: false))
+    #expect(AgentText.folds(String(repeating: "x", count: 400), cut: false))
+    #expect(AgentText.folds("x", cut: true))
+  }
+
+  @Test func `a run's end says how it went and why`() throws {
+    let entries = FeedTail.decode(#"{"seq":9,"at":"2026-12-13T11:00:00.000Z","kind":"run","data":{"phase":"end","outcome":"failed","detail":"The claude CLI ended early (exit code 1).","duration_ms":125000,"cost_usd":0.4213,"tokens":52000}}"#)
+    let end = try #require(entries.first)
+    #expect(AgentText.ending(end.data) == "Failed after 2 min: The claude CLI ended early (exit code 1). · $0.42 · 52,000 tokens")
+    var ok = end.data
+    ok.outcome = "ok"
+    ok.detail = nil
+    ok.costUSD = nil
+    ok.tokens = nil
+    #expect(AgentText.ending(ok) == "Done after 2 min")
+    // Only the start: nothing to show yet.
+    let start = FeedTail.decode(#"{"seq":1,"at":"2026-12-13T10:00:00.000Z","kind":"run","data":{"phase":"start","step":"claim"}}"#)
+    #expect(AgentText.shown(start).isEmpty)
+    #expect(AgentText.shown(start + entries).count == 1)
+  }
+
+  @Test func `opening an output leaves follow when the end is no longer in view`() {
+    // The content grew with no new entry (you opened a row): follow only while the end is still near.
+    #expect(!AgentScroll.following(was: true, scrolled: false, grewByEntries: false, fromBottom: 400))
+    #expect(AgentScroll.following(was: true, scrolled: false, grewByEntries: false, fromBottom: 10))
+    // New entries: following does not change.
+    #expect(AgentScroll.following(was: true, scrolled: false, grewByEntries: true, fromBottom: 400))
   }
 }

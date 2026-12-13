@@ -39,6 +39,8 @@ export interface GitView {
 
 const TIMEOUT_MS = 30_000;
 const MAX_FILES = 5000;
+/** Diffs asked for in one snapshot: each is a git of its own (about 7 ms), and the rest are listed only. */
+const MAX_DIFFS = 300;
 /** git's own diff: never a textconv driver (it may decrypt) nor an external diff tool. */
 const DIFF = ['diff', '--no-renames', '--no-color', '--no-textconv', '--no-ext-diff'];
 
@@ -66,6 +68,8 @@ function head(worktree: string, path: string, max: number): { text: string; bina
   const full = join(worktree, path);
   const st = lstatSync(full);
   if (!st.isFile() || !realpathSync(full).startsWith(realpathSync(worktree) + sep)) return null;
+  // Too large to show: its size is enough, and nothing is read.
+  if (st.size >= max) return { text: '', binary: false, size: st.size };
   const fd = openSync(full, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const buf = Buffer.alloc(Math.min(st.size, max));
@@ -138,13 +142,15 @@ export async function gitSnapshot(o: {
 
   const untrackedSet = new Set(untracked);
   let spent = 0;
+  let asked = 0;
   for (const f of files) {
     if (f.binary || namesSecretFile(`/${f.path}`)) continue;
     // Past the budget no more diffs are asked for: a thousand files must not mean a thousand gits.
-    if (spent >= total) {
+    if (spent >= total || asked >= MAX_DIFFS) {
       f.cut = true;
       continue;
     }
+    asked++;
     try {
       let diff: string;
       if (untrackedSet.has(f.path)) {
