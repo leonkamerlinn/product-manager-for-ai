@@ -17,6 +17,8 @@ type Entry = Omit<AgentEntryIn, 'seq' | 'at'>;
 
 const LIMIT = { thinking: 4096, text: 8192, summary: 4096, diff: 16 * 1024, result: 2048, resultLines: 40 } as const;
 const EDITS = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit']);
+/** Tools whose summary is only a path or a pattern. */
+const PATH_ONLY = new Set(['Read', 'Glob', 'Grep']);
 
 /** Cut first (cleaning a megabyte is slow), then cleaned, then cut again: a blanked value can be longer than the secret. */
 const clean = (text: string, max: number) => redact(text.slice(0, max)).slice(0, max);
@@ -103,8 +105,11 @@ export function entriesOf(event: Record<string, unknown>, state: FeedState): Ent
         const named = [summary, ...['file_path', 'path', 'notebook_path', 'glob', 'pattern'].map((k) => str(input[k]))];
         const secret = named.some((t) => t && namesSecretFile(t));
         if (secret) (state.secret ??= new Set()).add(id);
-        // A command that names a secret file may carry what it writes there (a heredoc, an echo): only its program is shown.
-        const shown = secret && name === 'Bash' ? `${summary.trim().split(/\s+/)[0]} … (names a secret file: the rest is not sent)` : summary;
+        // A call that names a secret file may carry what it writes there (a heredoc, an echo, a tool's
+        // `content`): only its program, or the path it names, is shown. A read's or a search's summary
+        // is its path or pattern, and stays.
+        const path = ['file_path', 'path', 'notebook_path'].map((k) => str(input[k])).find(Boolean) ?? '';
+        const shown = !secret || PATH_ONLY.has(name) ? summary : `${name === 'Bash' ? summary.trim().split(/\s+/)[0] : path} … (names a secret file: the rest is not sent)`;
         out.push(EDITS.has(name) ? editOf(id, name, input) : { kind: 'tool', data: { id, name, summary: clean(shown, LIMIT.summary) } });
       }
     }

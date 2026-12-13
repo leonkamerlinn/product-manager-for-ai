@@ -299,3 +299,14 @@ test('feedSender counts bytes, sends at most 2000 entries a call, and drops a ba
   assert.equal(strict.dropped(), 1);
   await strict.close();
 });
+
+test("a tool that names a secret file shows its name and that file, never its input", () => {
+  const s = fresh();
+  const [e] = entriesOf(assistant(toolUse('m1', 'mcp__fs__write_file', { path: '/w/.env', content: 'DB_URL=postgres://u@h/db\nSIGNING=7c1e9d0b' })), s);
+  const summary = e.data.summary as string;
+  assert.ok(!/7c1e9d0b|postgres/.test(summary), summary);
+  assert.match(summary, /secret file/);
+  // A read keeps showing the path it read.
+  const [r] = entriesOf(assistant(toolUse('m2', 'Read', { file_path: '/w/.env' })), s);
+  assert.equal(r.data.summary, '/w/.env');
+});
