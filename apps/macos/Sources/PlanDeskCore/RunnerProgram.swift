@@ -12,6 +12,10 @@ public enum RunnerCommand: Equatable, Sendable {
   /// Changes settings: `patch` is a JSON merge patch (`SettingsDraft.patch(from:)` makes it).
   case set(patch: String)
   case remove(project: String)
+  /// Names for a new project from its description (a file), as JSON.
+  case names(descriptionFile: String)
+  /// A new project in a new or empty folder, then served; the description is a file, or none.
+  case newProject(path: String, descriptionFile: String?)
 
   var arguments: [String] {
     switch self {
@@ -22,6 +26,8 @@ public enum RunnerCommand: Equatable, Sendable {
     case .config: ["config"]
     case .set(let patch): ["set", "--json", patch]
     case .remove(let project): ["remove", project]
+    case .names(let file): ["names", "--description", file]
+    case .newProject(let path, let file): ["new", path] + (file.map { ["--description", $0] } ?? [])
     }
   }
 
@@ -29,8 +35,8 @@ public enum RunnerCommand: Equatable, Sendable {
   /// command to end, and none waits for it.
   public var changesNothing: Bool {
     switch self {
-    case .config: true
-    case .login, .add, .install, .uninstall, .set, .remove: false
+    case .config, .names: true
+    case .login, .add, .install, .uninstall, .set, .remove, .newProject: false
     }
   }
 
@@ -39,12 +45,12 @@ public enum RunnerCommand: Equatable, Sendable {
     let said = lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
     return switch self {
     // `add` and `remove` say what they did first; `login` ends with whom it signed in to.
-    case .add, .remove: said.first ?? "Done."
+    case .add, .remove, .newProject: said.first ?? "Done."
     case .login: said.last ?? "Done."
     case .install: "The runner starts at login, and runs now."
     case .uninstall: "The runner no longer starts at login."
     case .set: "Saved."
-    case .config: "Done."
+    case .config, .names: "Done."
     }
   }
 }

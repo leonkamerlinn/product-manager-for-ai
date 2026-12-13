@@ -233,8 +233,9 @@ apps/macos/scripts/bundle.sh
 open apps/macos/build/PlanDesk.app
 ```
 
-It needs Swift 6.2 or later (Xcode, or the command line tools). Its menu has **Open Plan desk**, **Pause** and **Resume**, **Sign in…**, **Add repository…**, **Agents…** (⌘⇧A), **Settings…**, **Maximum tasks at once** (1 to 8), **Start at login** and **Quit**.
+It needs Swift 6.2 or later (Xcode, or the command line tools). Its menu has **Open Plan desk**, **Pause** and **Resume**, **Sign in…**, **New project…**, **Add repository…**, **Agents…** (⌘⇧A), **Settings…**, **Maximum tasks at once** (1 to 8), **Start at login** and **Quit**.
 
+- **New project…** makes a project from scratch: describe it, press **Suggest names** for five names from Claude (Haiku, on the default account, a few seconds), pick one or type your own, and **Create**. It makes the folder (in the folder most of your repositories are in, or one you choose, remembered), a git repository on `main` with `README.md` and your description as `PROMPT.md` in its first commit, and the runner serves it at once. It has no GitHub remote: its work stays on branches until you add one. The window is also in **Settings…** beside **Add repository…**.
 - **Agents…** opens a window with the runner's runs on the left (running first, then the newest), the chosen run's activity in the middle (thinking, messages, reads, edits with their diff, commands with their whole output, the hand-in check) and its task's git state on the right (branch against the default branch, commits, changed files with their diff), with buttons that open the task's folder in Finder, Cursor or VS Code, or Terminal, and the task in Plan desk. A running task in the menu opens it at that run. See [Watching a run](#watching-a-run).
 
 - **It never talks to Plan desk.** It reads `status.json`, changes `paused` and `max_active_tasks` in `config.json` (every other line of the file stays as it is), and runs the runner's own commands for the rest: `login`, `add`, `install`, `uninstall`, and for the settings window `config`, `set` and `remove`. So the window and a terminal follow the same rules and say the same sentences.

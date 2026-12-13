@@ -32,6 +32,19 @@ public struct RunnerConfig: Decodable, Equatable, Sendable {
   }
 }
 
+/// The folders of the repositories the runner serves, from `config.json`: where a new project
+/// goes by default. A file that is missing or cannot be read has none.
+extension ConfigStore {
+  public func repositoryFolders() -> [String] {
+    struct Repos: Decodable {
+      struct Repo: Decodable { var path: String }
+      var repos: [String: Repo]?
+    }
+    guard let data = try? Data(contentsOf: home.appending(path: "config.json")), let read = try? JSONDecoder().decode(Repos.self, from: data) else { return [] }
+    return (read.repos ?? [:]).values.map(\.path).sorted()
+  }
+}
+
 public enum ConfigError: Error, Equatable, LocalizedError {
   /// The file is there and is not a JSON object the app can change one value of.
   case unreadable(file: String)

@@ -29,6 +29,12 @@ private let written = """
     #expect(store.read() == RunnerConfig(server: "https://plan.example.com", maxActiveTasks: 3, paused: false))
   }
 
+  @Test func `reads the folders of the repositories the runner serves`() throws {
+    #expect(store.repositoryFolders() == [], "no file")
+    try home.write(written, to: "config.json")
+    #expect(store.repositoryFolders() == ["/Users/me/alpha"])
+  }
+
   @Test func `pausing rewrites only paused and keeps unknown keys`() throws {
     try home.write(written, to: "config.json")
     let file = { try FileManager.default.attributesOfItem(atPath: home.file("config.json").path)[.systemFileNumber] as? Int }

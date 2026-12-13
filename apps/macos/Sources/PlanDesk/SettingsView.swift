@@ -126,8 +126,11 @@ struct SettingsView: View {
       }
     }
     Section {
-      Button("Add repository…") { addRepository() }
-        .disabled(app.busy)
+      HStack {
+        Button("Add repository…") { addRepository() }
+          .disabled(app.busy)
+        Button("New project…") { app.openNewProject() }
+      }
     } header: {
       if draft.repositories.isEmpty { Text("Repositories") }
     }

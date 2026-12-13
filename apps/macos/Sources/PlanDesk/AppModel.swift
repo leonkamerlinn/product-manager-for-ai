@@ -25,6 +25,7 @@ final class AppModel {
   /// Made when it is first opened, and kept.
   @ObservationIgnored private var settings: SettingsWindow?
   @ObservationIgnored private var agents: AgentsWindow?
+  @ObservationIgnored private var newProject: NewProjectWindow?
 
   init() {
     let info = (Bundle.main.infoDictionary ?? [:]).compactMapValues { $0 as? String }
@@ -77,6 +78,14 @@ final class AppModel {
   func openSettings() {
     let window = settings ?? SettingsWindow(app: self)
     settings = window
+    window.show()
+  }
+
+  /// The New project window: a folder with git, README.md and PROMPT.md, served by the runner.
+  func openNewProject() {
+    let served = configStore.repositoryFolders()
+    let window = newProject ?? NewProjectWindow(app: self, location: NewProjectWindow.location(served: served))
+    newProject = window
     window.show()
   }
 
@@ -153,7 +162,7 @@ final class AppModel {
       return try await launchd.load()
     case .uninstall:
       return try await launchd.unload()
-    case .login, .add, .config, .set, .remove:
+    case .login, .add, .config, .set, .remove, .names, .newProject:
       guard let program else { throw CommandFailed.noProgram }
       return try await program.run(command)
     }

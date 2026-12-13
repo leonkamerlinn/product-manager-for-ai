@@ -60,6 +60,12 @@ import Testing
     #expect(runner.arguments(for: .config) == start + ["config"])
     #expect(runner.arguments(for: .set(patch: #"{"paused":true}"#)) == start + ["set", "--json", #"{"paused":true}"#])
     #expect(runner.arguments(for: .remove(project: "my shop")) == start + ["remove", "my shop"])
+    #expect(runner.arguments(for: .names(descriptionFile: "/tmp/d.txt")) == start + ["names", "--description", "/tmp/d.txt"])
+    #expect(runner.arguments(for: .newProject(path: "/Users/me/Leon/macro", descriptionFile: "/tmp/d.txt")) == start + ["new", "/Users/me/Leon/macro", "--description", "/tmp/d.txt"])
+    #expect(runner.arguments(for: .newProject(path: "/Users/me/Leon/macro", descriptionFile: nil)) == start + ["new", "/Users/me/Leon/macro"])
+    #expect(RunnerCommand.names(descriptionFile: "x").changesNothing)
+    #expect(!RunnerCommand.newProject(path: "x", descriptionFile: nil).changesNothing)
+    #expect(RunnerCommand.newProject(path: "x", descriptionFile: nil).summary(of: ["Created /x: a git repository.", "Added \"x\" (/x)."]) == "Created /x: a git repository.")
   }
 
   @Test func `a command runs with the PATH and the folder the runner has, and gives what it printed`() async throws {

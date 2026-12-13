@@ -36,6 +36,7 @@ struct MenuContent: View {
     Button(model.config.paused ? "Resume" : "Pause") { model.setPaused(!model.config.paused) }
     Button("Sign in…") { model.signIn() }
       .disabled(!model.canStartCommand)
+    Button("New project…") { model.openNewProject() }
     Button("Add repository…") { model.addRepository() }
       .disabled(!model.canStartCommand)
     Button("Agents…") { model.openAgents() }
