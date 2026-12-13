@@ -50,16 +50,19 @@ const DIFF = ['diff', '--no-renames', '--no-color', '--no-textconv', '--no-ext-d
  */
 const SAFE = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.pager=cat', '-c', 'diff.external=', '-c', 'core.sshCommand=false'];
 
-function git(cwd: string, args: string[]): Promise<string> {
+/** Git's empty tree: attributes are read from it, not from the worktree's `.gitattributes`. */
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+
+function git(cwd: string, args: string[], more: string[] = []): Promise<string> {
   return new Promise((done, fail) => {
     execFile(
       'git',
-      [...SAFE, ...args],
+      [...SAFE, ...more, ...args],
       {
         cwd,
         timeout: TIMEOUT_MS,
         maxBuffer: 32 * 1024 * 1024,
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1', GIT_PAGER: 'cat', LC_ALL: 'C' },
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1', GIT_PAGER: 'cat', GIT_ATTR_SOURCE: EMPTY_TREE, LC_ALL: 'C' },
       },
       (error, stdout) => (error ? fail(error) : done(stdout)),
     );
@@ -100,7 +103,12 @@ export async function gitSnapshot(o: {
 }): Promise<GitView> {
   const perFile = o.perFile ?? 1_000_000;
   const total = o.total ?? 8_000_000;
-  const g = (args: string[]) => git(o.worktree, args);
+  // Every filter driver the config names (an included file's too) is switched off: a filter runs a
+  // command on each file git reads, and the agent can write the worktree's config and attributes.
+  const named = await git(o.worktree, ['config', '--name-only', '--get-regexp', '^filter\\.']).catch(() => '');
+  const drivers = new Set(named.split('\n').map((k) => /^filter\.(.+)\.[^.]+$/.exec(k.trim())?.[1]).filter((n): n is string => !!n));
+  const off = [...drivers].flatMap((d) => ['-c', `filter.${d}.clean=cat`, '-c', `filter.${d}.smudge=cat`, '-c', `filter.${d}.process=`, '-c', `filter.${d}.required=false`]);
+  const g = (args: string[]) => git(o.worktree, args, off);
   const mergeBase = (await g(['merge-base', o.base, 'HEAD'])).trim();
   const [behind, ahead] = (await g(['rev-list', '--left-right', '--count', `${o.base}...HEAD`])).trim().split(/\s+/).map(Number);
   const commits = (await g(['log', '-n', '30', '-z', '--format=%H%x1f%s%x1f%cI', `${o.base}..HEAD`]))

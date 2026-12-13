@@ -230,3 +230,22 @@ test("a snapshot runs none of the worktree's own commands (fsmonitor, hooks, pag
   await snap();
   assert.equal(existsSync(join(marks, 'ran')), false);
 });
+
+test("a snapshot runs no filter driver the worktree's config or attributes name, an included config's too", async () => {
+  const { repo, tree, snap } = task();
+  const marks = tmp('marks');
+  const tool = join(tmp('tools'), 'filter.sh');
+  writeFileSync(tool, `#!/bin/sh\necho ran >> '${marks}/ran'\ncat\n`);
+  chmodSync(tool, 0o755);
+  sh(repo, 'config', 'filter.evil.clean', tool);
+  sh(repo, 'config', 'filter.evil.process', tool);
+  const included = join(tmp('inc'), 'more.cfg');
+  writeFileSync(included, `[filter "other"]\n\tclean = ${tool}\n`);
+  sh(repo, 'config', 'include.path', included);
+  writeFileSync(join(tree, '.gitattributes'), '*.txt filter=evil\n*.md filter=other\n');
+  writeFileSync(join(tree, 'a.txt'), 'a\n');
+  writeFileSync(join(tree, 'b.md'), 'b\n');
+  const v = await snap();
+  assert.ok(v.files.some((f) => f.path === 'a.txt'));
+  assert.equal(existsSync(join(marks, 'ran')), false);
+});
