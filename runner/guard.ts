@@ -89,6 +89,7 @@ const MERGE = `Merging is the owner's to do: the runner refuses "gh pr merge" an
 const SKIPS = `This push would skip the runner's check of what is pushed (--no-verify, or another hooks setting). Push your task's branch with a plain git push. ${HAND_IN}`;
 
 const GUARDED = `The runner's guard settings (PLANDESK_TASK_BRANCH, PLANDESK_TASK_ORIGIN, PLANDESK_HOOKS) are not for an agent to change. ${HAND_IN}`;
+const ALIAS = `gh's aliases are the owner's: an agent does not set or import them. ${HAND_IN}`;
 const REFS = `Moving a branch through GitHub's API is a push the runner does not check. Push your task's branch with a plain git push. ${HAND_IN}`;
 
 /**
@@ -105,6 +106,8 @@ export function commandVerdict(command: string): string | null {
     // `merge` as gh's subcommand (flags may come between), not the word in a title or a body. Quotes
     // and backslashes go first, as the shell takes them away: gh pr "merge" is gh pr merge.
     const bare = part.replace(/["'\\]/g, '');
+    // An alias could merge under another name, and gh's aliases are the owner's.
+    if (/\bgh\s+alias\s+(?:set|import)\b/.test(bare)) return ALIAS;
     if (/\bgh\s+(?:-{1,2}[\w-]+(?:[= ]\S+)?\s+)*pr\s+(?:-{1,2}[\w-]+(?:[= ]\S+)?\s+)*merge\b/.test(bare)) return MERGE;
     const api = /\bgh\s+api\b/.test(part) || (/\bcurl\b/.test(part) && /github/i.test(part));
     if (!api) continue;

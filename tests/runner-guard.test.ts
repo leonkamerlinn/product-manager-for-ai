@@ -156,3 +156,8 @@ test("the runner's own documented variables may be set; the guard's may not", ()
   assert.equal(commandVerdict('PLANDESK_CAFFEINATE=0 npm run runner -- run'), null);
   for (const c of ['PLANDESK_TASK_BRANCH=main git push origin main', 'export PLANDESK_TASK_ORIGIN=', 'unset PLANDESK_HOOKS']) assert.ok(commandVerdict(c), c);
 });
+
+test("an agent does not change gh's aliases (an alias could merge under another name)", () => {
+  for (const c of ["gh alias set mm 'pr merge'", 'gh alias import aliases.yml', 'echo x && gh alias set --shell m "gh pr merge"']) assert.ok(commandVerdict(c), c);
+  assert.equal(commandVerdict('gh alias list'), null);
+});
