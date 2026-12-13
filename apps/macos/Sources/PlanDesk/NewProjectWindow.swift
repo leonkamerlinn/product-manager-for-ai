@@ -37,7 +37,8 @@ final class NewProjectWindow: NSObject {
         model: model,
         chooseLocation: { [weak self] in self?.chooseLocation() },
         close: { [weak window] in window?.close() },
-        showInFinder: { [weak self] in self?.showCreated() }))
+        showInFinder: { [weak self] in self?.showCreated() },
+        created: { [weak app] in app?.projectCreated() }))
     window.contentMinSize = NSSize(width: 460, height: 420)
     window.center()
   }
@@ -75,6 +76,7 @@ private struct NewProjectView: View {
   let chooseLocation: () -> Void
   let close: () -> Void
   let showInFinder: () -> Void
+  let created: () -> Void
 
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
@@ -142,7 +144,9 @@ private struct NewProjectView: View {
         Spacer()
         Button("Close", action: close)
           .keyboardShortcut(.cancelAction)
-        Button(model.creating ? "Creating…" : "Create") { Task { await model.create() } }
+        Button(model.creating ? "Creating…" : "Create") {
+          Task { if await model.create() { created() } }
+        }
           .keyboardShortcut(.defaultAction)
           .disabled(!model.canCreate)
       }

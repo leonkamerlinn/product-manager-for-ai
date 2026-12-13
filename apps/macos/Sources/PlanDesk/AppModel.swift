@@ -89,6 +89,11 @@ final class AppModel {
     window.show()
   }
 
+  /// A project was made: the settings window's list of repositories has it at once.
+  func projectCreated() {
+    settings?.reload()
+  }
+
   /// The Agents window, at the task's newest run when one is named.
   func openAgents(task: Int? = nil) {
     let window = agents ?? AgentsWindow(app: self, logs: statusStore.home.appending(path: "logs"))

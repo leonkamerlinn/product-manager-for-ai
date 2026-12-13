@@ -8,13 +8,20 @@ import Observation
 public final class NewProjectModel {
   /// What the project is: becomes PROMPT.md, and the README's text.
   public var description = "" {
-    didSet { if description != oldValue { problem = nil } }
+    didSet {
+      guard description != oldValue else { return }
+      problem = nil
+      // Names asked for before are of another description.
+      asking += 1
+    }
   }
   public var name = "" {
     didSet { if name != oldValue { problem = nil } }
   }
   /// Where the project's folder goes.
-  public var location: URL
+  public var location: URL {
+    didSet { if location != oldValue { problem = nil } }
+  }
   public private(set) var suggestions: [String] = []
   public private(set) var suggesting = false
   public private(set) var creating = false
@@ -26,6 +33,8 @@ public final class NewProjectModel {
   public private(set) var lastCreated: String?
 
   private let run: @MainActor (RunnerCommand) async throws -> [String]
+  /// Counts what makes names asked for stale: another description, a project made.
+  @ObservationIgnored private var asking = 0
 
   /// `run` runs one command of the runner and gives the lines it printed.
   public init(location: URL, run: @escaping @MainActor (RunnerCommand) async throws -> [String]) {
@@ -66,7 +75,10 @@ public final class NewProjectModel {
     do {
       let file = try write(description)
       defer { try? FileManager.default.removeItem(at: file) }
+      let asked = asking
       let lines = try await run(.names(descriptionFile: file.path))
+      // Made meanwhile, or described otherwise: these names are not for what the form holds now.
+      guard asked == asking else { return }
       let names = Self.names(in: lines)
       guard !names.isEmpty else { throw CommandFailed(message: "Claude suggested no names. Try again, or type one.") }
       suggestions = names
@@ -96,6 +108,7 @@ public final class NewProjectModel {
       name = ""
       suggestions = []
       problem = nil
+      asking += 1
       return true
     } catch {
       problem = error.localizedDescription

@@ -29,6 +29,11 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     window.delegate = self
   }
 
+  /// Reads the settings again: a repository came or went elsewhere (New project).
+  func reload() {
+    Task { await model.refresh() }
+  }
+
   func show() {
     Task { await model.refresh() }
     // Without a Dock icon the app is not in front by itself, and the window would open behind.

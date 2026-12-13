@@ -3,10 +3,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadConfig, saveConfig, defaultConfig } from '../runner/config.ts';
-import { folderNames } from '../runner/projects.ts';
+import { folderNames, suggestNames } from '../runner/projects.ts';
 import { isolateGit, sh, tmp } from './support/git.ts';
 import { fakeClaudeCommand } from './support/runner.ts';
 
@@ -117,5 +117,48 @@ test('names asks the default account for names and prints them as JSON', async (
 
   const failing = await run(home, ['names', '--description', brief], { FAKE_CLAUDE: JSON.stringify({ mode: 'auth' }) });
   assert.equal(failing.code, 1);
-  assert.match(failing.err, /names/i);
+  assert.match(failing.err, /Failed to authenticate/);
+  assert.equal(failing.err.trim().split('\n').length, 1, 'one line');
+});
+
+test('a first commit git refuses leaves nothing behind, says why in one line, and can be tried again', async () => {
+  const home = tmp('home');
+  const parent = tmp('projects');
+  const noIdentity = { GIT_AUTHOR_NAME: '', GIT_AUTHOR_EMAIL: '', GIT_COMMITTER_NAME: '', GIT_COMMITTER_EMAIL: '' };
+  const res = await run(home, ['new', join(parent, 'fresh')], noIdentity);
+  assert.equal(res.code, 1);
+  assert.match(res.err, /first commit/);
+  assert.equal(res.err.trim().split('\n').length, 1, res.err);
+  assert.equal(existsSync(join(parent, 'fresh')), false, 'the folder it made is gone');
+  assert.equal(loadConfig(home).repos['fresh'], undefined);
+
+  mkdirSync(join(parent, 'kept'));
+  assert.equal((await run(home, ['new', join(parent, 'kept')], noIdentity)).code, 1);
+  assert.deepEqual(readdirSync(join(parent, 'kept')), [], 'an empty folder that was there is empty again');
+  assert.equal((await run(home, ['new', join(parent, 'kept')])).code, 0, 'and can be tried again');
+});
+
+test('folderNames keeps names only: not a sentence, an intro, a gloss, and folds accents', () => {
+  assert.deepEqual(folderNames('Here are 5 names:\nmacro-compass\nI need more details.\n- **econ-pulse** – points the way\nrate-watch, jobs-lens'), ['macro-compass', 'econ-pulse', 'rate-watch', 'jobs-lens']);
+  assert.deepEqual(folderNames('Café Économie\nčista-ekonomija\nđak (a pupil)'), ['cafe-economie', 'cista-ekonomija', 'djak']);
+});
+
+test('suggestNames says plainly when the CLI is slow or missing, runs in a neutral folder, and caps the description', async () => {
+  const bin = tmp('bin');
+  const record = join(bin, 'starts.jsonl');
+  const driver = { ...defaultConfig().drivers.claude, command: fakeClaudeCommand(bin) };
+  const before = process.env.FAKE_CLAUDE;
+  try {
+    process.env.FAKE_CLAUDE = JSON.stringify({ mode: 'hang' });
+    await assert.rejects(suggestNames(driver, 'A dashboard that explains the economy.', { timeoutMs: 1500 }), (e: Error) => /took longer than/.test(e.message) && !e.message.includes('dashboard'));
+    await assert.rejects(suggestNames({ ...driver, command: join(bin, 'no-such-claude') }, 'x'), /is not installed/);
+    process.env.FAKE_CLAUDE = JSON.stringify({ mode: 'names', record, said: 'one-name' });
+    assert.deepEqual(await suggestNames(driver, 'x'.repeat(2_000_000)), ['one-name']);
+    const [started] = readFileSync(record, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.notEqual(started.cwd, process.cwd(), 'not where the command was started');
+    assert.ok(started.args[started.args.indexOf('-p') + 1].length < 20_000, 'the description is capped');
+  } finally {
+    if (before === undefined) delete process.env.FAKE_CLAUDE;
+    else process.env.FAKE_CLAUDE = before;
+  }
 });

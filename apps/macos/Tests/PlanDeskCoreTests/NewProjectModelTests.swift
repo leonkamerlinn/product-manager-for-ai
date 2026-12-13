@@ -107,4 +107,42 @@ import Testing
     #expect(m.name == "full" && m.description == "kept")
     #expect(m.created == nil)
   }
+
+  @Test func `an answer that comes after the project was made, or after the description changed, is dropped`() async {
+    var pending: CheckedContinuation<Void, Never>?
+    let m = NewProjectModel(location: URL(filePath: "/Users/me/Leon")) { command in
+      if case .names = command {
+        await withCheckedContinuation { pending = $0 }
+        return [#"{"names":["old-idea"]}"#]
+      }
+      return ["Created /Users/me/Leon/typed."]
+    }
+    m.description = "first idea"
+    let asked = Task { await m.suggest() }
+    while pending == nil { await Task.yield() }
+    m.name = "typed"
+    #expect(await m.create())
+    pending?.resume()
+    await asked.value
+    #expect(m.name.isEmpty && m.suggestions.isEmpty, "the form stays empty for the next project")
+
+    pending = nil
+    m.description = "second idea"
+    let again = Task { await m.suggest() }
+    while pending == nil { await Task.yield() }
+    m.description = "a different idea"
+    pending?.resume()
+    await again.value
+    #expect(m.suggestions.isEmpty && m.name.isEmpty, "names of another description are not shown")
+  }
+
+  @Test func `choosing another folder clears the sentence about the last one`() async {
+    let m = model()
+    m.name = "x"
+    failure = CommandFailed(message: "The folder /Users/me/Leon is not there.")
+    await m.create()
+    #expect(m.problem != nil)
+    m.location = URL(filePath: "/Users/me/code")
+    #expect(m.problem == nil)
+  }
 }
