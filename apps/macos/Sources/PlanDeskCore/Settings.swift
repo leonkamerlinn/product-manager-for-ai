@@ -141,8 +141,7 @@ public enum ToolServers: Equatable, Sendable {
   /// The value of `mcp_servers` in a patch.
   var patchValue: Any {
     switch self {
-    case .all: NSNull()
-    case .planDeskOnly: [String]()
+    case .all, .planDeskOnly: NSNull()
     case .these(let names): names
     }
   }
@@ -233,9 +232,9 @@ public struct SettingsDraft: Equatable, Sendable {
       var fields: [String: Any] = [:]
       if account.permissionMode != was.permissionMode { fields["permission_mode"] = account.permissionMode }
       if account.toolServers != was.toolServers {
-        // The list says it all: the older switch goes off with it.
+        // Plan desk only is the strict switch (Plan desk's server by its address); a list is by server name.
         fields["mcp_servers"] = account.toolServers.patchValue
-        fields["strict_mcp"] = false
+        fields["strict_mcp"] = account.toolServers == .planDeskOnly
       }
       if !fields.isEmpty { drivers[account.name] = fields }
     }

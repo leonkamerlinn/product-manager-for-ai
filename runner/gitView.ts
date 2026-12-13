@@ -44,16 +44,22 @@ const MAX_DIFFS = 300;
 /** git's own diff: never a textconv driver (it may decrypt) nor an external diff tool. */
 const DIFF = ['diff', '--no-renames', '--no-color', '--no-textconv', '--no-ext-diff'];
 
+/**
+ * The worktree's own settings that would run a command are switched off: the agent can write the
+ * worktree's config, and a snapshot runs outside its session.
+ */
+const SAFE = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.pager=cat', '-c', 'diff.external=', '-c', 'core.sshCommand=false'];
+
 function git(cwd: string, args: string[]): Promise<string> {
   return new Promise((done, fail) => {
     execFile(
       'git',
-      args,
+      [...SAFE, ...args],
       {
         cwd,
         timeout: TIMEOUT_MS,
         maxBuffer: 32 * 1024 * 1024,
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1', LC_ALL: 'C' },
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1', GIT_PAGER: 'cat', LC_ALL: 'C' },
       },
       (error, stdout) => (error ? fail(error) : done(stdout)),
     );

@@ -166,13 +166,14 @@ extension SettingsDraft {
     #expect(SettingsDraft(plain).account("claude")?.toolServers == .planDeskOnly)
 
     for (choice, sent) in [
-      (ToolServers.all, #""mcp_servers":null"#),
-      (.planDeskOnly, #""mcp_servers":[]"#),
-      (.these(["playwright", "cloudflare"]), #""mcp_servers":["playwright","cloudflare"]"#),
+      (ToolServers.all, #""mcp_servers":null,"strict_mcp":false"#),
+      // Plan desk only is the strict switch: only Plan desk's server, by its address, not a list of names.
+      (.planDeskOnly, #""mcp_servers":null,"strict_mcp":true"#),
+      (.these(["playwright", "cloudflare"]), #""mcp_servers":["playwright","cloudflare"],"strict_mcp":false"#),
     ] {
       var draft = loaded
       try draft.account("claude") { $0.toolServers = choice }
-      #expect(draft.patch(from: loaded) == #"{"drivers":{"claude":{"# + sent + #","strict_mcp":false}}}"#)
+      #expect(draft.patch(from: loaded) == #"{"drivers":{"claude":{"# + sent + #"}}}"#)
     }
     // The tick boxes: every name seen and every name listed, but not Plan desk's own, which always loads.
     var account = try #require(loaded.account("claude2"))

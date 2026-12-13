@@ -161,3 +161,9 @@ test("an agent does not change gh's aliases (an alias could merge under another 
   for (const c of ["gh alias set mm 'pr merge'", 'gh alias import aliases.yml', 'echo x && gh alias set --shell m "gh pr merge"']) assert.ok(commandVerdict(c), c);
   assert.equal(commandVerdict('gh alias list'), null);
 });
+
+test("a push that changes git's hooks setting is refused in any letter case, or by --config-env", () => {
+  for (const c of ['git -c core.HooksPath=/dev/null push origin main', 'git -c CORE.HOOKSPATH=/x push', 'git --config-env=core.hooksPath=X push origin main', 'git push --NO-VERIFY origin main'])
+    assert.ok(commandVerdict(c), c);
+  assert.equal(commandVerdict('git -c user.name=me commit -m x && git push origin pm/7-fix'), null);
+});

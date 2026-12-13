@@ -3,7 +3,7 @@
 // files without a diff, and without taking a lock the agent might need.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitPath, gitSnapshot, type GitView } from '../runner/gitView.ts';
 import { watchRun } from '../runner/watch.ts';
@@ -216,4 +216,17 @@ test("a slow snapshot does not hold up the run's end", async () => {
   const began = Date.now();
   await w.ended({ exitCode: 0, facts: { init: true, mcpConnected: true, signedOut: false, limitedUntil: null, error: null, servers: [] }, timedOut: false, gatePassed: false, sessionId: 's', logPath: '', started: true, failure: null, worktree: tree, branch: 'pm/3-x' });
   assert.ok(Date.now() - began < 5000, `${Date.now() - began} ms`);
+});
+
+test("a snapshot runs none of the worktree's own commands (fsmonitor, hooks, pager)", async () => {
+  const { repo, tree, snap } = task();
+  const marks = tmp('marks');
+  const tool = join(tmp('tools'), 'ran.sh');
+  writeFileSync(tool, `#!/bin/sh\necho ran >> '${marks}/ran'\n`);
+  chmodSync(tool, 0o755);
+  sh(repo, 'config', 'core.fsmonitor', tool);
+  sh(repo, 'config', 'core.pager', tool);
+  writeFileSync(join(tree, 'a.txt'), 'a\n');
+  await snap();
+  assert.equal(existsSync(join(marks, 'ran')), false);
 });

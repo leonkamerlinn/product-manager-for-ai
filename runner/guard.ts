@@ -101,7 +101,8 @@ export function commandVerdict(command: string): string | null {
   if (/\b(?:PLANDESK_TASK_BRANCH|PLANDESK_TASK_ORIGIN|PLANDESK_HOOKS)=|\bunset\b[^;&|\n]*\b(?:PLANDESK_TASK_BRANCH|PLANDESK_TASK_ORIGIN|PLANDESK_HOOKS)\b/.test(command)) return GUARDED;
   // Over the whole command: a setting exported in one part is in force for a push in the next.
   const pushes = /\bgit\b[^;&|\n]*\bpush\b/.test(command);
-  if (pushes && /--no-ver|\bcore\.hooksPath\b|\bGIT_CONFIG_[A-Z0-9_]*=|\bunset\b[^;&|\n]*\bGIT_CONFIG|--git-dir\b|--work-tree\b/.test(command)) return SKIPS;
+  // Git's setting names ignore letter case, and --config-env sets one from the environment.
+  if (pushes && /--no-ver|\bcore\.hookspath\b|--config-env\b|\bGIT_CONFIG_[A-Z0-9_]*=|\bunset\b[^;&|\n]*\bGIT_CONFIG|--git-dir\b|--work-tree\b/i.test(command)) return SKIPS;
   for (const part of command.split(/&&|\|\||[;|\n]/)) {
     // `merge` as gh's subcommand (flags may come between), not the word in a title or a body. Quotes
     // and backslashes go first, as the shell takes them away: gh pr "merge" is gh pr merge.
