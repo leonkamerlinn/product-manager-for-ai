@@ -1,0 +1,49 @@
+{
+  "at": "2026-12-13T10:00:09.000Z",
+  "branch": "pm/33-tooling-one-npm-run-check",
+  "base": "origin/main",
+  "ahead": 2,
+  "behind": 1,
+  "worktree": "/Users/me/.plandesk/worktrees/private-transfer-dubrovnik/task-33",
+  "commits": [
+    {
+      "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+      "subject": "Add npm run check",
+      "at": "2026-12-13T09:58:00+01:00"
+    }
+  ],
+  "files": [
+    {
+      "path": "package.json",
+      "status": "M",
+      "uncommitted": false,
+      "added": 1,
+      "removed": 0,
+      "binary": false,
+      "diff": "@@ -1 +1,2 @@\n {\n+  \"check\": \"x\"\n",
+      "cut": false
+    },
+    {
+      "path": "docs/ü \"q\".md",
+      "status": "A",
+      "uncommitted": true,
+      "added": 2,
+      "removed": 0,
+      "binary": false,
+      "diff": null,
+      "cut": true
+    },
+    {
+      "path": "logo.png",
+      "status": "A",
+      "uncommitted": true,
+      "added": null,
+      "removed": null,
+      "binary": true,
+      "diff": null,
+      "cut": false
+    }
+  ],
+  "uncommitted": 2,
+  "cut": true
+}
