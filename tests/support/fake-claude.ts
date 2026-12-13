@@ -9,6 +9,7 @@
 //   resetsAt        for `limit`: when the limit is over, in epoch seconds
 //   prUrl           for `work`: the pull request the build is handed in with
 //   ignoreSettings  for `work`: the hooks of `--settings` are not run, as when the CLI finds the file invalid
+//   said            for `names`: the text the model answers with
 // `gone` is a session store that lost everything: a resumed session is not found, a new one works.
 // `nomcp` is a profile whose connection to Plan desk failed: the session starts, and nothing gets done.
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -27,6 +28,7 @@ const spec = JSON.parse(process.env.FAKE_CLAUDE || '{}') as {
   resetsAt?: number;
   prUrl?: string;
   ignoreSettings?: boolean;
+  said?: string;
 };
 const flag = (name: string) => {
   const i = args.indexOf(name);
@@ -96,6 +98,12 @@ say({
   permissionMode: flag('--permission-mode') ?? 'default',
 });
 record();
+
+if (mode === 'names') {
+  // A one-shot answer: what `names` asks for, as the real CLI prints it with --output-format json.
+  process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: spec.said ?? '' }) + '\n');
+  process.exit(0);
+}
 
 if (mode === 'auth') {
   say({ type: 'assistant', error: 'authentication_failed', is_api_error_message: true, api_error_params: { login_expired: true } });

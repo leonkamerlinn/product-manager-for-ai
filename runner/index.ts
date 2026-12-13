@@ -12,6 +12,7 @@ import { createRunner } from './loop.ts';
 import { change, patchFor, withoutRepo } from './settings.ts';
 import { serversSeen } from './servers.ts';
 import { clearStatus, isFresh, readStatus, writeStatus, type RunnerStatus } from './status.ts';
+import { makeProject, newProjectProblem, suggestNames } from './projects.ts';
 import { deliveryOf, git } from './worktree.ts';
 
 const USAGE = `Usage: npm run runner -- <command>
@@ -19,6 +20,10 @@ const USAGE = `Usage: npm run runner -- <command>
   run              Run in the foreground: start an agent for each step that waits for one.
   login            Sign this Mac's runner in to a hosted Plan desk (in the browser, with the owner password).
   add <path>       Serve the repository at <path>: the tasks of its project are run on this Mac.
+  new <path> [--description <file>]
+                   Make a new project in a new or empty folder (git, README.md, PROMPT.md, a first commit) and serve it.
+  names --description <file>
+                   Names for a new project, suggested by the default account's Claude from its description (JSON).
   remove <project> Stop serving a repository. Its folder, its branches and its worktrees stay.
   config           The settings in use, as JSON: what the config file says, and the default for the rest.
   set <key> <value>  Change a setting. "set <key> --default" puts it back; "set --json <patch>" changes several at once.
@@ -166,18 +171,29 @@ async function run(): Promise<number> {
 
 async function add(args: string[]): Promise<number> {
   if (args.length !== 1) throw new WrongUse();
-  const home = plandeskHome();
   const given = resolve(expandHome(args[0]));
   const root = await git(given, ['rev-parse', '--show-toplevel']).catch(() => {
     throw new Fail(`${given} is not inside a git repository.`);
   });
-  const name = basename(root);
+  return serve(root);
+}
+
+/** Refuses a project name the config has for another folder. */
+function checkFree(home: string, name: string, root: string): void {
   // A config file that does not load is the user's to put right: rewriting it would lose what it says.
-  const config = loadConfig(home);
-  const there = config.repos[name];
+  const there = loadConfig(home).repos[name];
   if (there && real(expandHome(there.path)) !== real(root)) {
     throw new Fail(`A repository named "${name}" is already in the config (${there.path}). To serve both, give this one another project name by hand in ${configPath(home)}.`);
   }
+}
+
+/** Serves the repository at `root` (`add`, and `new` once it made one). */
+async function serve(root: string): Promise<number> {
+  const home = plandeskHome();
+  const name = basename(root);
+  checkFree(home, name, root);
+  const config = loadConfig(home);
+  const there = config.repos[name];
   if (there) {
     say(`"${name}" is already in the config (${there.path}).`);
     return 0;
@@ -188,6 +204,38 @@ async function add(args: string[]): Promise<number> {
   say(`Added "${name}" (${root}).`);
   say(deliver === 'pr' ? 'Its work is handed in as a pull request on GitHub.' : 'Its work stays on a branch here: nothing is pushed.');
   say('A runner that is running picks it up in a few seconds.');
+  return 0;
+}
+
+/** `new <path> [--description <file>]`: a new project in a new or empty folder, then served. */
+async function newProject(args: string[]): Promise<number> {
+  const at = args.indexOf('--description');
+  const file = at === -1 ? null : args[at + 1];
+  const rest = at === -1 ? args : args.filter((_, i) => i !== at && i !== at + 1);
+  if (rest.length !== 1 || (at !== -1 && !file)) throw new WrongUse();
+  const folder = resolve(expandHome(rest[0]));
+  const problem = newProjectProblem(folder);
+  if (problem) throw new Fail(problem);
+  checkFree(plandeskHome(), basename(folder), folder);
+  const description = file ? readFileSync(file, 'utf8') : '';
+  await makeProject(folder, description);
+  say(`Created ${folder}: a git repository on main with README.md${description.trim() ? ' and PROMPT.md' : ''} in its first commit.`);
+  return serve(real(folder));
+}
+
+/** `names --description <file>`: names for a new project, from the default account's Claude, as JSON. */
+async function names(args: string[]): Promise<number> {
+  if (args.length !== 2 || args[0] !== '--description') throw new WrongUse();
+  const description = readFileSync(args[1], 'utf8');
+  if (!description.trim()) throw new Fail('Describe the project first: the names come from its description.');
+  const config = loadConfig(plandeskHome());
+  const driver = config.drivers[config.default_profile];
+  if (!driver) throw new Fail(`No account named "${config.default_profile}" is in the config.`);
+  try {
+    say(JSON.stringify({ names: await suggestNames(driver, description) }));
+  } catch (e) {
+    throw new Fail((e as Error).message);
+  }
   return 0;
 }
 
@@ -360,6 +408,8 @@ async function main(argv: string[]): Promise<number> {
     if (command === 'run' && !args.length) return await run();
     if (command === 'login') return await signIn(args);
     if (command === 'add') return await add(args);
+    if (command === 'new') return await newProject(args);
+    if (command === 'names') return await names(args);
     if (command === 'remove') return remove(args);
     if (command === 'config') return await settings(args);
     if (command === 'set') return set(args);
