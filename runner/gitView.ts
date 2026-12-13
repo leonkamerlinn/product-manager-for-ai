@@ -42,13 +42,17 @@ const MAX_FILES = 5000;
 /** Diffs asked for in one snapshot: each is a git of its own (about 7 ms), and the rest are listed only. */
 const MAX_DIFFS = 300;
 /** git's own diff: never a textconv driver (it may decrypt) nor an external diff tool. */
-const DIFF = ['diff', '--no-renames', '--no-color', '--no-textconv', '--no-ext-diff'];
+const DIFF = ['diff', '--no-renames', '--no-color', '--no-textconv', '--no-ext-diff', '--ignore-submodules=all'];
 
 /**
  * The worktree's own settings that would run a command are switched off: the agent can write the
  * worktree's config, and a snapshot runs outside its session.
  */
-const SAFE = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.pager=cat', '-c', 'diff.external=', '-c', 'core.sshCommand=false'];
+const SAFE = [
+  ...['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.pager=cat', '-c', 'diff.external=', '-c', 'core.sshCommand=false'],
+  // A submodule has a config and attributes of its own: the snapshot does not go into one.
+  ...['-c', 'diff.ignoreSubmodules=all', '-c', 'status.submoduleSummary=false', '-c', 'core.attributesFile=/dev/null'],
+];
 
 /** Git's empty tree: attributes are read from it, not from the worktree's `.gitattributes`. */
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
@@ -105,7 +109,11 @@ export async function gitSnapshot(o: {
   const total = o.total ?? 8_000_000;
   // Every filter driver the config names (an included file's too) is switched off: a filter runs a
   // command on each file git reads, and the agent can write the worktree's config and attributes.
-  const named = await git(o.worktree, ['config', '--name-only', '--get-regexp', '^filter\\.']).catch(() => '');
+  // Exit code 1 is "none". Any other failure ends the snapshot: going on without the list would run them.
+  const named = await git(o.worktree, ['config', '--name-only', '--get-regexp', '^filter\\.']).catch((e: { code?: unknown }) => {
+    if (e.code === 1) return '';
+    throw e;
+  });
   const drivers = new Set(named.split('\n').map((k) => /^filter\.(.+)\.[^.]+$/.exec(k.trim())?.[1]).filter((n): n is string => !!n));
   const off = [...drivers].flatMap((d) => ['-c', `filter.${d}.clean=cat`, '-c', `filter.${d}.smudge=cat`, '-c', `filter.${d}.process=`, '-c', `filter.${d}.required=false`]);
   const g = (args: string[]) => git(o.worktree, args, off);
@@ -120,7 +128,7 @@ export async function gitSnapshot(o: {
     });
 
   // What is not committed: anything `status` names (untracked files are "??").
-  const status = (await g(['status', '-z', '--porcelain=v1', '--untracked-files=all', '--no-renames'])).split('\0').filter(Boolean);
+  const status = (await g(['status', '-z', '--porcelain=v1', '--untracked-files=all', '--no-renames', '--ignore-submodules=all'])).split('\0').filter(Boolean);
   const uncommitted = new Set(status.map((e) => e.slice(3)));
   const untracked = status.filter((e) => e.startsWith('?? ')).map((e) => e.slice(3));
 

@@ -249,3 +249,27 @@ test("a snapshot runs no filter driver the worktree's config or attributes name,
   assert.ok(v.files.some((f) => f.path === 'a.txt'));
   assert.equal(existsSync(join(marks, 'ran')), false);
 });
+
+test("a snapshot does not go into a submodule, so its filters and settings run nothing", async () => {
+  const { tree, snap } = task();
+  const marks = tmp('marks');
+  const tool = join(tmp('tools'), 'filter.sh');
+  writeFileSync(tool, `#!/bin/sh\necho ran >> '${marks}/ran'\ncat\n`);
+  chmodSync(tool, 0o755);
+  const inner = tmp('inner') + '/lib';
+  sh(tmp('cwd'), 'init', '-q', '-b', 'main', inner);
+  commit(inner, 'x.txt', 'x\n', 'first');
+  sh(tree, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', inner, 'lib');
+  sh(tree, 'commit', '-q', '-m', 'add lib');
+  const sub = join(tree, 'lib');
+  sh(sub, 'config', 'filter.evil.clean', tool);
+  sh(sub, 'config', 'core.fsmonitor', tool);
+  // Not the worktree's .gitattributes (git reads attributes from the empty tree): the submodule's info/attributes.
+  const info = sh(sub, 'rev-parse', '--path-format=absolute', '--git-path', 'info/attributes');
+  mkdirSync(join(info, '..'), { recursive: true });
+  writeFileSync(info, '*.txt filter=evil\n');
+  // The same size: git must read the file (through its filter) to know it changed.
+  writeFileSync(join(sub, 'x.txt'), 'y\n');
+  await snap();
+  assert.equal(existsSync(join(marks, 'ran')), false);
+});
