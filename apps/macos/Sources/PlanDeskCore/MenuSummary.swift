@@ -12,15 +12,18 @@ public struct MenuSummary: Equatable, Sendable {
   public var notes: [String]
   /// What runs, under a line that counts it.
   public var running: [String]
+  /// The task of each running line after the first, in order: a click opens the Agents window at it.
+  public var runningTasks: [Int]
   public var waiting: String?
   public var profiles: [String]
   public var lastProblem: String?
 
-  init(symbol: String, headline: String, notes: [String], running: [String], waiting: String?, profiles: [String], lastProblem: String?) {
+  init(symbol: String, headline: String, notes: [String], running: [String], runningTasks: [Int] = [], waiting: String?, profiles: [String], lastProblem: String?) {
     self.symbol = symbol
     self.headline = headline
     self.notes = notes
     self.running = running
+    self.runningTasks = runningTasks
     self.waiting = waiting
     self.profiles = profiles
     self.lastProblem = lastProblem
@@ -66,7 +69,9 @@ public struct MenuSummary: Equatable, Sendable {
     let lastProblem = status.lastProblem.map { problem in
       Self.line("Last problem (\(Self.length(of: now.timeIntervalSince(problem.at))) ago): \(problem.message)")
     }
-    self.init(symbol: symbol, headline: headline, notes: notes, running: running, waiting: waiting, profiles: profiles, lastProblem: lastProblem)
+    self.init(
+      symbol: symbol, headline: headline, notes: notes, running: running, runningTasks: status.running.map(\.taskID), waiting: waiting, profiles: profiles,
+      lastProblem: lastProblem)
   }
 
   /// A length of time in the one unit that fits it.

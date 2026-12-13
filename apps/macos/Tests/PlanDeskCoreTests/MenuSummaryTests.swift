@@ -22,6 +22,8 @@ import Testing
     #expect(menu.headline == "Connected to 127.0.0.1:4317")
     #expect(menu.notes == [])
     #expect(menu.running == ["Running (1 of 2)", "#12 Add CSV export (alpha): claim with claude, for 1 min"])
+    // Each running line opens the Agents window at its task.
+    #expect(menu.runningTasks == [12])
     #expect(menu.waiting == "Waiting: 1")
     #expect(
       menu.profiles == [

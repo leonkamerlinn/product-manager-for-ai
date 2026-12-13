@@ -13,7 +13,11 @@ struct MenuContent: View {
 
     if model.state.status != nil {
       Divider()
-      lines(summary.running)
+      // The count, then a line for each running task, which opens the Agents window at it.
+      lines(Array(summary.running.prefix(1)))
+      ForEach(Array(zip(summary.running.dropFirst(), summary.runningTasks)), id: \.1) { line, task in
+        Button(line) { model.openAgents(task: task) }
+      }
       if let waiting = summary.waiting {
         Text(waiting)
       }
@@ -34,6 +38,8 @@ struct MenuContent: View {
       .disabled(!model.canStartCommand)
     Button("Add repository…") { model.addRepository() }
       .disabled(!model.canStartCommand)
+    Button("Agents…") { model.openAgents() }
+      .keyboardShortcut("a", modifiers: [.command, .shift])
     // Without the runner's path too: the window then says why there is nothing to edit.
     Button("Settings…") { model.openSettings() }
       .keyboardShortcut(",")

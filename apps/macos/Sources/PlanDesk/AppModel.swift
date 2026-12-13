@@ -24,6 +24,7 @@ final class AppModel {
   private let launchd: Launchd
   /// Made when it is first opened, and kept.
   @ObservationIgnored private var settings: SettingsWindow?
+  @ObservationIgnored private var agents: AgentsWindow?
 
   init() {
     let info = (Bundle.main.infoDictionary ?? [:]).compactMapValues { $0 as? String }
@@ -77,6 +78,13 @@ final class AppModel {
     let window = settings ?? SettingsWindow(app: self)
     settings = window
     window.show()
+  }
+
+  /// The Agents window, at the task's newest run when one is named.
+  func openAgents(task: Int? = nil) {
+    let window = agents ?? AgentsWindow(app: self, logs: statusStore.home.appending(path: "logs"))
+    agents = window
+    window.show(task: task)
   }
 
   func setStartsAtLogin(_ on: Bool) {

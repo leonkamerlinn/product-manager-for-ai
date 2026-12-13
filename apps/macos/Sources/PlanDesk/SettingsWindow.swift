@@ -70,8 +70,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
 /// A window that answers the keys a menu bar would (`SettingsKey` says which): its text fields
 /// take ⌘X, ⌘C, ⌘V, ⌘A and ⌘Z, and ⌘Q is the app's own Quit. In an app with a menu bar these keys
 /// are the menus'; a menu bar app shows none. The window is asked before any menu is, so a menu
-/// that is there but not shown does not quit the app past the question.
-private final class EditingWindow: NSWindow {
+/// that is there but not shown does not quit the app past the question. The Agents window is one too.
+final class EditingWindow: NSWindow {
   /// The app's own Quit.
   var quit: () -> Void = {}
 

@@ -123,3 +123,21 @@ public func stepLabel(_ key: String) -> String {
   default: return key
   }
 }
+
+/// An MCP tool's own name, without `mcp__<server>__`.
+public func toolName(_ name: String) -> String {
+  guard name.hasPrefix("mcp__"), let cut = name.dropFirst(5).range(of: "__") else { return name }
+  return String(name[cut.upperBound...])
+}
+
+/// When the activity list follows the newest entry.
+public enum AgentScroll {
+  /// How far from the bottom still counts as at it, in points.
+  public static let nearBottom: Double = 40
+
+  /// `scrolled`: the list's top moved (you scrolled, or it was scrolled to the end), as opposed to
+  /// growing at the bottom. A scroll decides it: following is being at the bottom. New entries do not.
+  public static func following(was: Bool, scrolled: Bool, fromBottom: Double) -> Bool {
+    scrolled ? fromBottom <= nearBottom : was
+  }
+}

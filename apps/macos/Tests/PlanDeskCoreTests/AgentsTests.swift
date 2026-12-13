@@ -134,4 +134,19 @@ struct AgentsTests {
     #expect(Editor.choose { $0 == Editor.vsCode ? code : nil }?.name == "VS Code")
     #expect(Editor.choose { _ in nil } == nil)
   }
+
+  @Test func `an MCP tool is named without its server`() {
+    #expect(toolName("mcp__pm__report_progress") == "report_progress")
+    #expect(toolName("mcp__plugin_x_y__deep__thing") == "deep__thing")
+    #expect(toolName("Bash") == "Bash")
+  }
+
+  @Test func `the activity follows the newest entry until you scroll up, and again once you are back at the bottom`() {
+    // New entries (the content grows, the top stays): following does not change.
+    #expect(AgentScroll.following(was: true, scrolled: false, fromBottom: 500))
+    #expect(!AgentScroll.following(was: false, scrolled: false, fromBottom: 0))
+    // A scroll: following is whether it ended at the bottom.
+    #expect(!AgentScroll.following(was: true, scrolled: true, fromBottom: 300))
+    #expect(AgentScroll.following(was: false, scrolled: true, fromBottom: 30))
+  }
 }
