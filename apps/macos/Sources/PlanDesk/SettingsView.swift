@@ -79,26 +79,7 @@ struct SettingsView: View {
             Text(mode == "bypassPermissions" ? "bypassPermissions (set in the file)" : mode).tag(mode)
           }
         }
-        Picker("Tool servers", selection: toolChoice(account)) {
-          Text("All of the account's").tag(ToolChoice.all)
-          Text("Plan desk only").tag(ToolChoice.planDeskOnly)
-          Text("Plan desk and…").tag(ToolChoice.some)
-        }
-        if case .these = account.toolServers {
-          if account.serverChoices.isEmpty {
-            Text("Run a task with this account once to see its tool servers, or add one by name.")
-              .foregroundStyle(.secondary)
-          }
-          ForEach(account.serverChoices, id: \.self) { name in
-            Toggle(name, isOn: server(name, of: account.name))
-          }
-          HStack {
-            TextField("Add a server", text: typedServer(account.name), prompt: Text("Server name"))
-              .onSubmit { addServer(to: account.name) }
-            Button("Add") { addServer(to: account.name) }
-              .disabled((model.typedServers[account.name] ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
-          }
-        }
+        Toggle("Only Plan desk's tools", isOn: self.account(account.name, \.onlyPlanDeskTools, or: account.onlyPlanDeskTools))
       } header: {
         if account.name == draft.accounts.first?.name { Text("Accounts") }
       }
@@ -206,55 +187,6 @@ struct SettingsView: View {
       guard let index = model.draft?.accounts.firstIndex(where: { $0.name == name }) else { return }
       model.draft?.accounts[index][keyPath: path] = new
     }
-  }
-
-  /// The three choices of the tool-server picker; "Plan desk and…" holds a list, ticked below it.
-  private enum ToolChoice: Hashable { case all, planDeskOnly, some }
-
-  private func toolChoice(_ account: SettingsDraft.Account) -> Binding<ToolChoice> {
-    Binding {
-      switch model.draft?.accounts.first(where: { $0.name == account.name })?.toolServers ?? account.toolServers {
-      case .all: .all
-      case .planDeskOnly: .planDeskOnly
-      case .these: .some
-      }
-    } set: { choice in
-      guard let index = model.draft?.accounts.firstIndex(where: { $0.name == account.name }) else { return }
-      switch choice {
-      case .all: model.draft?.accounts[index].toolServers = .all
-      case .planDeskOnly: model.draft?.accounts[index].toolServers = .planDeskOnly
-      case .some:
-        if case .these = model.draft?.accounts[index].toolServers { return }
-        model.draft?.accounts[index].toolServers = .these([])
-      }
-    }
-  }
-
-  /// One tick box of "Plan desk and…".
-  private func server(_ name: String, of account: String) -> Binding<Bool> {
-    Binding {
-      guard case .these(let names)? = model.draft?.accounts.first(where: { $0.name == account })?.toolServers else { return false }
-      return names.contains(name)
-    } set: { on in
-      guard let index = model.draft?.accounts.firstIndex(where: { $0.name == account }),
-        case .these(var names)? = model.draft?.accounts[index].toolServers
-      else { return }
-      names.removeAll { $0 == name }
-      if on { names.append(name) }
-      model.draft?.accounts[index].toolServers = .these(names)
-    }
-  }
-
-  private func typedServer(_ account: String) -> Binding<String> {
-    Binding { model.typedServers[account] ?? "" } set: { model.typedServers[account] = $0 }
-  }
-
-  /// A server the runner has not seen yet, added by its name and ticked.
-  private func addServer(to account: String) {
-    let name = (model.typedServers[account] ?? "").trimmingCharacters(in: .whitespaces)
-    guard !name.isEmpty else { return }
-    server(name, of: account).wrappedValue = true
-    model.typedServers[account] = ""
   }
 
   private func repository<Value>(_ name: String, _ path: WritableKeyPath<SettingsDraft.Repository, Value>, or none: Value) -> Binding<Value> {

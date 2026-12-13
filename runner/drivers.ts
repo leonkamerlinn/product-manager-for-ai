@@ -21,10 +21,6 @@ export interface RunSpec {
   settings: string | null;
   /** The CLI's output goes here, untouched. */
   logPath: string;
-  /** Added to the CLI's environment, after everything else (the guard's git settings). */
-  env?: Record<string, string>;
-  /** Each event of the CLI's stream, as it comes (the live view). Its errors never reach the run. */
-  onEvent?: (event: Record<string, unknown>) => void;
 }
 
 export interface StreamFacts {
@@ -38,8 +34,6 @@ export interface StreamFacts {
   limitedUntil: number | null;
   /** In words, why the run failed; null when it did not. */
   error: string | null;
-  /** The tool servers the session loaded, by name (from `system/init`); [] when it never started. */
-  servers: string[];
 }
 
 export interface RunEnd {
@@ -84,14 +78,13 @@ export function claudeArgs(driver: DriverConfig, run: RunSpec, serverUrl: string
 const ERROR_MAX = 600;
 
 /** Takes the CLI's output a line at a time and keeps the few facts the runner needs. */
-export function streamReader(mcpServer = 'pm', onEvent?: (event: Record<string, unknown>) => void): { line(raw: string): void; facts(): StreamFacts } {
+export function streamReader(mcpServer = 'pm'): { line(raw: string): void; facts(): StreamFacts } {
   let init = false;
   let mcpConnected: boolean | null = null;
   let signedOut = false;
   let limitedUntil: number | null = null;
   let assistantError: string | null = null;
   let result: { failed: boolean; said: string } | null = null;
-  let servers: string[] = [];
 
   return {
     line(raw) {
@@ -103,20 +96,12 @@ export function streamReader(mcpServer = 'pm', onEvent?: (event: Record<string, 
       } catch {
         return;
       }
-      if (onEvent) {
-        try {
-          onEvent(e);
-        } catch {
-          // the live view is a convenience: the run goes on
-        }
-      }
       // Found by its type: hook events come before it.
       if (e.type === 'system' && e.subtype === 'init') {
         init = true;
-        const listed: { name?: string; status?: string }[] = Array.isArray(e.mcp_servers) ? e.mcp_servers : [];
+        const servers: { name?: string; status?: string }[] = Array.isArray(e.mcp_servers) ? e.mcp_servers : [];
         // Still connecting is not known yet. A server that is not listed, or that failed, is not connected.
-        const mine = listed.find((s) => s.name === mcpServer)?.status;
-        servers = listed.map((s) => s.name).filter((n): n is string => typeof n === 'string' && n !== '');
+        const mine = servers.find((s) => s.name === mcpServer)?.status;
         mcpConnected = mine === 'connected' ? true : mine === 'pending' ? null : false;
       } else if (e.type === 'rate_limit_event') {
         // `allowed` with only the paid overage refused is not a limit.
@@ -137,7 +122,7 @@ export function streamReader(mcpServer = 'pm', onEvent?: (event: Record<string, 
       let error: string | null = null;
       if (result) error = result.failed ? [assistantError, result.said].filter(Boolean).join(': ') : null;
       else error = assistantError;
-      return { init, mcpConnected, signedOut, limitedUntil, error: error === null ? null : error.slice(0, ERROR_MAX), servers };
+      return { init, mcpConnected, signedOut, limitedUntil, error: error === null ? null : error.slice(0, ERROR_MAX) };
     },
   };
 }
@@ -179,8 +164,8 @@ export class ClaudeDriver implements AgentDriver {
    * The profile's folder is set only when the driver names one. For the CLI's own default folder
    * the variable must be absent: set to that folder, the CLI looks for another configuration file.
    */
-  env(run?: Pick<RunSpec, 'env'>): NodeJS.ProcessEnv {
-    const env: NodeJS.ProcessEnv = { ...process.env, ...this.extraEnv, ...run?.env };
+  env(): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = { ...process.env, ...this.extraEnv };
     delete env.CLAUDE_CONFIG_DIR;
     if (this.config.config_dir) env.CLAUDE_CONFIG_DIR = expandHome(this.config.config_dir);
     return env;
@@ -200,13 +185,13 @@ export class ClaudeDriver implements AgentDriver {
   start(run: RunSpec): RunningAgent {
     mkdirSync(dirname(run.logPath), { recursive: true });
     const log = openSync(run.logPath, 'a');
-    const reader = streamReader(this.config.mcp_server, run.onEvent);
+    const reader = streamReader(this.config.mcp_server);
     const { command } = this.config;
     // Standard input is closed: the CLI waits three seconds for a pipe. Its own process group, so a
     // stop reaches the tools it started too.
     const child = spawn(command, claudeArgs(this.config, run, this.serverUrl), {
       cwd: run.cwd,
-      env: this.env(run),
+      env: this.env(),
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
     });

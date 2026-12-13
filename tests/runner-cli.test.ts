@@ -7,7 +7,6 @@ import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { startServer } from '../server/app.ts';
 import type { RunnerInfo, TaskDetail } from '../server/domain/types.ts';
-import { noteServers } from '../runner/servers.ts';
 import { createClient } from '../runner/client.ts';
 import { loadConfig, saveConfig, type RunnerConfig } from '../runner/config.ts';
 import { readStatus, writeStatus, type RunnerStatus } from '../runner/status.ts';
@@ -387,11 +386,10 @@ test('config prints the settings in use, for a person and for the app', async ()
       max_active_tasks: 3,
       default_profile: 'claude2',
       run_timeout_minutes: 90,
-      drivers: { claude: { mcp_servers: ['playwright'] }, claude2: { config_dir: '~/.claude-2', permission_mode: 'plan', strict_mcp: true } },
+      drivers: { claude2: { config_dir: '~/.claude-2', permission_mode: 'plan', strict_mcp: true } },
       repos: { shop: { path: shop, test_command: 'npm test', deliver: 'branch' }, notes: { path: notes }, gone: { path: join(home, 'no-such-folder') } },
     }),
   );
-  noteServers(home, 'claude2', ['pm', 'playwright']);
   const before = readFileSync(join(home, 'config.json'), 'utf8');
 
   const res = await run(home, 'config');
@@ -404,8 +402,6 @@ test('config prints the settings in use, for a person and for the app', async ()
   // What the remote decides, whatever `deliver` says; a folder that cannot be asked pushes nothing.
   assert.deepEqual(got.remote_delivers, { shop: 'pr', notes: 'branch', gone: 'branch' });
   assert.deepEqual(got.permission_modes, MODES);
-  // The tool servers the runner has seen per account: what the window offers to choose from.
-  assert.deepEqual(got.servers_seen, { claude2: ['playwright', 'pm'] });
   assert.equal(readFileSync(join(home, 'config.json'), 'utf8'), before);
 
   // The Swift tests decode this file. A change to what `config` prints fails here until the

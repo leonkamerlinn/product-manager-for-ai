@@ -43,17 +43,6 @@ export function runnerRouter(domain: Domain, problems: Problems): Router {
     res.json({ runtime: domain.setRuntime(id(req), req.body) });
   });
 
-  /** What the task's agent does, in short entries, for the task page. */
-  r.post('/tasks/:id/activity', (req, res) => {
-    res.json(domain.addAgentEntries(id(req), req.body));
-  });
-
-  /** The task's worktree as the runner sees it now: branch, commits, changed files and their diff. */
-  r.put('/tasks/:id/git', (req, res) => {
-    domain.setGitView(id(req), req.body);
-    res.status(204).end();
-  });
-
   r.post('/problems', (req, res) => {
     const t = Date.now();
     reports = reports.filter((at) => at > t - 60_000);

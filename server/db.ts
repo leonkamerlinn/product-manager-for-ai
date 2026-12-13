@@ -334,29 +334,6 @@ CREATE TABLE IF NOT EXISTS oauth_refresh_grace (
   new_refresh_hash TEXT NOT NULL,
   until INTEGER NOT NULL
 );
-
--- The live view of a runner's runs, for the task page only (never part of what an agent reads):
--- short entries of what the agent thought, said and did, by run (run_id) and in its order (seq).
--- The runner may send a batch again when an answer was lost: (task, run, seq) keeps it once.
-CREATE TABLE IF NOT EXISTS task_activity (
-  id INTEGER PRIMARY KEY,
-  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-  run_id TEXT NOT NULL,
-  seq INTEGER NOT NULL,
-  at TEXT NOT NULL,
-  kind TEXT NOT NULL,
-  data TEXT NOT NULL,
-  bytes INTEGER NOT NULL,
-  UNIQUE (task_id, run_id, seq)
-);
-CREATE INDEX IF NOT EXISTS task_activity_task ON task_activity (task_id, id);
-
--- The task's worktree as the runner last saw it: branch, commits, changed files and their diff (JSON).
-CREATE TABLE IF NOT EXISTS task_git_view (
-  task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
-  data TEXT NOT NULL,
-  at TEXT NOT NULL
-);
 `;
 
 export function openDb(path: string): DatabaseSync {

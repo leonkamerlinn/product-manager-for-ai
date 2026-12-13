@@ -108,7 +108,7 @@ The rules stay where they were:
 - **Nothing is built before you accept.** The sessions the runner starts work through the same MCP tools, and every guard applies to them unchanged.
 - **You see the exact text.** The task page shows what the runner gives the agent, under **What the runner tells the agent**. The runner adds nothing to it.
 - **The runner can't decide for you.** Its own sign-in reads the work queue and reports what runs. It can't answer questions, accept plans or mark tasks done.
-- **You merge.** The runner and its agents never merge a pull request, and the runner never deletes a branch. The agent is told so, and the runner guards every run: to the task's repository its git pushes only the task's own branch (not `main`, no tag, no deletion), and its commands may not run `gh pr merge`, call GitHub's merge endpoint, or push past that check (`--no-verify`). The repository's own git hooks still run. This stops the ordinary ways, including by mistake; an agent set on getting around it could. Branch protection on GitHub does not help here: the agents push with your own login, which can bypass it.
+- **You merge.** The runner and its agents never merge a pull request, and the runner never deletes a branch. The agent is told so, and each run's settings refuse `gh pr merge` outright. For a guarantee that holds against any command, protect the default branch on GitHub.
 
 ### Set it up
 
@@ -159,15 +159,6 @@ To hand in a build, the agent pushes the task's branch, opens a pull request and
 
 The agent fixes what the check names (a rebase, a failing test) in the same session and calls again. With branch delivery nothing is pushed, and the agent passes the commit instead.
 
-### Watching a run
-
-The task page's **Agent** section shows what the runner's agent does, live, on a phone too (side by side on a computer, two tabs, **Activity** and **Changes**, on a phone): what it thinks (as Claude Code's summaries), says, reads, edits and runs, with each result, grouped by run. Beside it, the task's git state: the branch against the default branch, its worktree, its commits and the changed files with their diff, including what is not committed yet.
-
-- The runner sends a short form of each run: long texts, outputs and diffs are cut, and known secret shapes (tokens and keys of the common services, JWTs, a password in an address, any value after a name like `DATABASE_PASSWORD=`) are blanked before anything leaves the Mac. What a secret file holds is not sent at all: reading or printing `.env`, credentials, keys or certificates shows as "a secret file: not sent", and a change to one is named without its diff. Screenshots and the full log stay on the Mac (`~/.plandesk/logs/`).
-- Plan desk keeps at most 5 MB of it per task, and lets it go 30 days after the task is done or closed.
-- It shows runs the runner starts. A task built by hand with `/pm:work` has the branch, pull request and commit line as before.
-- You watch from it; steering stays with **Message Claude**.
-
 ### Two Claude accounts
 
 A profile is one Claude Code settings folder on the Mac. Two come ready: `claude` (the CLI's own folder) and `claude2` (`~/.claude-2`). When one account reaches its usage limit, the runner goes on with the same session on the other, and a run cut short by a limit doesn't count as a failed attempt. With both at their limit it waits, and `status` says until when. Each profile needs its own sign-in to Claude and its own `pm` connection.
@@ -183,7 +174,7 @@ A profile is one Claude Code settings folder on the Mac. Two come ready: `claude
 | `default_profile` | `claude` | The account for a task set to **Runner's default** |
 | `paused` | `false` | `true` starts nothing new; what runs goes on |
 | `run_timeout_minutes` | `120` | The longest one run may take |
-| `drivers` | `claude`, `claude2` | By profile name: `command` (`claude`), `config_dir` (the profile's settings folder; leave it out for the CLI's own), `permission_mode` (`auto`), `mcp_server` (`pm`, the name of the Plan desk connection in that profile), `mcp_servers` (left out: every tool server the profile has; a list: Plan desk's plus those; `[]`: Plan desk's only), `strict_mcp` (`false`) |
+| `drivers` | `claude`, `claude2` | By profile name: `command` (`claude`), `config_dir` (the profile's settings folder; leave it out for the CLI's own), `permission_mode` (`auto`), `mcp_server` (`pm`, the name of the Plan desk connection in that profile), `strict_mcp` (`false`) |
 | `repos` | none | By project name: `path`, `test_command` (for example `"npm test"`), `deliver` (`"pr"` or `"branch"`; left out, the remote decides) |
 
 Change a setting without opening the file:
@@ -203,8 +194,7 @@ npm run runner -- remove shop                               # stop serving a rep
 - **What `set` refuses:** a key that is not a setting, and an account or a repository that is not in the config (it says which there are). It makes no account and no repository, and takes none out: a repository comes with `add` and goes with `remove`, its `path` is changed by removing and adding it, and a third account is written in the file by hand. It never chooses `bypassPermissions`. A refused change writes nothing, and so does one that changes nothing.
 - **`remove <project>`** takes the repository out of the config, so the runner starts nothing more for it. Its folder, its branches and its worktrees stay as they are. It is refused while the runner runs a step of that project: remove it when the step is over.
 - **`permission_mode`.** A run has nobody to ask, so anything that would prompt is denied. The default is `auto`, Claude Code's own classifier. The runner never chooses `bypassPermissions`; it is used only if you write it in the file: `set` refuses to choose it.
-- **Tool servers (`mcp_servers`).** A run loads every MCP server its profile has: on the Mac this was written on, 11 servers, about 13,000 tokens on every turn. List the ones a run may load (`set drivers.claude.mcp_servers "playwright"`, or in the window): the run then gets Plan desk's own and those (Plan desk and Playwright: 67 tools), through Claude Code's own `allowedMcpServers` setting. `[]` (`set drivers.claude.mcp_servers ""`) is Plan desk's only. Left out, the default, an agent has what your own sessions have. `config` prints `servers_seen`: every server the runner has seen each account's runs load.
-- **`strict_mcp`.** The older switch: with `"strict_mcp": true` the CLI starts with only Plan desk's server, by its address, and still uses the profile's stored sign-in. The window shows it as "Plan desk only", and a choice saved there turns it off.
+- **`strict_mcp`.** A run loads every MCP server its profile has: on the Mac this was written on, 11 servers and 355 tools. With `"strict_mcp": true` the CLI starts with only Plan desk's server (42 tools) and still uses the profile's stored sign-in. It is off by default, so an agent has what your own sessions have. On is leaner, and worth trying once the runner is in daily use.
 - **`PLANDESK_HOME`** moves the whole folder somewhere else.
 
 The folder also holds `status.json` (what the runner does now, rewritten at least every 30 seconds and removed on a clean stop), `logs/` (`runner.log`, and each run's output untouched under `task-<id>/`), `worktrees/` and `locks/`.
@@ -237,7 +227,7 @@ It needs Swift 6.2 or later (Xcode, or the command line tools). Its menu has **O
 - **It never talks to Plan desk.** It reads `status.json`, changes `paused` and `max_active_tasks` in `config.json` (every other line of the file stays as it is), and runs the runner's own commands for the rest: `login`, `add`, `install`, `uninstall`, and for the settings window `config`, `set` and `remove`. So the window and a terminal follow the same rules and say the same sentences.
 - **Settings…** opens a window with the runner's [settings](#settings):
   - **General:** the address of Plan desk, the default account, tasks at once, and the longest run in minutes.
-  - **Accounts:** for each one its permission mode, and **Tool servers**: all of the account's, Plan desk only, or Plan desk and the ones you tick (the runner lists every server it has seen that account's runs load; a name it has not seen yet can be typed in).
+  - **Accounts:** for each one its permission mode, and **Only Plan desk's tools** (`strict_mcp`).
   - **Repositories:** for each one its test command, how its work is handed in (a pull request, a branch on this Mac, or as the remote decides), and **Remove**; then **Add repository…**.
 
   What you change is a draft: **Save** sends the changes together, and only what you changed, so a change made elsewhere meanwhile (**Pause**, a `set` in a terminal) is kept. **Revert** reads the file again. Closing the window with changes that are not saved asks first, and so does **Quit**. The runner checks every value: what it refuses stays in the form, under its sentence. While another command of the runner runs (a sign-in waits for its browser for minutes), the window still opens and shows the settings; changes wait until that command is over, and the window says so. **Add repository…** and **Remove** act at once; Remove asks first, and leaves the folder, its branches and its worktrees. Saving another address while agents run asks first too: the runner stops them and starts over with the new Plan desk.
@@ -295,8 +285,6 @@ It needs Swift 6.2 or later (Xcode, or the command line tools). Its menu has **O
 - **Connection lost**: the page stays as it is, with what you typed, and says **Couldn't refresh this page. Trying again…**; the top bar shows **Reconnecting…** until live updates are back. A button pressed meanwhile says why it didn't work (**Can't reach Plan desk. Check your connection and try again.**), and what you typed stays.
 
 **On a phone**, the main actions for the task (Accept plan, Request changes, Mark done, Send results, Message Claude) stay in a bar at the bottom while the Reply panel is off screen. Deleting a draft comment can be undone for 6 seconds.
-
-A task the runner works on has an **Agent** section under its title: the agent at work, live, and the task's branch, commits and diff (see [Watching a run](#watching-a-run)).
 
 Each task page has **What Claude sees**, showing the full text Claude gets for that task. **Sent to Claude** lists every message you sent, and when Claude read it.
 

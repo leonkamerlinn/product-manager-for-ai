@@ -45,61 +45,6 @@ export type RuntimeState = (typeof RUNTIME_STATES)[number];
 /** How a project's finished work is handed in: a pull request, or commits left on the task's branch. */
 export const DELIVERIES = ['pr', 'branch'] as const;
 export type Delivery = (typeof DELIVERIES)[number];
-/** The kinds of entry in a run's live feed (the task page's Agent section). */
-export const AGENT_ENTRY_KINDS = ['run', 'thinking', 'text', 'tool', 'edit', 'result', 'gate'] as const;
-export type AgentEntryKind = (typeof AGENT_ENTRY_KINDS)[number];
-/**
- * One entry as the runner sends it; `seq` counts up from 1 within a run. `data` by kind:
- * run `{ phase: 'start', step, profile, model, effort, resumed }` or `{ phase: 'end', outcome, detail, duration_ms, cost_usd, tokens, dropped }`;
- * thinking and text `{ text }`; tool `{ id, name, summary }`; edit `{ id, name, file, diff, added, removed }`;
- * result `{ id, ok, text, image }`; gate `{ passed, text }`.
- */
-export interface AgentEntryIn {
-  seq: number;
-  at: string;
-  kind: AgentEntryKind;
-  data: Record<string, unknown>;
-}
-/** An entry as the task page reads it. */
-export interface AgentEntry extends AgentEntryIn {
-  id: number;
-  run_id: string;
-}
-export interface GitViewFile {
-  path: string;
-  status: 'M' | 'A' | 'D' | 'R' | 'U';
-  /** Changed in the worktree and not committed (or not even added). */
-  uncommitted: boolean;
-  added: number | null;
-  removed: number | null;
-  binary: boolean;
-  /** Its unified diff against the base; null for a binary file or one past the limits. */
-  diff: string | null;
-  /** The diff was cut, or left out, for its size. */
-  cut: boolean;
-}
-/** A task's worktree as the runner last saw it. */
-export interface GitView {
-  at: string;
-  branch: string;
-  base: string;
-  ahead: number;
-  behind: number;
-  worktree: string;
-  commits: { sha: string; subject: string; at: string }[];
-  files: GitViewFile[];
-  /** How many files are not committed. */
-  uncommitted: number;
-  /** Some diffs were left out for their size. */
-  cut: boolean;
-}
-/** Whether the task page has an Agent section to show. */
-export interface AgentViewSummary {
-  runs: number;
-  last_at: string | null;
-  git: boolean;
-}
-
 /** What a runner last reported about a task. */
 export interface Runtime {
   runner_id: string;
@@ -344,8 +289,6 @@ export interface TaskDetail {
   hold: Hold | null;
   /** Tasks that haven't started and wait for this one to be done. */
   blocks: { id: number; title: string; status: Status }[];
-  /** The runner's live feed and git view of the task; null when there is neither. */
-  agent_view: AgentViewSummary | null;
 }
 
 /** A hold: Claude may not start building the task before a day, or before other tasks are done. */

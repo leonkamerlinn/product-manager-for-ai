@@ -1,4 +1,4 @@
-import express, { type NextFunction, type Request, type RequestHandler, type Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import { createServer, type Server } from 'node:http';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -76,10 +76,6 @@ function stampRefused(problems: Problems) {
   };
 }
 
-/** The runner's bodies: 512 KB for the live view's two routes (a batch of the feed, a git snapshot), 256 KB for the rest. */
-const runnerBody = { small: express.json({ limit: '256kb' }), big: express.json({ limit: '512kb' }) };
-const runnerJson: RequestHandler = (req, res, next) => (/^\/tasks\/\d+\/(activity|git)$/.test(req.path) ? runnerBody.big : runnerBody.small)(req, res, next);
-
 export async function startServer(opts: StartOptions = {}): Promise<Server & { problems: Problems }> {
   const publicUrl = opts.publicUrl ? new URL(opts.publicUrl) : null;
   if (publicUrl && !opts.ownerPassword) throw new Error('PM_OWNER_PASSWORD is required when PM_PUBLIC_URL is set.');
@@ -129,7 +125,7 @@ export async function startServer(opts: StartOptions = {}): Promise<Server & { p
     app.get('/mcp', mcpNotAllowed);
     app.delete('/mcp', mcpNotAllowed);
     // A runner: its own kind of bearer token (the `runner` scope), which opens nothing else.
-    app.use('/runner', auth.requireRunner, runnerJson, runnerRouter(domain, problems));
+    app.use('/runner', auth.requireRunner, express.json({ limit: '256kb' }), runnerRouter(domain, problems));
     // The source when it is there (dev, tests), the build otherwise (the Docker image has no web/).
     const webPublic = join(ROOT, 'web/public');
     app.get(INSTALL_FILES, express.static(existsSync(webPublic) ? webPublic : join(ROOT, 'dist/web'), { index: false }));
@@ -144,7 +140,7 @@ export async function startServer(opts: StartOptions = {}): Promise<Server & { p
     app.post('/mcp', express.json({ limit: '2mb' }), mcpHandler(domain, problems));
     app.get('/mcp', mcpNotAllowed);
     app.delete('/mcp', mcpNotAllowed);
-    app.use('/runner', runnerJson, runnerRouter(domain, problems));
+    app.use('/runner', express.json({ limit: '256kb' }), runnerRouter(domain, problems));
   }
 
   const config = {

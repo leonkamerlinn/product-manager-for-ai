@@ -36,10 +36,8 @@ extension SettingsDraft {
     #expect(report.config.maxActiveTasks == 3)
     #expect(report.config.defaultProfile == "claude2")
     #expect(report.config.runTimeoutMinutes == 90)
-    #expect(report.config.drivers["claude"] == .init(permissionMode: "auto", strictMCP: false, mcpServers: ["playwright"], mcpServer: "pm"))
-    #expect(report.config.drivers["claude2"] == .init(permissionMode: "plan", strictMCP: true, mcpServer: "pm"))
-    // The tool servers the runner has seen, by account: what the window offers.
-    #expect(report.serversSeen == ["claude2": ["playwright", "pm"]])
+    #expect(report.config.drivers["claude"] == .init(permissionMode: "auto", strictMCP: false))
+    #expect(report.config.drivers["claude2"] == .init(permissionMode: "plan", strictMCP: true))
     #expect(report.config.repos["shop"] == .init(path: "/Users/me/code/shop", testCommand: "npm test", deliver: .branch))
     #expect(report.config.repos["notes"] == .init(path: "/Users/me/code/notes", testCommand: nil, deliver: nil))
     // What the remote decides is there for every repository, whatever its own `deliver` says.
@@ -70,9 +68,7 @@ extension SettingsDraft {
     #expect(loaded.longestRun == "90")
 
     #expect(loaded.accounts.map(\.name) == ["claude", "claude2"])
-    #expect(loaded.account("claude2") == .init(name: "claude2", permissionMode: "plan", toolServers: .planDeskOnly, serversSeen: ["playwright", "pm"]))
-    #expect(loaded.account("claude")?.toolServers == .these(["playwright"]))
-    #expect(loaded.account("claude")?.serversSeen == [])
+    #expect(loaded.account("claude2") == .init(name: "claude2", permissionMode: "plan", onlyPlanDeskTools: true))
 
     #expect(loaded.repositories.map(\.name) == ["gone", "notes", "shop"])
     #expect(loaded.repository("shop") == .init(name: "shop", path: "/Users/me/code/shop", testCommand: "npm test", handIn: .branch, remoteDelivers: .pr))
@@ -92,7 +88,7 @@ extension SettingsDraft {
     many.tasksAtOnce = 5
     many.longestRun = "60"
     try many.account("claude") { $0.permissionMode = "acceptEdits" }
-    try many.account("claude2") { $0.toolServers = .all }
+    try many.account("claude2") { $0.onlyPlanDeskTools = false }
     try many.repository("notes") { $0.testCommand = " make check " }
     try many.repository("shop") {
       $0.testCommand = ""
@@ -100,7 +96,7 @@ extension SettingsDraft {
     }
     #expect(
       many.patch(from: loaded)
-        == #"{"drivers":{"claude":{"permission_mode":"acceptEdits"},"claude2":{"mcp_servers":null,"strict_mcp":false}},"max_active_tasks":5,"repos":{"notes":{"test_command":"make check"},"shop":{"deliver":null,"test_command":null}},"run_timeout_minutes":60}"#
+        == #"{"drivers":{"claude":{"permission_mode":"acceptEdits"},"claude2":{"strict_mcp":false}},"max_active_tasks":5,"repos":{"notes":{"test_command":"make check"},"shop":{"deliver":null,"test_command":null}},"run_timeout_minutes":60}"#
     )
 
     var handIn = loaded
@@ -155,35 +151,6 @@ extension SettingsDraft {
     let patch = try #require(draft.patch(from: before))
     let read = try #require(try JSONSerialization.jsonObject(with: Data(patch.utf8)) as? [String: [String: [String: String]]])
     #expect(read == ["repos": [name: ["test_command": "t"]]])
-  }
-
-  @Test func `tool servers: every one, Plan desk only, or a list; a choice sends the list and takes strict_mcp off`() throws {
-    // No list and no strict_mcp: every server the account has.
-    var plain = report
-    plain.config.drivers["claude"] = .init(permissionMode: "auto", strictMCP: false)
-    #expect(SettingsDraft(plain).account("claude")?.toolServers == .all)
-    plain.config.drivers["claude"] = .init(permissionMode: "auto", strictMCP: false, mcpServers: [])
-    #expect(SettingsDraft(plain).account("claude")?.toolServers == .planDeskOnly)
-
-    for (choice, sent) in [
-      (ToolServers.all, #""mcp_servers":null"#),
-      (.planDeskOnly, #""mcp_servers":[]"#),
-      (.these(["playwright", "cloudflare"]), #""mcp_servers":["playwright","cloudflare"]"#),
-    ] {
-      var draft = loaded
-      try draft.account("claude") { $0.toolServers = choice }
-      #expect(draft.patch(from: loaded) == #"{"drivers":{"claude":{"# + sent + #","strict_mcp":false}}}"#)
-    }
-    // The tick boxes: every name seen and every name listed, but not Plan desk's own, which always loads.
-    var account = try #require(loaded.account("claude2"))
-    #expect(account.serverChoices == ["playwright"])
-    account.toolServers = .these(["cloudflare"])
-    #expect(account.serverChoices == ["cloudflare", "playwright"])
-
-    // Unchanged: nothing is sent.
-    var same = loaded
-    try same.account("claude") { $0.toolServers = .these(["playwright"]) }
-    #expect(same.patch(from: loaded) == nil)
   }
 
   @Test func `the window offers every permission mode but bypassPermissions, and shows it for an account that has it`() throws {

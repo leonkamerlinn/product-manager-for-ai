@@ -168,15 +168,6 @@ export function apiRouter(domain: Domain, helper: HelperRunner, problems: Proble
 
   // Related tasks cost a scan of the project; callers that don't show them pass ?related=0. The default
   // includes them, so a task page loaded before this change keeps working.
-  /** The runner's live feed of the task: entries after the id `after`. */
-  r.get('/tasks/:id/activity', (req, res) => {
-    res.json(domain.agentEntries(id(req), Number(req.query.after ?? 0)));
-  });
-
-  r.get('/tasks/:id/git-view', (req, res) => {
-    res.json({ view: domain.gitView(id(req)) });
-  });
-
   r.get('/tasks/:id', (req, res) => {
     const detail = domain.getTaskDetail(id(req));
     if (req.query.related === '0') return void res.json(detail);
@@ -366,7 +357,7 @@ export function apiRouter(domain: Domain, helper: HelperRunner, problems: Proble
   });
 
   // Live updates for the UI.
-  r.get('/events', eventStream(domain, problems, { agent: true }));
+  r.get('/events', eventStream(domain, problems));
 
   // ---------- the Problems page ----------
   r.get('/problems', (req, res) => {

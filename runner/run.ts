@@ -1,14 +1,12 @@
 // One run: the task's worktree, the agent's CLI in it, and what the process said when it ended.
 // Whether the step got done is not decided here: Plan desk answers that (see loop.ts).
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { expandHome, type RunnerConfig } from './config.ts';
 import type { AgentDriver, RunEnd, RunningAgent, StreamFacts } from './drivers.ts';
-import { ensureGuardHooks, guardEnv } from './guard.ts';
-import { allowedServersOf, runSettings } from './runSettings.ts';
+import { hookSettings } from './gate.ts';
 import type { PlannedRun } from './scheduler.ts';
-import type { RunWatch } from './watch.ts';
-import { baseRef, ensureWorktree, originUrl } from './worktree.ts';
+import { baseRef, ensureWorktree } from './worktree.ts';
 
 /** A planned run with its session decided: a new id to start, or the one to go on in. */
 export interface StepRun extends PlannedRun {
@@ -22,8 +20,6 @@ export interface RunDeps {
   driver: AgentDriver;
   /** Called once the agent's process is there, so the caller can show and stop it. */
   onAgent?: (agent: RunningAgent) => void;
-  /** The run's live view, made once its worktree is there; `runId` is the log file's name. */
-  watch?: (o: { runId: string }) => RunWatch;
   /** How long the run may take. Default: the config's `run_timeout_minutes`. */
   timeoutMs?: number;
   now?: () => number;
@@ -48,7 +44,7 @@ export interface RunOutcome {
   branch: string | null;
 }
 
-const NO_FACTS: StreamFacts = { init: false, mcpConnected: null, signedOut: false, limitedUntil: null, error: null, servers: [] };
+const NO_FACTS: StreamFacts = { init: false, mcpConnected: null, signedOut: false, limitedUntil: null, error: null };
 
 /** In words, what went wrong with a CLI process; null when it ran and ended without an error. */
 export function processFailure(profile: string, end: RunEnd): string | null {
@@ -85,12 +81,9 @@ export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> 
   const settings = logPath.replace(/\.jsonl$/, '.settings.json');
   const marker = logPath.replace(/\.jsonl$/, '.gate.json');
   let tree: { path: string; branch: string };
-  let env: Record<string, string>;
-  let gateBase = '';
   try {
     if (!repo) throw new Error(`No repository for project "${item.project}" in the runner's config.`);
     const repoPath = expandHome(repo.path);
-    const hooks = ensureGuardHooks(deps.home);
     tree = await ensureWorktree({
       home: deps.home,
       project: item.project,
@@ -100,18 +93,14 @@ export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> 
       recordedBranch: item.git?.branch ?? null,
     });
     mkdirSync(dirname(settings), { recursive: true });
-    gateBase = await baseRef(repoPath);
-    const gate = { home: deps.home, repo: repoPath, worktree: tree.path, branch: tree.branch, base: gateBase, deliver: item.deliver, marker, test: repo.test_command ?? null };
-    const account = deps.config.drivers[run.profile];
-    writeFileSync(settings, runSettings({ gate, allowedServers: account ? allowedServersOf(account) : null }));
-    // The agent's git pushes only the task's branch to the task's repository (guard.ts).
-    env = guardEnv({ hooks, branch: tree.branch, origin: await originUrl(repoPath) });
+    writeFileSync(
+      settings,
+      hookSettings({ home: deps.home, repo: repoPath, worktree: tree.path, branch: tree.branch, base: await baseRef(repoPath), deliver: item.deliver, marker, test: repo.test_command ?? null }),
+    );
   } catch (e) {
     return { ...outcome, failure: `The task's worktree could not be made: ${(e as Error).message}` };
   }
 
-  const watch = deps.watch?.({ runId: basename(logPath, '.jsonl') });
-  watch?.started({ worktree: tree.path, branch: tree.branch, base: gateBase });
   const agent = deps.driver.start({
     prompt: item.prompt,
     sessionId: run.sessionId,
@@ -121,8 +110,6 @@ export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> 
     cwd: tree.path,
     settings,
     logPath,
-    env,
-    onEvent: watch ? (e) => watch.event(e) : undefined,
   });
   deps.onAgent?.(agent);
   const limit = deps.timeoutMs ?? deps.config.run_timeout_minutes * 60_000;
@@ -133,7 +120,7 @@ export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> 
   }, limit);
   const end = await agent.done;
   clearTimeout(timer);
-  const done: RunOutcome = {
+  return {
     ...outcome,
     exitCode: end.exitCode,
     facts: end.facts,
@@ -144,10 +131,4 @@ export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> 
     worktree: tree.path,
     branch: tree.branch,
   };
-  try {
-    await watch?.ended(done);
-  } catch {
-    // the live view is a convenience: the run's outcome stands
-  }
-  return done;
 }

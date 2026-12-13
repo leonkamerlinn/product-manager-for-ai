@@ -9,7 +9,6 @@ import { SectionHelper } from '../components/HelperPanel.tsx';
 import { pendingCheck, ReplyPanel, useReply } from '../components/ReplyPanel.tsx';
 import { ReplyBar } from '../components/ReplyBar.tsx';
 import { ClaudePresence } from '../components/Presence.tsx';
-import { AgentView } from '../components/AgentView.tsx';
 import { AutoDoneInfo, DraftInfo, ExecutionInfo, FillAnswersInfo, HoldInfo, PriorityInfo, RunnerInfo } from '../components/Explanations.tsx';
 import { Comments, useCommentDraft } from '../components/Comments.tsx';
 import { ImageStrip } from '../components/ImageStrip.tsx';
@@ -927,8 +926,6 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
           )}
           {d.git && <GitLine git={d.git} />}
         </header>
-
-        {d.agent_view && <AgentView taskId={task.id} summary={d.agent_view} running={d.runtime?.state === 'running'} />}
 
         {task.status === 'draft' && <DraftActions detail={d} />}
 

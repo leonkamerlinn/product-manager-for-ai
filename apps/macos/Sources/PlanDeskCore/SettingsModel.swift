@@ -18,8 +18,6 @@ public final class SettingsModel {
   }
   /// Every permission mode the runner knows.
   public private(set) var modes: [String] = []
-  /// By account, a tool server's name typed to be added, not added yet.
-  public var typedServers: [String: String] = [:]
   /// The runner's sentence: why the settings were not read, or why a change was not made.
   public private(set) var problem: String?
 

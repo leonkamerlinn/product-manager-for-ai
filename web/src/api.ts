@@ -2,8 +2,6 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ApiError, failureMessage, fetchFailure, Lru, retryDelay, worthRetrying } from './load.ts';
 import { keepStreamOpen, type LiveStream, type StreamLike } from './liveStream.ts';
 import type {
-  AgentEntry,
-  GitView,
   Answer,
   Attachment,
   ClaudeView,
@@ -122,8 +120,6 @@ export const api = {
   /** After the runner gave up on a task: let it try the step again. */
   retryRun: (id: number) => call<{ runtime: Runtime }>('POST', `/tasks/${id}/runtime/retry`),
   runnerPrompt: (id: number) => call<RunnerPrompt>('GET', `/tasks/${id}/runner-prompt`),
-  agentEntries: (id: number, after: number) => call<{ entries: AgentEntry[]; more: boolean }>('GET', `/tasks/${id}/activity?after=${after}`),
-  gitView: (id: number) => call<{ view: GitView | null }>('GET', `/tasks/${id}/git-view`),
   /** States the task's whole hold; with no day and no tasks it is cleared. */
   setHold: (id: number, hold: { not_before: string | null; waits_for: number[] }) => call<{ hold: Hold | null }>('PUT', `/tasks/${id}/hold`, hold),
   /** The task page shows Claude's notes up to this one, so the mark on the task's row goes. */
@@ -181,44 +177,24 @@ export const replyImageUrl = (id: number) => `/api/reply-images/${id}/file`;
 
 // ---------- live updates ----------
 /**
- * Three kinds of change: tasks (everything the task pages show), problems (the Problems page and the
- * header count) and agent (a runner's live feed or git view of one task, every few seconds while it
- * runs). A recorded problem never reloads a task page, so a page whose load is refused can't
- * loop: refused, recorded, reloaded, refused again. An agent event reloads only the Agent section.
+ * Two kinds of change: tasks (everything the task pages show) and problems (the Problems page and the
+ * header count). A recorded problem never reloads a task page, so a page whose load is refused can't
+ * loop: refused, recorded, reloaded, refused again.
  */
-export type LiveKind = 'tasks' | 'problems' | 'agent';
+export type LiveKind = 'tasks' | 'problems';
 interface Listener {
   kind: LiveKind;
-  /** The event as the server sent it; undefined after a reconnect, when anything may have changed. */
-  fn: (event?: { type?: string; taskId?: number; part?: string }) => void;
+  fn: () => void;
 }
 const listeners = new Set<Listener>();
 let stream: LiveStream | null = null;
 
-function parsed(data: string): { type?: string; taskId?: number; part?: string } {
+function kindOf(data: string): LiveKind {
   try {
-    return (JSON.parse(data) as { type?: string; taskId?: number; part?: string }) ?? {};
+    return (JSON.parse(data) as { type?: string })?.type === 'problems' ? 'problems' : 'tasks';
   } catch {
-    return {};
+    return 'tasks';
   }
-}
-
-function kindOf(event: { type?: string }): LiveKind {
-  return event.type === 'problems' ? 'problems' : event.type === 'agent' ? 'agent' : 'tasks';
-}
-
-/**
- * Calls `fn` with the task's id and the part that changed (`feed` or `git`) when a runner sent more
- * of its live view; with neither after a reconnect, when anything may have changed.
- */
-export function onAgentEvent(fn: (taskId: number | null, part: 'feed' | 'git' | null) => void): () => void {
-  ensureSource();
-  const l: Listener = {
-    kind: 'agent',
-    fn: (e) => fn(typeof e?.taskId === 'number' ? e.taskId : null, e?.part === 'feed' || e?.part === 'git' ? e.part : null),
-  };
-  listeners.add(l);
-  return () => listeners.delete(l);
 }
 
 // Whether the event stream is up. While it is down the pages may be out of date.
@@ -237,9 +213,8 @@ function ensureSource() {
     // An EventSource has everything the stream needs; only its handler types are wider.
     open: () => new EventSource('/api/events') as unknown as StreamLike,
     onMessage: (data) => {
-      const event = parsed(data);
-      const kind = kindOf(event);
-      listeners.forEach((l) => l.kind === kind && l.fn(event));
+      const kind = kindOf(data);
+      listeners.forEach((l) => l.kind === kind && l.fn());
     },
     onState: (up) => {
       const wasDown = !connected;
