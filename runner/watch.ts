@@ -1,9 +1,11 @@
 // One run's feed for the Agents window in the menu bar app: a file beside the run's log, one JSON
-// line per entry, starting with the run's facts and ending with how it went. The app reads it as it
-// grows. A write that fails is dropped: the feed must never touch the run.
+// line per entry, starting with the run's facts and ending with how it went, and the task's git
+// state (git.json) after the agent changes files. The app reads both as they change. A write or a
+// snapshot that fails is dropped: neither may touch the run.
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { entriesOf, feedLine, type FeedEntry, type FeedState } from './feed.ts';
+import { gitSnapshot, writeGitView, type GitView } from './gitView.ts';
 import type { RunOutcome } from './run.ts';
 
 export interface RunWatch {
@@ -19,6 +21,9 @@ export interface RunWatch {
 export function feedPath(home: string, taskId: number, runId: string): string {
   return join(home, 'logs', `task-${taskId}`, `${runId}.feed.jsonl`);
 }
+
+/** The tools whose answer may mean the worktree changed. */
+const CHANGES = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Bash']);
 
 const outcomeOf = (o: RunOutcome): 'ok' | 'failed' | 'stopped' | 'limit' =>
   o.facts.limitedUntil !== null ? 'limit' : o.timedOut || (o.exitCode === null && o.started) ? 'stopped' : o.failure ? 'failed' : 'ok';
@@ -38,6 +43,10 @@ export function watchRun(o: {
   /** The task's page in Plan desk. */
   taskUrl: string;
   now?: () => number;
+  /** A git snapshot at most this often while the agent changes files (5000). */
+  snapshotEveryMs?: number;
+  /** How a snapshot is taken (the tests count them). */
+  snapshot?: (o: { worktree: string; branch: string; base: string }) => Promise<GitView>;
 }): RunWatch {
   const now = o.now ?? Date.now;
   const began = now();
@@ -57,8 +66,39 @@ export function watchRun(o: {
     }
   };
 
+  // Git snapshots: at most one every `every` ms while files change, and one at the end.
+  const every = o.snapshotEveryMs ?? 5000;
+  const snapshot = o.snapshot ?? gitSnapshot;
+  let tree: { worktree: string; branch: string; base: string } | null = null;
+  let lastAt = -Infinity;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let taking: Promise<void> | null = null;
+  const take = (): Promise<void> => {
+    if (!tree) return Promise.resolve();
+    const where = tree;
+    taking = (async () => {
+      try {
+        writeGitView(o.home, o.taskId, await snapshot(where));
+      } catch {
+        // a snapshot that fails is skipped; the next one tries again
+      }
+      // Measured from the end: a slow snapshot is not followed at once by another.
+      lastAt = now();
+    })();
+    return taking;
+  };
+  const soon = () => {
+    if (timer || !tree) return;
+    timer = setTimeout(() => {
+      timer = null;
+      void (taking ?? Promise.resolve()).then(take);
+    }, Math.max(0, lastAt + every - now()));
+    timer.unref?.();
+  };
+
   return {
     started(where) {
+      tree = where;
       write({
         kind: 'run',
         data: {
@@ -80,7 +120,9 @@ export function watchRun(o: {
     },
     event(e) {
       try {
-        for (const entry of entriesOf(e, state)) write(entry);
+        const entries = entriesOf(e, state);
+        for (const entry of entries) write(entry);
+        if (entries.some((x) => x.kind === 'result' && CHANGES.has(state.tools.get(String(x.data.id)) ?? ''))) soon();
         if (e.type === 'result') {
           if (typeof e.total_cost_usd === 'number') cost = e.total_cost_usd;
           const u = e.usage as Record<string, unknown> | undefined;
@@ -91,6 +133,10 @@ export function watchRun(o: {
       }
     },
     async ended(outcome) {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      if (taking) await taking;
+      await take();
       write({ kind: 'run', data: { phase: 'end', outcome: outcomeOf(outcome), detail: outcome.failure, duration_ms: now() - began, cost_usd: cost, tokens } });
     },
   };
