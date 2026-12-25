@@ -1,0 +1,149 @@
+// Git for the owner: what a copy changed, and the two ways its work leaves it. Both are buttons the
+// owner presses. No agent can reach them: the runner has no such call.
+import { execFile } from 'node:child_process';
+import { homedir } from 'node:os';
+import { gitSnapshot, type GitView } from '../../../../runner/gitView.ts';
+import { safeGitArgs } from '../../../../runner/safeGit.ts';
+import { baseRef, deliveryOf, originUrl } from '../../../../runner/worktree.ts';
+import type { Delivery, Pair, PullRequest } from '../shared/bridge.ts';
+import { files } from './files.ts';
+import type { Folder } from './folders.ts';
+
+export interface OwnersGit {
+  /** Null for a folder without git, or without a commit. */
+  changes(folder: Folder): Promise<GitView | null>;
+  /** A file as it was and as it is; null where it is not there or no text. */
+  pair(folder: Folder, path: string): Promise<Pair>;
+  delivery(folder: Folder): Promise<Delivery>;
+  pullRequestOf(folder: Folder): Promise<PullRequest | null>;
+  /** Pushes the chat's branch, and opens a pull request for it unless one is open. */
+  openPullRequest(folder: Folder, o: { title: string; body: string }): Promise<PullRequest>;
+  /** For a repository without a remote. Changes nothing unless all of it goes through. */
+  mergeIntoMain(folder: Folder, title: string): Promise<void>;
+}
+
+function run(program: string, args: string[], cwd: string, timeout = 60_000): Promise<string> {
+  return new Promise((done, fail) => {
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1', GH_PROMPT_DISABLED: '1', NO_COLOR: '1', LC_ALL: 'C' };
+    execFile(program, args, { cwd, timeout, env, maxBuffer: 32 * 1024 * 1024 }, (error, stdout, stderr) => {
+      if (!error) return done(stdout);
+      if (error.code === 'ENOENT') return fail(new Error(`${program} is not installed, or not on the PATH this app was built with.`));
+      fail(Object.assign(new Error((stderr || stdout).trim().split('\n').slice(-4).join('\n') || error.message), { code: error.code, stdout }));
+    });
+  });
+}
+
+export function ownersGit(o: { gh?: string }): OwnersGit {
+  const gh = o.gh ?? 'gh';
+  /** What each repository's copies are cut from: it can cost a question to the remote. */
+  const bases = new Map<string, Promise<string>>();
+
+  const git = async (cwd: string, ...args: string[]) => run('git', [...(await safeGitArgs(cwd)), ...args], cwd);
+  const isRepo = (path: string) => run('git', ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], path).then(() => true, () => false);
+  const branchOf = async (path: string) => (await git(path, 'symbolic-ref', '--quiet', '--short', 'HEAD').catch(() => '')).trim();
+
+  function baseOf(folder: Folder): Promise<string> {
+    // The project's own folder shows what is not committed.
+    if (folder.place.chat === undefined && folder.place.task === undefined) return Promise.resolve('HEAD');
+    let base = bases.get(folder.repo);
+    if (!base) {
+      base = safeGitArgs(folder.repo).then((safe) => baseRef(folder.repo, safe));
+      bases.set(folder.repo, base);
+      base.catch(() => bases.delete(folder.repo));
+    }
+    return base;
+  }
+
+  /** The branch of a chat, which is the only one that leaves its copy from here. */
+  async function chatBranch(folder: Folder): Promise<{ branch: string; base: string; ahead: number }> {
+    const { chat } = folder.place;
+    if (chat === undefined) throw new Error('Only a chat’s work leaves from here.');
+    const [branch, base] = [await branchOf(folder.path), await baseOf(folder)];
+    if (!new RegExp(`^pm/chat-${chat}(?:-|$)`).test(branch)) throw new Error(`The chat’s copy is on ${branch || 'no branch'}. Switch it back to its own branch, pm/chat-${chat}…, in the terminal.`);
+    const ahead = Number((await git(folder.path, 'rev-list', '--count', `${base}..HEAD`)).trim());
+    return { branch, base, ahead };
+  }
+
+  /** `owner/name` on GitHub. */
+  async function onGitHub(folder: Folder): Promise<string | null> {
+    return /github\.com[:/]+([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/.exec((await git(folder.repo, 'remote', 'get-url', 'origin').catch(() => '')).trim())?.[1] ?? null;
+  }
+
+  // gh runs git where it is started: it is started outside the copy, and told what it needs.
+  async function pullRequest(repo: string, branch: string): Promise<PullRequest | null> {
+    const found = JSON.parse(await run(gh, ['pr', 'list', '--repo', repo, '--head', branch, '--state', 'all', '--limit', '10', '--json', 'url,number,state'], homedir())) as PullRequest[];
+    const best = found.find((p) => p.state === 'OPEN') ?? found[0];
+    return best ? { url: best.url, number: best.number, state: best.state } : null;
+  }
+
+  return {
+    async changes(folder) {
+      if (!(await isRepo(folder.path))) return null;
+      return gitSnapshot({ worktree: folder.path, branch: (await branchOf(folder.path)) || 'no branch', base: await baseOf(folder) });
+    },
+    async pair(folder, path) {
+      const there = files(folder.path);
+      there.itself(path);
+      const base = (await git(folder.path, 'merge-base', await baseOf(folder), 'HEAD')).trim();
+      // The bytes as git keeps them: no filter and no converter runs.
+      const before = await git(folder.path, 'cat-file', 'blob', `${base}:${path}`).catch(() => null);
+      let after: string | null = null;
+      try {
+        const now = there.read(path);
+        after = 'text' in now ? now.text : null;
+      } catch {
+        // Deleted.
+      }
+      return { before: before?.includes('\0') ? null : before, after };
+    },
+    async delivery(folder) {
+      if ((await deliveryOf(folder.repo)) === 'pr') return 'pr';
+      return (await originUrl(folder.repo)) === null ? 'merge' : 'none';
+    },
+    async pullRequestOf(folder) {
+      const repo = await onGitHub(folder);
+      const branch = await branchOf(folder.path);
+      return repo && branch && folder.place.chat !== undefined ? pullRequest(repo, branch) : null;
+    },
+    async openPullRequest(folder, { title, body }) {
+      const { branch, base, ahead } = await chatBranch(folder);
+      const repo = await onGitHub(folder);
+      if (!repo) throw new Error('The project’s remote is not on GitHub.');
+      if (!ahead) throw new Error('There is nothing kept yet. Keep something first.');
+      await git(folder.path, 'push', '--quiet', 'origin', `refs/heads/${branch}:refs/heads/${branch}`);
+      const open = await pullRequest(repo, branch);
+      if (open?.state === 'OPEN') return open;
+      const said = await run(gh, ['pr', 'create', '--repo', repo, '--head', branch, '--base', base.replace(/^origin\//, ''), '--title', title, '--body', body], homedir());
+      const url = /https:\/\/\S+\/pull\/(\d+)/.exec(said);
+      if (!url) throw new Error(`GitHub did not say where the pull request is: ${said.trim()}`);
+      return { url: url[0], number: Number(url[1]), state: 'OPEN' };
+    },
+    async mergeIntoMain(folder, title) {
+      const { branch, base, ahead } = await chatBranch(folder);
+      const { repo } = folder;
+      if ((await originUrl(repo)) !== null) throw new Error('The project has a remote: open a pull request instead.');
+      if (!ahead) {
+        const kept = (await git(repo, 'rev-list', '--count', '--merges', `--grep=^Merge `, base)).trim() !== '0';
+        throw new Error(kept ? `Everything kept is in ${base} already.` : 'There is nothing kept yet. Keep something first.');
+      }
+      const on = await branchOf(repo);
+      if (on !== base) throw new Error(`The project’s folder is on ${on || 'no branch'}, not on ${base}. Switch it to ${base} first.`);
+      if ((await git(repo, 'status', '--porcelain', '--untracked-files=no')).trim()) throw new Error('The project’s folder has changes that are not committed. Commit them or put them away first.');
+      // Tried without touching anything first.
+      const conflicts = await git(repo, 'merge-tree', '--write-tree', '--name-only', '--no-messages', base, branch).then(
+        () => [],
+        (e: { code?: unknown; stdout?: string; message: string }) => {
+          if (e.code !== 1) throw e;
+          return (e.stdout ?? '').split('\n').slice(1).filter(Boolean);
+        },
+      );
+      if (conflicts.length) throw new Error(`${base} changed the same lines: ${conflicts.slice(0, 5).join(', ')}${conflicts.length > 5 ? ` and ${conflicts.length - 5} more` : ''}. Ask the agent to bring its branch up to date with ${base}, keep that, and merge again.`);
+      try {
+        await git(repo, 'merge', '--no-ff', '--quiet', '-m', `Merge ${title.replace(/\s+/g, ' ').trim()}`, `refs/heads/${branch}`);
+      } catch (e) {
+        await git(repo, 'merge', '--abort').catch(() => {});
+        throw e;
+      }
+    },
+  };
+}

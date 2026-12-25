@@ -127,3 +127,12 @@ test('a filter of the user own settings stays, also when the repository names an
     process.env.GIT_CONFIG_GLOBAL = before;
   }
 });
+
+test('a merge program is taken from the user’s settings only', async () => {
+  const repo = makeRepo();
+  sh(repo, 'config', 'merge.theirs-always.name', 'words, not a program');
+  sh(repo, 'config', 'merge.theirs-always.driver', 'touch ran');
+  const args = await safeGitArgs(repo);
+  assert.ok(args.includes('merge.theirs-always.driver=false'), args.join(' '));
+  assert.ok(!args.some((a) => a.includes('.name=')));
+});

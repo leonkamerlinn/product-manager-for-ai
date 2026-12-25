@@ -1,6 +1,7 @@
 // A stand-in for GitHub's `gh` CLI in the runner's tests. As a command it answers
-// `gh pr view <url> --json state` from a file, `gh auth status` and `gh --version`; as a module it
-// gives a test the command and the means to say what state a pull request is in.
+// `gh pr view <url> --json state` from a file, `gh pr list --head`, `gh pr create`, `gh auth status`
+// and `gh --version`; as a module it gives a test the command and the means to say what state a pull
+// request is in.
 import { appendFileSync, chmodSync, existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -58,6 +59,19 @@ function main(): number {
       return 1;
     }
     console.log(JSON.stringify({ state }));
+    return 0;
+  }
+  const given = (name: string) => args[args.indexOf(name) + 1] ?? '';
+  const opened = join(dir, 'gh-opened.json');
+  const all = existsSync(opened) ? (JSON.parse(readFileSync(opened, 'utf8')) as Record<string, string>[]) : [];
+  if (args[0] === 'pr' && args[1] === 'list') {
+    console.log(JSON.stringify(all.filter((p) => p.headRefName === given('--head'))));
+    return 0;
+  }
+  if (args[0] === 'pr' && args[1] === 'create') {
+    const url = `https://github.com/${given('--repo')}/pull/${all.length + 1}`;
+    writeFileSync(opened, JSON.stringify([...all, { url, number: all.length + 1, state: 'OPEN', headRefName: given('--head'), title: given('--title'), body: given('--body'), base: given('--base') }]));
+    console.log(`Creating pull request\n${url}`);
     return 0;
   }
   console.error(`unknown command "${args.join(' ')}" for the fake gh`);

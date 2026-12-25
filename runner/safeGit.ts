@@ -1,4 +1,4 @@
-// Git's own settings can name programs: hooks, a file monitor, filters, a signing program. An agent
+// Git's own settings can name programs: hooks, a file monitor, filters, merge drivers, a signing program. An agent
 // can write the settings of the repository it works in, and the runner's git runs outside the
 // agent's session. So the runner's own git in a chat's copy takes programs only from the user's
 // settings (global and system), never from the repository's.
@@ -22,10 +22,10 @@ interface Setting {
 /** Settings of Git LFS that name a program. It reads the repository's settings itself, so they cannot be switched off from here. */
 const LFS_PROGRAM = /^lfs\.(?:extension|customtransfer)\.|^lfs\.(?:.*\.)?standalonetransferagent$/i;
 
-/** Every filter, hook and Git LFS setting there is, with where it comes from. */
+/** Every filter, hook, merge driver and Git LFS setting there is, with where it comes from. */
 function named(cwd: string): Promise<Setting[]> {
   return new Promise((done, fail) => {
-    execFile('git', ['config', '-z', '--show-scope', '--get-regexp', '^(filter|hook|lfs)\\.'], { cwd, timeout: 30_000, env: { ...process.env, LC_ALL: 'C' } }, (error, stdout) => {
+    execFile('git', ['config', '-z', '--show-scope', '--get-regexp', '^(filter|hook|lfs|merge\\..*)\\.'], { cwd, timeout: 30_000, env: { ...process.env, LC_ALL: 'C' } }, (error, stdout) => {
       // Exit code 1 is "none". Any other failure ends the call: going on without the list would run them.
       if (error && error.code !== 1) return fail(new Error(`git config failed in ${cwd}: ${error.message}`));
       const parts = stdout.split('\0');
@@ -57,6 +57,11 @@ export async function safeGitArgs(cwd: string): Promise<string[]> {
     if (s.name.startsWith('lfs.')) continue;
     if (s.name.startsWith('hook.')) {
       args.push(`${s.name.slice(0, s.name.lastIndexOf('.'))}.enabled=false`);
+      continue;
+    }
+    if (s.name.startsWith('merge.')) {
+      // `false` fails: the lines count as a conflict, and a person decides.
+      if (/\.driver$/i.test(s.name)) args.push(`${s.name}=${all.filter((o) => theirs(o) && o.name === s.name).pop()?.value ?? 'false'}`);
       continue;
     }
     const field = s.name.slice(s.name.lastIndexOf('.') + 1).toLowerCase();
