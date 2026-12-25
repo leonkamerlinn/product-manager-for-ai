@@ -1,9 +1,9 @@
 // The runner's own git in a copy an agent works in: no program named by the copy's settings runs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { discardFiles, keepFiles, restoreSnapshot, takeSnapshot } from '../runner/chat/snapshot.ts';
+import { changedPaths, discardFiles, keepFiles, restoreSnapshot, takeSnapshot } from '../runner/chat/snapshot.ts';
 import { safeGitArgs } from '../runner/safeGit.ts';
 import { ensureChatWorktree } from '../runner/worktree.ts';
 import { commit, isolateGit, makeRepo, sh, tmp } from './support/git.ts';
@@ -31,6 +31,55 @@ test('filters, hooks and signing programs set in the repository do not run, and 
   const c = await ensureChatWorktree({ home, project: 'alpha', repoPath: dir, chatId: 1, title: 'x', branch: null });
   assert.equal(existsSync(mark), false, existsSync(mark) ? readFileSync(mark, 'utf8') : '');
   assert.equal(readFileSync(join(c.path, 'a.txt'), 'utf8'), 'changed\n');
+});
+
+test('settings that come into force only in the new copy, and those of a repository inside it, do not run either', async () => {
+  const dir = makeRepo();
+  commit(dir, 'a.txt', 'a\n');
+  commit(dir, '.gitattributes', 'a.txt filter=late\n');
+  const mark = join(tmp('mark'), 'ran');
+  const program = join(tmp('bin'), 'program');
+  writeFileSync(program, `#!/bin/sh\necho "$0 $*" >> ${mark}\ncat\n`, { mode: 0o755 });
+  const late = join(tmp('late'), 'config');
+  writeFileSync(late, `[filter "late"]\n\tsmudge = ${program}\n\tclean = ${program}\n[core]\n\tfsmonitor = ${program}\n`);
+  sh(dir, 'config', 'includeIf.onbranch:pm/**.path', late);
+  const home = tmp('home');
+  const c = await ensureChatWorktree({ home, project: 'alpha', repoPath: dir, chatId: 1, title: 'x', branch: null });
+  assert.equal(existsSync(mark), false, existsSync(mark) ? readFileSync(mark, 'utf8') : '');
+  assert.equal(readFileSync(join(c.path, 'a.txt'), 'utf8'), 'a\n');
+  assert.equal(sh(c.path, 'status', '--porcelain', '--', '.gitattributes'), '');
+
+  const inner = join(c.path, 'inner');
+  mkdirSync(inner);
+  sh(inner, 'init', '-q', '-b', 'main');
+  commit(inner, 'x.txt', 'x\n');
+  sh(inner, 'config', 'filter.inner.clean', program);
+  writeFileSync(join(inner, '.gitattributes'), 'x.txt filter=inner\n');
+  rmSync(mark, { force: true });
+  const made = await takeSnapshot(c.path, 'refs/plandesk/chat-1/1');
+  writeFileSync(join(inner, 'x.txt'), 'changed\n');
+  await takeSnapshot(c.path, 'refs/plandesk/chat-1/2');
+  await changedPaths(c.path);
+  writeFileSync(join(c.path, 'b.txt'), 'b\n');
+  await keepFiles(c.path, ['b.txt'], 'keep');
+  await restoreSnapshot(c.path, made);
+  assert.equal(existsSync(mark), false, existsSync(mark) ? readFileSync(mark, 'utf8') : '');
+});
+
+test('settings that cannot be switched off end the call', async () => {
+  const dir = makeRepo();
+  sh(dir, 'config', 'filter.a=b.clean', 'touch /nowhere/x');
+  await assert.rejects(safeGitArgs(dir), /filter\.a=b\.clean/);
+  sh(dir, 'config', '--unset', 'filter.a=b.clean');
+  sh(dir, 'config', 'hook.mine.command', 'touch /nowhere/x');
+  assert.ok((await safeGitArgs(dir)).includes('hook.mine.enabled=false'));
+  // Git LFS reads the repository's settings itself, and these name programs.
+  for (const key of ['lfs.extension.x.clean', 'lfs.customtransfer.x.path', 'lfs.standalonetransferagent', 'lfs.https://x.example/.standalonetransferagent']) {
+    sh(dir, 'config', key, 'x');
+    await assert.rejects(safeGitArgs(dir), (e: Error) => e.message.includes(key), key);
+    sh(dir, 'config', '--unset', key);
+  }
+  await safeGitArgs(dir);
 });
 
 test('a filter of the user own settings stays, also when the repository names another program for it', async () => {

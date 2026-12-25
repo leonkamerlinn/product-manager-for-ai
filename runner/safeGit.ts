@@ -18,10 +18,13 @@ interface Setting {
   value: string;
 }
 
-/** Every filter setting there is, with where it comes from. */
-function filters(cwd: string): Promise<Setting[]> {
+/** Settings of Git LFS that name a program. It reads the repository's settings itself, so they cannot be switched off from here. */
+const LFS_PROGRAM = /^lfs\.(?:extension|customtransfer)\.|^lfs\.(?:.*\.)?standalonetransferagent$/i;
+
+/** Every filter, hook and Git LFS setting there is, with where it comes from. */
+function named(cwd: string): Promise<Setting[]> {
   return new Promise((done, fail) => {
-    execFile('git', ['config', '-z', '--show-scope', '--get-regexp', '^filter\\.'], { cwd, timeout: 30_000, env: { ...process.env, LC_ALL: 'C' } }, (error, stdout) => {
+    execFile('git', ['config', '-z', '--show-scope', '--get-regexp', '^(filter|hook|lfs)\\.'], { cwd, timeout: 30_000, env: { ...process.env, LC_ALL: 'C' } }, (error, stdout) => {
       // Exit code 1 is "none". Any other failure ends the call: going on without the list would run them.
       if (error && error.code !== 1) return fail(new Error(`git config failed in ${cwd}: ${error.message}`));
       const parts = stdout.split('\0');
@@ -35,13 +38,26 @@ function filters(cwd: string): Promise<Setting[]> {
   });
 }
 
-/** What goes between `git` and its command, in a folder an agent works in. */
+/**
+ * What goes between `git` and its command, in a folder an agent works in. `cwd` must be the folder
+ * the command works on: settings may be in force in one copy of a repository only. Fails when the
+ * repository names a program in a way that cannot be switched off.
+ */
 export async function safeGitArgs(cwd: string): Promise<string[]> {
   const args = ['core.fsmonitor=false', 'core.hooksPath=/dev/null', 'core.pager=cat', 'commit.gpgSign=false', 'advice.addEmbeddedRepo=false'];
-  const all = await filters(cwd);
+  // No tidying up in the background, and no going into a repository inside this one: it has settings of its own.
+  args.push('gc.auto=0', 'maintenance.auto=false', 'submodule.recurse=false', 'diff.ignoreSubmodules=dirty', 'status.submoduleSummary=false');
+  const all = await named(cwd);
   const theirs = (s: Setting) => s.scope === 'global' || s.scope === 'system';
   for (const s of all) {
     if (theirs(s)) continue;
+    // `-c` ends a name at its first "=": such a one would stay in force.
+    if (LFS_PROGRAM.test(s.name) || /[=\n]/.test(s.name)) throw new Error(`The repository's git settings name a program (${s.name}) that Plan desk will not run. Remove the setting, or set it for your account with git config --global.`);
+    if (s.name.startsWith('lfs.')) continue;
+    if (s.name.startsWith('hook.')) {
+      args.push(`${s.name.slice(0, s.name.lastIndexOf('.'))}.enabled=false`);
+      continue;
+    }
     const field = s.name.slice(s.name.lastIndexOf('.') + 1).toLowerCase();
     const driver = s.name.slice('filter.'.length, s.name.lastIndexOf('.'));
     if (driver === 'lfs' && (s.value === LFS[field] || field === 'required')) continue;

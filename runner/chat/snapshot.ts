@@ -93,7 +93,7 @@ export async function restoreSnapshot(worktree: string, commit: string): Promise
 
 /** The files that are not as the last commit has them, new ones included, sorted. */
 export async function changedPaths(worktree: string): Promise<string[]> {
-  const said = await git(worktree, ['status', '-z', '--porcelain=v1', '--untracked-files=all', '--no-renames'], { env: { GIT_OPTIONAL_LOCKS: '0' } });
+  const said = await git(worktree, ['status', '-z', '--porcelain=v1', '--untracked-files=all', '--no-renames', '--ignore-submodules=dirty'], { env: { GIT_OPTIONAL_LOCKS: '0' } });
   return [...new Set(said.split('\0').filter(Boolean).map((e) => e.slice(3)))].sort();
 }
 

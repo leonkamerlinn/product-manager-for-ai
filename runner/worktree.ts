@@ -254,23 +254,32 @@ export async function ensureChatWorktree(req: ChatWorktreeRequest): Promise<{ pa
   const { home, repoPath, chatId } = req;
   const path = chatWorktreePath(home, req.project, chatId);
   return withRepoLock(home, repoPath, async () => {
-    await git(repoPath, ['worktree', 'prune']);
+    // An agent of an earlier chat could have set hooks and filters in the repository: none of them runs here.
+    const safe = await safeGitArgs(repoPath);
+    await git(repoPath, [...safe, 'worktree', 'prune']);
     const there = existsSync(path) && (await worktrees(repoPath)).some((t) => t.path === real(path));
     if (there && req.branch) return { path, branch: req.branch, base: await baseRef(repoPath), created: false };
     mkdirSync(dirname(path), { recursive: true });
-    if (await hasOrigin(repoPath)) await git(repoPath, ['fetch', '--quiet', 'origin'], { timeoutMs: FETCH_TIMEOUT_MS });
+    if (await hasOrigin(repoPath)) await git(repoPath, [...safe, 'fetch', '--quiet', 'origin'], { timeoutMs: FETCH_TIMEOUT_MS });
     const base = await baseRef(repoPath);
-    // Making it writes files and would run the repository's hooks and filters: an agent of an earlier chat could have set those.
-    const safe = await safeGitArgs(repoPath);
-    if (req.branch && (await refExists(repoPath, `refs/heads/${req.branch}`))) {
-      await git(repoPath, [...safe, 'worktree', 'add', '--quiet', path, req.branch]);
-      return { path, branch: req.branch, base, created: true };
+    let branch = req.branch;
+    if (branch && (await refExists(repoPath, `refs/heads/${branch}`))) {
+      await git(repoPath, [...safe, 'worktree', 'add', '--quiet', '--no-checkout', path, branch]);
+    } else {
+      const s = slug(req.title);
+      const wanted = s ? `pm/chat-${chatId}-${s}` : `pm/chat-${chatId}`;
+      branch = wanted;
+      for (let n = 2; await refExists(repoPath, `refs/heads/${branch}`); n++) branch = `${wanted}-${n}`;
+      await git(repoPath, [...safe, 'worktree', 'add', '--quiet', '--no-checkout', '--no-track', '-b', branch, path, base]);
     }
-    const s = slug(req.title);
-    const wanted = s ? `pm/chat-${chatId}-${s}` : `pm/chat-${chatId}`;
-    let branch = wanted;
-    for (let n = 2; await refExists(repoPath, `refs/heads/${branch}`); n++) branch = `${wanted}-${n}`;
-    await git(repoPath, [...safe, 'worktree', 'add', '--quiet', '--no-track', '-b', branch, path, base]);
+    try {
+      // The files come after, with the settings that are in force in the copy itself.
+      await git(path, [...(await safeGitArgs(path)), 'reset', '--quiet', '--hard']);
+    } catch (e) {
+      // Without its files it would look as if they had all been deleted.
+      await git(repoPath, [...safe, 'worktree', 'remove', '--force', path]).catch(() => {});
+      throw e;
+    }
     return { path, branch, base, created: true };
   });
 }
@@ -279,8 +288,9 @@ export async function ensureChatWorktree(req: ChatWorktreeRequest): Promise<{ pa
 export async function removeChatWorktree(req: Pick<ChatWorktreeRequest, 'home' | 'project' | 'repoPath' | 'chatId'>): Promise<void> {
   const path = chatWorktreePath(req.home, req.project, req.chatId);
   await withRepoLock(req.home, req.repoPath, async () => {
-    if (existsSync(path)) await git(req.repoPath, [...(await safeGitArgs(req.repoPath)), 'worktree', 'remove', '--force', path]);
-    await git(req.repoPath, ['worktree', 'prune']);
+    const safe = await safeGitArgs(existsSync(path) ? path : req.repoPath);
+    if (existsSync(path)) await git(req.repoPath, [...safe, 'worktree', 'remove', '--force', path]);
+    await git(req.repoPath, [...safe, 'worktree', 'prune']);
   });
 }
 
