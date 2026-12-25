@@ -16,6 +16,9 @@ const colours = (dark: boolean) =>
 /** After our own, the fonts a prompt's little pictures come from, where the owner has one of them. */
 const FONTS = ["'Spline Sans Mono Variable'", 'ui-monospace', 'Menlo', "'MesloLGS NF'", "'Symbols Nerd Font Mono'", "'FiraCode Nerd Font Mono'", "'FiraCode Nerd Font'", "'JetBrainsMono Nerd Font'", "'Hack Nerd Font'", 'monospace'].join(', ');
 
+/** Those whose output a window has answered already. */
+const answered = new Set<number>();
+
 function Shell({ id, visible }: { id: number; visible: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   const kept = useRef<{ term: Terminal; fit: FitAddon } | null>(null);
@@ -43,9 +46,14 @@ function Shell({ id, visible }: { id: number; visible: boolean }) {
       // The end of what is there may be the beginning of what was told meanwhile.
       let same = Math.min(late.length, text.length);
       while (same > 0 && !text.endsWith(late.slice(0, same))) same--;
-      term.write(text + late.slice(same));
+      // A program asks the terminal things (where is the cursor?), and the answer is typed for it. What
+      // is only shown again was answered then: a second answer would land in the shell as if typed.
+      const again = answered.has(id);
+      answered.add(id);
+      if (!again) type();
+      term.write(text + late.slice(same), again ? type : undefined);
     });
-    term.onData((text) => void desk.typeTerminal(id, text));
+    const type = () => void term.onData((text) => void desk.typeTerminal(id, text));
     term.onResize(({ cols, rows }) => void desk.sizeTerminal(id, cols, rows));
     const watch = new ResizeObserver(() => host.current?.offsetWidth && fit.fit());
     watch.observe(host.current!);

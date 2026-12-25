@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Chat, Delivery, GitView, Pair, Place, PullRequest } from '../shared/bridge.ts';
 import { onPlace } from './code.ts';
-import { attempt, desk, keyOf, remember, remembered, soon, tell } from './desk.ts';
+import { attempt, desk, keyOf, remember, remembered, soon, tell, useSettled } from './desk.ts';
 import { DiffView } from './DiffView.tsx';
 import { Dialog, Empty, Icon } from './parts.tsx';
 import { look, wanted } from './view.ts';
@@ -20,18 +20,27 @@ export function useChanges(place: Place): Changes {
   const [changes, setChanges] = useState<Changes & { key: string }>({ key, view: undefined, error: null });
   useEffect(() => {
     let gone = false;
-    const load = soon(
-      () =>
-        desk.changes(place).then(
-          (view) => {
-            // By name: a file that is kept stays where it was in the list.
-            view?.files.sort((a, b) => a.path.localeCompare(b.path, 'en', { numeric: true }));
-            if (!gone) setChanges({ key, view, error: null });
-          },
-          (e: Error) => !gone && setChanges({ key, view: null, error: e.message }),
-        ),
-      60,
-    );
+    let [looking, again] = [false, false];
+    const read = () =>
+      desk.changes(place).then(
+        (view) => {
+          // By name: a file that is kept stays where it was in the list.
+          view?.files.sort((a, b) => a.path.localeCompare(b.path, 'en', { numeric: true }));
+          if (!gone) setChanges({ key, view, error: null });
+        },
+        (e: Error) => !gone && setChanges({ key, view: null, error: e.message }),
+      );
+    // One at a time: in a large project a look can take longer than the agent does to its next file.
+    const load = soon(async () => {
+      again = true;
+      if (looking) return;
+      looking = true;
+      while (again && !gone) {
+        again = false;
+        await read();
+      }
+      looking = false;
+    }, 60);
     load();
     const off = onPlace(place, load);
     return () => {
@@ -100,6 +109,8 @@ export function ChangesPane({ place, chat, changes }: { place: Place; chat: Chat
   const files = view?.files ?? [];
   const file = files.find((f) => f.path === path) ?? files[0];
   const pair = usePair(place, file, view?.at);
+  // The next file moves up to where the last one was.
+  const settled = useSettled(files.filter((f) => f.uncommitted).map((f) => f.path).join('\n'));
 
   // A file asked for in the conversation. One without changes opens in Files.
   const askKey = ask?.at === 'changes' ? ask.key : null;
@@ -156,7 +167,7 @@ export function ChangesPane({ place, chat, changes }: { place: Place; chat: Chat
             file={f}
             on={f === file}
             mine={chat !== null}
-            busy={busy}
+            busy={busy || !settled}
             onShow={() => setPath(f.path)}
             onKeep={() => void act(() => desk.keepChanges(chat!.id, [f.path]))}
             onDiscard={() => void act(() => desk.discardChanges(chat!.id, [f.path]))}
@@ -199,10 +210,10 @@ export function ChangesPane({ place, chat, changes }: { place: Place; chat: Chat
         open > 0 ? (
           <div className="bar">
             <span className="grow muted">{busy && !working ? 'You can keep or discard once the agent is done' : 'Dashed blue is a draft until you keep it'}</span>
-            <button type="button" className="btn" disabled={busy} onClick={() => void act(() => desk.discardChanges(chat.id, null))}>
+            <button type="button" className="btn" disabled={busy || !settled} onClick={() => void act(() => desk.discardChanges(chat.id, null))}>
               Discard all
             </button>
-            <button type="button" className="btn ink" disabled={busy} onClick={() => void act(() => desk.keepChanges(chat.id, null))}>
+            <button type="button" className="btn ink" disabled={busy || !settled} onClick={() => void act(() => desk.keepChanges(chat.id, null))}>
               Keep all
             </button>
           </div>
@@ -213,7 +224,7 @@ export function ChangesPane({ place, chat, changes }: { place: Place; chat: Chat
         <div className="bar">
           <span className="muted">
             {place.task !== undefined
-              ? `${view.uncommitted ? `${view.uncommitted} not committed yet, ` : ''}${view.commits.length} ${view.commits.length === 1 ? 'commit' : 'commits'} on the task's branch, ${view.branch}`
+              ? `${view.uncommitted ? `${view.uncommitted} not committed yet, ` : ''}${view.ahead} ${view.ahead === 1 ? 'commit' : 'commits'} on the task's branch, ${view.branch}`
               : `Your own folder on branch ${view.branch}. Commit it in the terminal.`}
           </span>
         </div>
@@ -307,7 +318,7 @@ function Leave({ place, chat, view }: { place: Place; chat: Chat; view: GitView 
             Merge into {main} of {chat.project}?
           </h2>
           <p>
-            {view.commits.length} {view.commits.length === 1 ? 'commit' : 'commits'} of this chat go into {main} in your own folder. If {main} changed the same lines, nothing is merged and you are told which files.
+            {view.ahead} {view.ahead === 1 ? 'commit' : 'commits'} of this chat go into {main} in your own folder. If {main} changed the same lines, nothing is merged and you are told which files.
           </p>
           <div className="row end">
             <button type="button" className="btn" onClick={() => setMerging(false)}>

@@ -94,6 +94,7 @@ export interface Desk {
   tasks: { plan: number; review: number; draft: number };
   api(method: string, path: string, body?: unknown): Promise<any>;
   stopRunner(): Promise<void>;
+  stopServer(): Promise<unknown>;
   stop(): Promise<void>;
 }
 
@@ -217,6 +218,7 @@ export async function startDesk(o: { port?: number; runner?: boolean; password?:
     tasks: { plan, review, draft },
     api,
     stopRunner,
+    stopServer: () => stopServer(),
     async stop() {
       await stopRunner();
       await stopServer();

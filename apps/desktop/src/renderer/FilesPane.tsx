@@ -259,7 +259,7 @@ export function FilesPane({ place, path: folderPath, branch, changes, visible }:
           </Empty>
         ) : (
           <>
-            {file.clash && <Clash place={place} path={file.path} now={file.clash.now} />}
+            {file.clash && <Clash place={place} path={file.path} clash={file.clash} />}
             {file.shown.kind === 'text' ? (
               <Editor place={place} path={file.path} line={line} />
             ) : file.shown.kind === 'picture' ? (
@@ -381,18 +381,18 @@ export function FilesPane({ place, path: folderPath, branch, changes, visible }:
 }
 
 /** Both wrote the file: the owner says which one it is. */
-function Clash({ place, path, now }: { place: Place; path: string; now: string | null }) {
+function Clash({ place, path, clash: { now, there } }: { place: Place; path: string; clash: { now: string | null; there: boolean } }) {
   const [comparing, setComparing] = useState(false);
   return (
     <div className="clash" role="alert">
-      <p className="grow">{now === null ? 'This file was deleted while you typed in it.' : 'This file was changed on the disk while you typed in it.'}</p>
+      <p className="grow">{!there ? 'This file was deleted while you typed in it.' : now === null ? 'Something that is no text, or too large to show, took the place of this file while you typed in it.' : 'This file was changed on the disk while you typed in it.'}</p>
       {now !== null && (
         <button type="button" className="btn" onClick={() => setComparing(true)}>
           Compare
         </button>
       )}
       <button type="button" className="btn" onClick={() => void attempt(() => code.takeTheirs(place, path))}>
-        {now === null ? 'Let it go' : 'Take the other version'}
+        {there ? 'Take the other version' : 'Let it go'}
       </button>
       <button type="button" className="btn" onClick={() => void attempt(() => code.keepMine(place, path))}>
         Save mine

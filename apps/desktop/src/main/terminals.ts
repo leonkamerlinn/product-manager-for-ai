@@ -13,6 +13,8 @@ export interface Terminals {
   type(id: number, text: string): void;
   size(id: number, columns: number, rows: number): void;
   close(id: number): void;
+  /** The keys of those whose folder is not there any more. */
+  gone(): string[];
   closeAll(): void;
 }
 
@@ -28,13 +30,14 @@ export const ownersShell = (): string => [process.env.SHELL, userInfo().shell, '
 const sane = (n: number, most: number) => Math.min(Math.max(Math.trunc(n) || 1, 2), most);
 
 export function terminals(o: { onText: (id: number, text: string) => void; onEnd: (id: number) => void }): Terminals {
-  const all = new Map<number, { key: string; pty: IPty; output: string }>();
+  const all = new Map<number, { key: string; cwd: string; pty: IPty; output: string }>();
   let last = 0;
 
   const close = (id: number) => {
     const t = all.get(id);
     if (!t) return;
     all.delete(id);
+    o.onEnd(id);
     // Closing the terminal ends what runs in it, as closing a window of Terminal does.
     t.pty.kill();
   };
@@ -43,7 +46,7 @@ export function terminals(o: { onText: (id: number, text: string) => void; onEnd
     open(key, cwd, columns, rows) {
       const id = ++last;
       const pty = spawn(ownersShell(), ['-l'], { name: 'xterm-256color', cwd, cols: sane(columns, 500), rows: sane(rows, 300), env: ownersEnv() });
-      const terminal = { key, pty, output: '' };
+      const terminal = { key, cwd, pty, output: '' };
       all.set(id, terminal);
       let waiting = '';
       pty.onData((text) => {
@@ -65,6 +68,7 @@ export function terminals(o: { onText: (id: number, text: string) => void; onEnd
     type: (id, text) => all.get(id)?.pty.write(text),
     size: (id, columns, rows) => all.get(id)?.pty.resize(sane(columns, 500), sane(rows, 300)),
     close,
+    gone: () => [...all.values()].filter((t) => !existsSync(t.cwd)).map((t) => t.key),
     closeAll: () => [...all.keys()].forEach(close),
   };
 }

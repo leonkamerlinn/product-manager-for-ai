@@ -26,6 +26,8 @@ function tree() {
   return { root, outside, f: files(root) };
 }
 
+const stampAt = (f: ReturnType<typeof files>, path: string) => (f.read(path) as { stamp: string }).stamp;
+
 test('a folder’s entries: folders first, in the order a person counts, without .git', () => {
   const { f } = tree();
   assert.deepEqual(f.list('').map((e) => `${e.kind} ${e.path}`), ['folder src', 'file b9.txt', 'file b10.txt', 'other dangling.txt', 'file in.ts', 'other out', 'other out.txt']);
@@ -57,7 +59,7 @@ test('a save writes what was opened, and nothing when the file is another by now
   assert.equal(saved.ok, true);
   assert.equal(statSync(path).mode, mode);
   writeFileSync(path, 'const a = 3;\n');
-  assert.deepEqual(f.write('src/a.ts', 'mine', saved.stamp), { ok: false, now: 'const a = 3;\n' });
+  assert.deepEqual(f.write('src/a.ts', 'mine', saved.stamp), { ok: false, now: 'const a = 3;\n', stamp: stampAt(f, 'src/a.ts') });
   assert.equal(readFileSync(path, 'utf8'), 'const a = 3;\n');
   // The owner has seen both and keeps theirs.
   const now = f.read('src/a.ts') as { stamp: string };
@@ -69,11 +71,11 @@ test('a file that is gone, or that is new', () => {
   const { root, f } = tree();
   const { stamp } = f.read('b9.txt') as { stamp: string };
   f.rename('b9.txt', 'src/nine.txt');
-  assert.deepEqual(f.write('b9.txt', 'x', stamp), { ok: false, now: null });
+  assert.deepEqual(f.write('b9.txt', 'x', stamp), { ok: false, now: null, stamp: null });
   assert.ok(!existsSync(join(root, 'b9.txt')));
   assert.equal(f.write('new/deep/file.ts', 'x', null).ok, true);
   assert.equal(readFileSync(join(root, 'new/deep/file.ts'), 'utf8'), 'x');
-  assert.deepEqual(f.write('new/deep/file.ts', 'y', null), { ok: false, now: 'x' });
+  assert.deepEqual(f.write('new/deep/file.ts', 'y', null), { ok: false, now: 'x', stamp: stampAt(f, 'new/deep/file.ts') });
   assert.throws(() => f.rename('b10.txt', 'src/a.ts'), /is there already/);
   assert.throws(() => f.rename('nothing.txt', 'x.txt'), /is not there/);
 });
@@ -85,9 +87,10 @@ test('what is no text is not opened as text, and comes back unharmed', () => {
   writeFileSync(join(root, 'big.txt'), 'x'.repeat(5 * 1024 * 1024 + 1));
   writeFileSync(join(root, 'bom.txt'), '\ufeffč\r\n');
   writeFileSync(join(root, 'dot.png'), Buffer.from('iVBORw0KGgo=', 'base64'));
-  assert.deepEqual(f.read('nul.bin'), { binary: true });
-  assert.deepEqual(f.read('latin.txt'), { binary: true });
-  assert.deepEqual(f.read('big.txt'), { tooLarge: true });
+  for (const [name, kind] of [['nul.bin', 'binary'], ['latin.txt', 'binary'], ['big.txt', 'tooLarge']] as const) {
+    const read = f.read(name) as Record<string, unknown>;
+    assert.deepEqual([read[kind], typeof read.stamp, 'text' in read], [true, 'string', false], name);
+  }
   assert.deepEqual(f.read('dot.png'), { picture: 'data:image/png;base64,iVBORw0KGgo=' });
   const bom = f.read('bom.txt') as { text: string; stamp: string };
   assert.equal(bom.text, '\ufeffč\r\n');
@@ -121,4 +124,17 @@ test('the page names a place, never a path', () => {
   assert.equal(folderOf(home, config, { project: 'nobody' }), null);
   assert.equal(folderOf(home, config, { project: 'constructor' }), null);
   for (const bad of ['../../etc', 1.5, -1]) assert.equal(folderOf(home, config, { project: 'shop', chat: bad as number }), null);
+});
+
+test('a file that is no text any more, or too large, is written over only by its own stamp', () => {
+  for (const other of [Buffer.from([65, 0, 66]), Buffer.alloc(5 * 1024 * 1024 + 1, 'x')]) {
+    const { root, f } = tree();
+    const { stamp } = f.read('b9.txt') as { stamp: string };
+    writeFileSync(join(root, 'b9.txt'), other);
+    const said = f.write('b9.txt', 'mine', stamp) as { ok: false; now: string | null; stamp: string };
+    assert.deepEqual([said.ok, said.now, said.stamp], [false, null, stampAt(f, 'b9.txt')]);
+    assert.equal(statSync(join(root, 'b9.txt')).size, other.length);
+    assert.equal(f.write('b9.txt', 'mine', said.stamp).ok, true);
+    assert.equal(readFileSync(join(root, 'b9.txt'), 'utf8'), 'mine');
+  }
 });

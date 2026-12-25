@@ -2,13 +2,13 @@
 import { useEffect, useState } from 'react';
 import type { Place } from '../shared/bridge.ts';
 import { ChangesPane, useChanges } from './Changes.tsx';
-import { onPlace } from './code.ts';
+import { code, onPlace } from './code.ts';
 import { attempt, desk, keyOf, runner, soon } from './desk.ts';
 import { FilesPane } from './FilesPane.tsx';
 import { Empty, Guarded, Icon } from './parts.tsx';
 import { PreviewPane } from './PreviewPane.tsx';
 import { TerminalPane } from './TerminalPane.tsx';
-import { searching, tab, wide, type Tab } from './view.ts';
+import { root, searching, tab, wide, type Tab } from './view.ts';
 
 interface Folder {
   place: Place;
@@ -50,9 +50,14 @@ export function RightPane({ asked, onFolder }: { asked: Place | null; onFolder: 
   const key = keyOf(place);
   useEffect(() => {
     onFolder(place);
-    void attempt(() => desk.watch(place));
+    void attempt(async () => {
+      await desk.watch(place);
+      // Nobody watched it while something else was shown.
+      if (place) await code.refresh(place);
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
+  useEffect(() => root.set(folder?.path ?? null), [folder?.path]);
   return (
     <section id="right" aria-label="Code">
       {place && folder ? (

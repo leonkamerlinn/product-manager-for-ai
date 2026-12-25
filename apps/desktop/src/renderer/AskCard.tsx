@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import type { ChatView } from '../shared/bridge.ts';
 import { wants } from './asks.ts';
+import { useSettled } from './desk.ts';
 
 type Question = NonNullable<ChatView['question']>;
 interface Choice {
@@ -14,7 +15,8 @@ interface Choice {
 export function AskCard({ question, onAnswer }: { question: Question; onAnswer: (a: { allow: boolean; message?: string; answers?: Record<string, string> }) => void }) {
   const [refusing, setRefusing] = useState(false);
   const [message, setMessage] = useState('');
-  if (question.tool === 'AskUserQuestion') return <Choices choices={(question.input.questions as Choice[]) ?? []} onAnswer={onAnswer} />;
+  const ready = useSettled(`${question.id}/${refusing}`);
+  if (question.tool === 'AskUserQuestion') return <Choices choices={(question.input.questions as Choice[]) ?? []} ready={ready} onAnswer={onAnswer} />;
   const { words, body, why, rest } = wants(question);
   return (
     <section className="ask" aria-label="The agent asks">
@@ -34,19 +36,19 @@ export function AskCard({ question, onAnswer }: { question: Question; onAnswer: 
         <div className="row wrap">
           {refusing ? (
             <>
-              <button type="button" className="btn ink" onClick={() => onAnswer({ allow: false, ...(message.trim() ? { message: message.trim() } : {}) })}>
+              <button type="button" className="btn ink" disabled={!ready} onClick={() => onAnswer({ allow: false, ...(message.trim() ? { message: message.trim() } : {}) })}>
                 Don't allow
               </button>
-              <button type="button" className="btn" onClick={() => setRefusing(false)}>
+              <button type="button" className="btn" disabled={!ready} onClick={() => setRefusing(false)}>
                 Back
               </button>
             </>
           ) : (
             <>
-              <button type="button" className="btn ink" onClick={() => onAnswer({ allow: true })}>
+              <button type="button" className="btn ink" disabled={!ready} onClick={() => onAnswer({ allow: true })}>
                 Allow
               </button>
-              <button type="button" className="btn" onClick={() => setRefusing(true)}>
+              <button type="button" className="btn" disabled={!ready} onClick={() => setRefusing(true)}>
                 Don't allow…
               </button>
             </>
@@ -57,7 +59,7 @@ export function AskCard({ question, onAnswer }: { question: Question; onAnswer: 
   );
 }
 
-function Choices({ choices, onAnswer }: { choices: Choice[]; onAnswer: (a: { allow: boolean; answers?: Record<string, string> }) => void }) {
+function Choices({ choices, ready, onAnswer }: { choices: Choice[]; ready: boolean; onAnswer: (a: { allow: boolean; answers?: Record<string, string> }) => void }) {
   const [picked, setPicked] = useState<Record<number, string[]>>({});
   const [other, setOther] = useState<Record<number, string>>({});
   const answer = (i: number) => [...(picked[i] ?? []), ...(other[i]?.trim() ? [other[i].trim()] : [])];
@@ -102,10 +104,10 @@ function Choices({ choices, onAnswer }: { choices: Choice[]; onAnswer: (a: { all
           </fieldset>
         ))}
         <div className="row wrap">
-          <button type="button" className="btn ink" disabled={!all} onClick={() => onAnswer({ allow: true, answers: Object.fromEntries(choices.map((c, i) => [c.question, answer(i).join(', ')])) })}>
+          <button type="button" className="btn ink" disabled={!all || !ready} onClick={() => onAnswer({ allow: true, answers: Object.fromEntries(choices.map((c, i) => [c.question, answer(i).join(', ')])) })}>
             Answer
           </button>
-          <button type="button" className="btn" onClick={() => onAnswer({ allow: false })}>
+          <button type="button" className="btn" disabled={!ready} onClick={() => onAnswer({ allow: false })}>
             Don't answer
           </button>
         </div>

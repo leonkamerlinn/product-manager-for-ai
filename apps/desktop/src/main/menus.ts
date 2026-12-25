@@ -57,7 +57,7 @@ export function appMenu(o: { act: (action: MenuAction) => void; openDesk: () => 
           { role: 'zoomOut' },
           { role: 'togglefullscreen' },
           { type: 'separator' },
-          { role: 'reload' },
+          to('Reload the preview', 'reload-preview', 'Cmd+R'),
           { role: 'toggleDevTools' },
         ],
       },

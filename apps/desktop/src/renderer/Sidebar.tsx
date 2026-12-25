@@ -48,7 +48,7 @@ function foot(view: RunnerView | null): string[] {
   ];
 }
 
-export function Sidebar({ route, projects }: { route: Route; projects: ProjectInfo[] | null }) {
+export function Sidebar({ route, projects, problem }: { route: Route; projects: ProjectInfo[] | null; /** Plan desk does not answer. */ problem: string | null }) {
   const view = runner.use();
   const files = drafts.use();
   const { data: waiting } = useLoad(() => api.needsYou(), [], 'tasks', 'desk-needs-you');
@@ -100,6 +100,7 @@ export function Sidebar({ route, projects }: { route: Route; projects: ProjectIn
           <Icon name="plus" />
         </a>
       </h2>
+      {problem && <p className="wrong lost">Plan desk does not answer. {projects ? 'This is the list from before.' : 'Your chats work without it.'}</p>}
       {projects?.map((p) => (
         <a key={p.id} className="item" href={href.project(p.name)} aria-current={(route.page === 'project' || route.page === 'new-task') && route.project === p.name}>
           <b>{p.name}</b>
@@ -110,13 +111,13 @@ export function Sidebar({ route, projects }: { route: Route; projects: ProjectIn
         </a>
       ))}
       {/* Projects this Mac has the code of and Plan desk has not heard of. */}
-      {projects &&
+      {(projects || problem) &&
         view?.projects
-          .filter((name) => !projects.some((p) => p.name === name))
+          .filter((name) => !projects?.some((p) => p.name === name))
           .map((name) => (
             <a key={name} className="item" href={to.newChat(name)}>
               <b>{name}</b>
-              <small>No tasks yet</small>
+              {projects && <small>No tasks yet</small>}
             </a>
           ))}
       <a className="foot" href={to.settings}>

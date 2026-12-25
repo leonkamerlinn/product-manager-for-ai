@@ -4,9 +4,11 @@ import { after, afterEach, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron, type ElectronApplication, type Page } from 'playwright-core';
+import { _electron, type ElectronApplication, type Locator, type Page } from 'playwright-core';
+import { withRepoLock } from '../../../../runner/lock.ts';
 import { sh } from '../../../../tests/support/git.ts';
 import { startDesk, type Desk } from '../support/desk.ts';
 
@@ -37,7 +39,24 @@ const say = async (text: string) => {
   await page.getByLabel('Message', { exact: true }).fill(text);
   await button('Send').click();
 };
-const copy = () => join(desk.home, 'worktrees/shop/chat-1');
+const copy = (chat = 1) => join(desk.home, `worktrees/shop/chat-${chat}`);
+const go = (hash: string) => page.evaluate((h) => void (location.hash = h), hash);
+/** Something only this load of the page knows. */
+const mark = () => page.evaluate(() => void ((window as unknown as { mark: boolean }).mark = true));
+const marked = () => page.evaluate(() => (window as unknown as { mark?: boolean }).mark === true && location.pathname === '/');
+const editor = () => page.locator('.monaco-editor .view-lines').first();
+/** Both draw a space as one that does not break. */
+const words = async (of: Locator) => (await of.innerText().catch(() => '')).replace(/\u00a0/g, ' ');
+const typed = () => words(editor());
+const screen = () => words(page.locator('.xterm-rows').first());
+/** Two clicks on the same spot, as an impatient hand does. */
+async function twice(name: string, wait: number, within = page.locator('body')): Promise<void> {
+  const box = (await within.getByRole('button', { name, exact: true }).first().boundingBox())!;
+  const at = [box.x + box.width / 2, box.y + box.height / 2] as const;
+  await page.mouse.click(...at);
+  await new Promise((r) => setTimeout(r, wait));
+  await page.mouse.click(...at);
+}
 
 before(async () => {
   desk = await startDesk({ password: PASSWORD });
@@ -75,6 +94,16 @@ test('it asks for the password in a window of its own, and the page never has th
   let signIn: Page | undefined;
   await until('a sign-in window', () => (signIn = app.windows().find((w) => w.url().includes('/login'))));
   if (page === signIn) page = app.windows().find((w) => w !== signIn)!;
+  // It comes forward when it is asked for, and not with each call that is refused meanwhile.
+  await app.evaluate(({ BrowserWindow }) => {
+    const all = globalThis as unknown as { focused: number };
+    all.focused = 0;
+    for (const w of BrowserWindow.getAllWindows()) if (w.getTitle().includes('Sign in') || w.webContents.getURL().includes('/login')) w.focus = () => void all.focused++;
+  });
+  assert.equal(await page.evaluate(async () => (await fetch('/api/projects')).status), 401);
+  assert.equal(await app.evaluate(() => (globalThis as unknown as { focused: number }).focused), 0);
+  await page.evaluate(() => window.desk.signIn());
+  await until('it comes forward', () => app.evaluate(() => (globalThis as unknown as { focused: number }).focused > 0));
   await signIn!.locator('input[type=password]').fill('wrong');
   await signIn!.getByRole('button', { name: 'Sign in' }).click();
   await signIn!.getByText('Wrong password.').waitFor();
@@ -134,11 +163,31 @@ test('the agent asks a question, and is told the answer', async () => {
   await page.getByText('You chose Coffee').waitFor();
 });
 
+test('what is typed as a message goes out is the next one; what the agent had not read comes back', async () => {
+  const box = page.getByLabel('Message', { exact: true });
+  await box.fill('say One.\nhang');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('a second thought');
+  await page.getByText('One.', { exact: true }).waitFor();
+  assert.equal(await box.inputValue(), 'a second thought');
+  await page.keyboard.press('Enter');
+  await page.getByText('The agent reads this at its next step.').waitFor();
+  // The owner is elsewhere by the time the agent has stopped.
+  await button('Stop').click();
+  await go('#/new/shop');
+  await page.getByText('Which project?').waitFor();
+  await until('it has stopped', async () => (await page.evaluate(() => window.desk.chat(1))).chat.state === 'stopped');
+  await go('#/c/1');
+  await page.getByText('You stopped the agent.').waitFor();
+  await until('the words are in the box', async () => (await box.inputValue()) === 'a second thought');
+  await box.fill('');
+});
+
 test('a stopped message can be undone', async () => {
   await say('write src/login.ts broken\nhang');
   await until('it wrote the file', () => readFileSync(join(copy(), 'src/login.ts'), 'utf8') === 'broken\n');
   await button('Stop').click();
-  await page.getByText('You stopped the agent.').waitFor();
+  await page.getByText('You stopped the agent.').nth(1).waitFor();
   await button('Undo to before this message').last().click();
   await until('the file is back', () => /startSession/.test(readFileSync(join(copy(), 'src/login.ts'), 'utf8')));
 });
@@ -166,6 +215,100 @@ test('a file is opened by a few letters, edited and saved; one that changed mean
   assert.equal(readFileSync(file, 'utf8'), 'the agent was here\n', 'nothing is written over without asking');
 });
 
+test('what is typed outlives a key, a link and a look at something else', async () => {
+  await button('Take the other version').click();
+  await until('the other version', async () => /the agent was here/.test(await typed()));
+  await editor().click();
+  await page.keyboard.type('saved ');
+  await menu('Save');
+  await until('it is saved', () => readFileSync(join(copy(), 'src/login.ts'), 'utf8').includes('saved '));
+  await page.keyboard.type('and more ');
+  await page.getByText('not saved').first().waitFor();
+  await mark();
+
+  // Without a file on top it closes the window, which is not the end of it.
+  await menu('Changes');
+  await menu('Close file');
+  await until('the window is hidden', () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().every((w) => !w.isVisible())));
+  assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 1);
+  await app.evaluate(({ app }) => void app.emit('activate'));
+  await until('it is back', () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible()));
+  assert.ok(await marked());
+
+  assert.deepEqual(await app.evaluate(({ Menu }) => Menu.getApplicationMenu()!.items.flatMap((m) => m.submenu?.items ?? []).filter((i) => /reload/i.test(i.role ?? '')).length), 0);
+  await menu('Reload the preview');
+  // Links as a plan has them: to a file beside it, and one that was emptied.
+  for (const to of ['src/session.ts', '', 'index.html']) {
+    await page.evaluate((href) => {
+      const a = document.createElement('a');
+      a.setAttribute('href', href);
+      document.querySelector('#mid')!.append(a);
+      a.click();
+      a.remove();
+    }, to);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.ok(await marked(), `a link to "${to}"`);
+  }
+  await say('say See [the code](test/login.test.ts#L5) and [the hosts](file:///etc/hosts).');
+  await page.getByRole('link', { name: 'the hosts' }).or(page.getByText('the hosts')).last().click();
+  await page.getByText('the code', { exact: true }).last().click();
+  await until('the file it names', async () => /wrong password is refused/.test(await typed()));
+  assert.ok(await marked());
+
+  // Elsewhere for a moment, while the file goes on.
+  await go('#/new/shop');
+  await page.getByText('Which project?').waitFor();
+  writeFileSync(join(copy(), 'test/login.test.ts'), 'written meanwhile\n');
+  await new Promise((r) => setTimeout(r, 600));
+  await go('#/c/1');
+  await until('the file as it is now', async () => /written meanwhile/.test(await typed()));
+  await page.locator('#right [role=tab][title="src/login.ts"]').click();
+  await until('what was typed', async () => /and more/.test(await typed()));
+  // And the caret is where it was, after the whole pane went away.
+  await editor().click();
+  await page.keyboard.press('End');
+  await go('#/new/shop');
+  await page.getByText('Which project?').waitFor();
+  await go('#/c/1');
+  await until('the file again', async () => /and more/.test(await typed()));
+  await page.keyboard.type(' at the end');
+  await menu('Save');
+  await until('it is saved', () => /^.*and more .* at the end$/m.test(readFileSync(join(copy(), 'src/login.ts'), 'utf8')));
+  await until('nothing is unsaved', async () => (await page.getByText('not saved').count()) === 0);
+});
+
+test('a second click hits nothing the owner has not seen, and a discard can be undone', async () => {
+  await say('write one.txt 1\nwrite two.txt 2\nwrite uno.txt 3\nsay Three files.');
+  await page.getByText('Three files.', { exact: true }).waitFor();
+  await menu('Changes');
+  const rows = page.getByRole('list', { name: 'Changed files' }).getByRole('listitem');
+  await until('they are listed', async () => (await rows.filter({ hasText: '.txt' }).count()) === 3);
+  const before = await rows.count();
+  const discard = rows.filter({ hasText: 'one.txt' });
+  await until('it can be pressed', () => discard.getByRole('button', { name: 'Discard' }).isEnabled());
+  await twice('Discard', 350, discard);
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.equal(await rows.count(), before - 1);
+  assert.deepEqual(['one.txt', 'two.txt', 'uno.txt'].map((f) => existsSync(join(copy(), f))), [false, true, true]);
+  await button('Discard all').click();
+  await until('all of it is gone', () => sh(copy(), 'status', '--porcelain') === '');
+  await button('Undo this').last().click();
+  await until('it is back', () => existsSync(join(copy(), 'two.txt')) && /and more/.test(readFileSync(join(copy(), 'src/login.ts'), 'utf8')));
+
+  await say('both echo 1 > first.txt | echo 2 > second.txt');
+  await page.getByText('echo 1 > first.txt').last().waitFor();
+  await button('Allow').waitFor();
+  await until('it can be pressed', () => button('Allow').isEnabled());
+  await twice('Allow', 300);
+  await until('the first ran', () => existsSync(join(copy(), 'first.txt')));
+  await page.getByText('echo 2 > second.txt').last().waitFor();
+  await new Promise((r) => setTimeout(r, 800));
+  assert.equal(existsSync(join(copy(), 'second.txt')), false);
+  await button('Don\'t allow…').click();
+  await button('Don\'t allow').click();
+  await button('Send').waitFor();
+});
+
 test('the project is searched', async () => {
   await menu('Search the project');
   await page.getByRole('textbox', { name: 'Search the project' }).fill('sameSite');
@@ -174,10 +317,61 @@ test('the project is searched', async () => {
 
 test('the terminal is a shell in the chat’s copy', async () => {
   await menu('Terminal');
-  const screen = page.locator('.xterm-rows').first();
-  await until('a prompt', async () => /ready>/.test(await screen.innerText()));
+  await until('a prompt', async () => /ready>/.test(await screen()));
   await page.keyboard.type('git branch --show-current\n');
-  await until('it answers', async () => /pm\/chat-1-/.test(await screen.innerText()));
+  await until('it answers', async () => /pm\/chat-1-/.test(await screen()));
+});
+
+test('a terminal that is shown again types nothing by itself', async () => {
+  // A program asks the terminal where the cursor is, and reads the answer.
+  await page.keyboard.type("printf '\\033[6n'; IFS= read -rs -d R at; echo asked\n");
+  await until('it was answered', async () => /^asked/m.test(await screen()));
+  await go('#/new/shop');
+  await page.getByText('Which project?').waitFor();
+  await go('#/c/1');
+  await until('its text is back', async () => /^asked/m.test(await screen()));
+  await new Promise((r) => setTimeout(r, 400));
+  await page.keyboard.type('echo clean\n');
+  await until('it answers', async () => /^clean/m.test(await screen()));
+  assert.doesNotMatch(await screen(), /not found|\dR/);
+});
+
+test('closing a chat: not while it works, not without a word about what is typed, and without moving the owner', async () => {
+  await menu('New chat');
+  await say('write a.txt one\nhang');
+  await until('it works', () => existsSync(join(copy(2), 'a.txt')));
+  await menu('Terminal');
+  await until('a prompt', async () => /ready>/.test(await screen()));
+  await page.keyboard.type('sleep 1; echo still here\n');
+  await button('Close this chat').click();
+  await button('Close chat').click();
+  await page.getByText('The agent is working').first().waitFor();
+  await until('the terminal goes on', async () => /^still here/m.test(await screen()));
+  await button('Stop').click();
+  await page.getByText('You stopped the agent.').waitFor();
+
+  await menu('Open file…');
+  await page.getByLabel('Name of the file').fill('a.txt');
+  await page.locator('dialog[open]').getByRole('option').first().waitFor();
+  await page.keyboard.press('Enter');
+  await until('the file', async () => /one/.test(await typed()));
+  await editor().click();
+  await page.keyboard.type('mine ');
+  await button('Close this chat').click();
+  await page.locator('dialog[open]').getByText('a.txt').waitFor();
+  // Slow, because a task holds the repository. The owner goes on elsewhere.
+  let free!: () => void;
+  const held = withRepoLock(desk.home, desk.repo, () => new Promise<void>((r) => (free = r)));
+  await button('Close chat').click();
+  await go('#/c/1');
+  await page.getByLabel('Message', { exact: true }).fill('half a sent');
+  free();
+  await held;
+  await until('it is closed', () => !existsSync(copy(2)));
+  await page.getByText('The chat is closed.').waitFor();
+  assert.equal(await page.evaluate(() => location.hash), '#/c/1');
+  assert.equal(await page.getByLabel('Message', { exact: true }).inputValue(), 'half a sent');
+  await page.getByLabel('Message', { exact: true }).fill('');
 });
 
 test('the preview runs the project’s own command, and its picture goes into the message', async () => {
@@ -189,6 +383,82 @@ test('the preview runs the project’s own command, and its picture goes into th
   await page.getByAltText('Picture 1').waitFor();
   await button('Stop').last().click();
   await button('Start the app').waitFor();
+});
+
+test('an app that takes its time to end is started again only after it', async () => {
+  const taken = createServer().listen(0, '127.0.0.1');
+  await new Promise((r) => taken.once('listening', r));
+  const { port } = taken.address() as AddressInfo;
+  await new Promise((r) => taken.close(r));
+  writeFileSync(
+    join(copy(), 'dev.mjs'),
+    `import { createServer } from 'node:http';
+createServer((req, res) => res.end('slow')).listen(${port}, '127.0.0.1', () => console.log('Listening on http://127.0.0.1:${port}'));
+process.on('SIGTERM', () => setTimeout(() => process.exit(0), 700));
+`,
+  );
+  for (let i = 0; i < 2; i++) {
+    await button('Start the app').click();
+    await page.getByLabel('Address').waitFor();
+    await until('it answers', () => fetch(`http://127.0.0.1:${port}`).then((r) => r.ok, () => false));
+    await button('Stop').last().click();
+  }
+});
+
+test('the app of a copy that is gone is ended', async () => {
+  await go(`#/t/${desk.tasks.plan}`);
+  await menu('Preview');
+  await button('Start the app').click();
+  const address = page.getByLabel('Address');
+  await address.waitFor();
+  const url = `http://${(await address.inputValue()).replace(/^http:\/\//, '')}`;
+  await until('it answers', () => fetch(url).then((r) => r.ok, () => false));
+  sh(desk.repo, 'worktree', 'remove', '--force', join(desk.home, 'worktrees/shop', `task-${desk.tasks.plan}`));
+  await page.evaluate(() => void window.desk.runner());
+  await until('it is ended', () => fetch(url).then(() => false, () => true));
+});
+
+test('loading the page again leaves nothing open at Plan desk', async () => {
+  for (let i = 0; i < 8; i++) {
+    await app.evaluate(({ BrowserWindow }) => new Promise<void>((done) => {
+      const page = BrowserWindow.getAllWindows()[0].webContents;
+      page.once('did-finish-load', () => setTimeout(done, 300));
+      page.reload();
+    }));
+  }
+  const answer = await page.evaluate(() => Promise.race([fetch('/api/tasks/1').then((r) => r.status), new Promise((r) => setTimeout(() => r('no answer'), 5000))]));
+  assert.equal(answer, 200);
+});
+
+test('without the runner the code beside a chat stays, and can be saved', async () => {
+  await go('#/c/1');
+  await menu('Changes');
+  await page.getByRole('list', { name: 'Changed files' }).waitFor();
+  await menu('Open file…');
+  await page.getByLabel('Name of the file').fill('login.ts');
+  await page.locator('dialog[open]').getByRole('option').first().waitFor();
+  await page.keyboard.press('Enter');
+  await until('the file', async () => /and more/.test(await typed()));
+  await desk.stopRunner();
+  await page.getByText('The runner is not running').first().waitFor();
+  await editor().click();
+  await page.keyboard.type('alone ');
+  await menu('Save');
+  await until('it is saved', () => readFileSync(join(copy(), 'src/login.ts'), 'utf8').includes('alone '));
+});
+
+test('without Plan desk the window says so, and a page that broke down is shown again', async () => {
+  await desk.stopServer();
+  await app.evaluate(({ BrowserWindow }) => new Promise<void>((done) => {
+    const page = BrowserWindow.getAllWindows()[0].webContents;
+    page.once('did-finish-load', () => done());
+    page.reload();
+  }));
+  await page.getByText('Plan desk does not answer. Your chats work without it.').waitFor();
+  await page.getByRole('link', { name: 'shop', exact: true }).waitFor();
+
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.forcefullyCrashRenderer());
+  await until('the list is back', () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.executeJavaScript('document.querySelector("#left") !== null').catch(() => false)));
 });
 
 test('nothing went wrong in the page meanwhile', () => assert.deepEqual(wrong, []));

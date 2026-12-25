@@ -20,6 +20,11 @@ export interface Files {
 }
 
 const stampOf = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+/** Of a file too large to be read each time it is looked at. */
+const stampOfLarge = (path: string) => {
+  const { size, mtimeMs } = statSync(path);
+  return `large:${size}:${mtimeMs}`;
+};
 const exists = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 
 /** The text of a file, or null when it is none: a save would not give the same bytes back. */
@@ -103,12 +108,12 @@ export function files(folder: string): Files {
       const full = file(path);
       const size = statSync(full, { throwIfNoEntry: false })?.size;
       if (size === undefined) throw new Error(`${path} is not there.`);
-      if (size > SIZE_MAX) return { tooLarge: true };
+      if (size > SIZE_MAX) return { tooLarge: true, stamp: stampOfLarge(full) };
       const bytes = readFileSync(full);
       const picture = PICTURES[extname(full).toLowerCase()];
       if (picture) return { picture: `data:${picture};base64,${bytes.toString('base64')}` };
       const text = textOf(bytes);
-      return text === null ? { binary: true } : { text, stamp: stampOf(bytes) };
+      return text === null ? { binary: true, stamp: stampOf(bytes) } : { text, stamp: stampOf(bytes) };
     },
     write(path, text, stamp) {
       const full = file(path);
@@ -119,11 +124,15 @@ export function files(folder: string): Files {
           writeFileSync(full, bytes, { flag: 'wx' });
           return { ok: true, stamp: stampOf(bytes) };
         }
-        return { ok: false, now: textOf(readFileSync(full)) };
       }
-      if (!exists(full)) return { ok: false, now: null };
-      const now = readFileSync(full);
-      if (stampOf(now) !== stamp) return { ok: false, now: textOf(now) };
+      if (!exists(full)) return { ok: false, now: null, stamp: null };
+      if (statSync(full).size > SIZE_MAX) {
+        const large = stampOfLarge(full);
+        if (large !== stamp) return { ok: false, now: null, stamp: large };
+      } else {
+        const now = readFileSync(full);
+        if (stampOf(now) !== stamp) return { ok: false, now: textOf(now), stamp: stampOf(now) };
+      }
       writeFileSync(full, bytes);
       return { ok: true, stamp: stampOf(bytes) };
     },

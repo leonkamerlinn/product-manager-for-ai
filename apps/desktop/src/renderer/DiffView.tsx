@@ -5,6 +5,9 @@ import { LOOK, languageOf, monaco } from './monaco.ts';
 
 let count = 0;
 
+/** Not at once: a comparison that is under way still reads them. */
+const letGo = (...models: (monaco.editor.ITextModel | undefined)[]) => void setTimeout(() => models.forEach((m) => m?.dispose()), 5000);
+
 interface Shown {
   path: string;
   pair: Pair;
@@ -74,8 +77,7 @@ function Both({ path, pair, sideBySide, drawn }: Shown) {
     return () => {
       editor.current = null;
       made.dispose();
-      shown.current?.before.dispose();
-      shown.current?.after.dispose();
+      letGo(shown.current?.before, shown.current?.after);
       shown.current = null;
     };
   }, []);
@@ -97,8 +99,7 @@ function Both({ path, pair, sideBySide, drawn }: Shown) {
     const model = (text: string, side: string) => monaco.editor.createModel(text, language, monaco.Uri.from({ scheme: 'diff', authority: String(++count), path: `/${side}/${path}` }));
     shown.current = { path, before: model(before, 'before'), after: model(after, 'after') };
     made.setModel({ original: shown.current.before, modified: shown.current.after });
-    old?.before.dispose();
-    old?.after.dispose();
+    letGo(old?.before, old?.after);
     const first = made.onDidUpdateDiff(() => {
       first.dispose();
       const line = made.getLineChanges()?.[0]?.modifiedStartLineNumber;

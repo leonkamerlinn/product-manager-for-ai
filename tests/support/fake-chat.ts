@@ -2,6 +2,7 @@
 // standard input, events go out on standard output, with the shapes recorded from the real CLI
 // (2.1.358). What it does is in the message itself, one command a line:
 //   say <text> | write <file> <text> | remove <file> | run <command> (asks first) | choose | hang
+//   both <command> | <command> (asks for the two at once)
 //   recall (says every message of the session) | limit | auth | die
 // FAKE_CHAT is a JSON object: `dir` (its sessions and a line for each start), `mute` (answers no
 // initialize), `deaf` (takes no notice of an interrupt), `resetsAt`.
@@ -106,6 +107,15 @@ async function turn(message: Message): Promise<void> {
         const ran = spawnSync('sh', ['-c', String(said.updatedInput?.command)], { encoding: 'utf8' });
         answer(id, `${ran.stdout}${ran.stderr}`, ran.status !== 0);
       }
+    } else if (word === 'both') {
+      const run = async (command: string, tool: string) => {
+        assistant([{ type: 'tool_use', id: tool, name: 'Bash', input: { command } }]);
+        const said = await Promise.race([ask('Bash', { command }, tool), stopped]);
+        if (said === 'stopped') return;
+        if (said.behavior === 'allow') spawnSync('sh', ['-c', command]);
+        answer(tool, said.behavior === 'allow' ? '' : 'Not allowed.', said.behavior !== 'allow');
+      };
+      await Promise.all(rest.split(' | ').map((command, i) => run(command, `${id}-${i}`)));
     } else if (word === 'choose') {
       const input = { questions: [{ question: 'Tea or coffee?', header: 'Drink', options: [{ label: 'Tea', description: '' }, { label: 'Coffee', description: '' }], multiSelect: false }] };
       assistant([{ type: 'tool_use', id, name: 'AskUserQuestion', input }]);

@@ -24,9 +24,9 @@ export interface FileEntry {
   /** `other`: a link out of the folder, or no plain file. It does not open. */
   kind: 'folder' | 'file' | 'other';
 }
-export type FileRead = { text: string; stamp: string } | { picture: string } | { binary: true } | { tooLarge: true };
-/** `now`: what the file holds instead; null when it is gone or no text. */
-export type FileWritten = { ok: true; stamp: string } | { ok: false; now: string | null };
+export type FileRead = { text: string; stamp: string } | { picture: string } | { binary: true; stamp: string } | { tooLarge: true; stamp: string };
+/** `now`: what the file holds instead; null when it is no text, or gone. `stamp`: of that; null when it is gone. */
+export type FileWritten = { ok: true; stamp: string } | { ok: false; now: string | null; stamp: string | null };
 
 export interface SearchOptions {
   regex?: boolean;
@@ -126,6 +126,8 @@ export interface DeskCalls {
   signOut(): void;
   /** The number on the Dock icon. */
   badge(count: number): void;
+  /** Hides the window. Everything goes on, and what is typed stays. */
+  closeWindow(): void;
   /** Something typed is not saved: quitting asks first. */
   unsaved(names: string[]): void;
   /** Bytes free on this Mac's disk. */
@@ -209,7 +211,7 @@ export interface DeskCalls {
 }
 
 export const CALLS = [
-  ...(['about', 'openLink', 'signIn', 'signOut', 'badge', 'unsaved', 'freeSpace'] as const),
+  ...(['about', 'openLink', 'signIn', 'signOut', 'badge', 'closeWindow', 'unsaved', 'freeSpace'] as const),
   ...(['runner', 'sync', 'stopRun', 'startRun', 'runs', 'runFeed'] as const),
   ...(['chat', 'createChat', 'sendMessage', 'haltChat', 'answerChat', 'undoChat', 'drafts', 'keepChanges', 'discardChanges', 'closeChat', 'chatImage'] as const),
   ...(['settings', 'changeSettings', 'startsAtLogin', 'setStartsAtLogin', 'signInRunner', 'addRepository', 'removeRepository', 'projectsFolder', 'chooseFolder', 'suggestNames', 'newProject'] as const),
@@ -224,7 +226,7 @@ type Missing = Exclude<keyof DeskCalls, (typeof CALLS)[number]>;
 export const complete: [Missing] extends [never] ? true : Missing = true;
 
 /** What the window's menu asks the page for. */
-export type MenuAction = 'new-chat' | 'new-task' | 'quick-open' | 'search' | 'save' | 'close-tab' | 'wide' | 'changes' | 'files' | 'terminal' | 'preview' | 'settings' | 'runs' | 'new-project';
+export type MenuAction = 'new-chat' | 'new-task' | 'quick-open' | 'search' | 'save' | 'close-tab' | 'reload-preview' | 'wide' | 'changes' | 'files' | 'terminal' | 'preview' | 'settings' | 'runs' | 'new-project';
 
 /** What the main process tells the page. */
 export type DeskEvent =

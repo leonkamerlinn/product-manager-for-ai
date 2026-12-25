@@ -13,6 +13,8 @@ export const forgetView = (place: Place, path: string) => void views.delete(name
 export function Editor({ place, path, line }: { place: Place; path: string; line: { n: number; key: number } | null }) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+  /** Keeps where the file was looked at. Asked for before the editor is gone. */
+  const keep = useRef<(() => void) | null>(null);
   const model = modelOf(place, path);
   const name = nameOf(place, path);
 
@@ -20,6 +22,7 @@ export function Editor({ place, path, line }: { place: Place; path: string; line
     const made = monaco.editor.create(host.current!, { ...LOOK, model: null, automaticLayout: true, lineNumbersMinChars: 4, wordWrap: 'off', bracketPairColorization: { enabled: false } });
     editor.current = made;
     return () => {
+      keep.current?.();
       editor.current = null;
       made.dispose();
     };
@@ -33,10 +36,14 @@ export function Editor({ place, path, line }: { place: Place; path: string; line
     const was = views.get(name);
     if (was) made.restoreViewState(was);
     made.focus();
-    return () => {
+    const save = () => {
+      keep.current = null;
       const now = made.saveViewState();
       if (now) views.set(name, now);
     };
+    keep.current = save;
+    // Not a second time when the whole editor went first.
+    return () => void (keep.current === save && save());
   }, [model, name, path]);
 
   useEffect(() => {

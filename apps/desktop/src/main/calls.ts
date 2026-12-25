@@ -6,6 +6,7 @@ import { homedir, tmpdir, userInfo } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { expandHome, type RunnerConfig } from '../../../../runner/config.ts';
 import { changedPaths } from '../../../../runner/chat/snapshot.ts';
+import { chatStore } from '../../../../runner/chat/store.ts';
 import { readStatus, isFresh } from '../../../../runner/status.ts';
 import { PROJECT_NAME } from '../../../../runner/projects.ts';
 import type { Chat, ChatView, DeskCalls, Place, RunnerView, Settings } from '../shared/bridge.ts';
@@ -26,6 +27,8 @@ type Calls = { [K in keyof DeskCalls]: (...args: Parameters<DeskCalls[K]>) => Re
 const LABEL = 'com.plandesk.runner';
 
 const keyOf = (p: Place) => `${p.project}/${p.chat !== undefined ? `chat-${p.chat}` : p.task !== undefined ? `task-${p.task}` : ''}`;
+
+const BUSY: Chat['state'][] = ['starting', 'working', 'asking'];
 
 /** A number that goes into an address of the runner's. */
 function id(n: number): number {
@@ -60,6 +63,7 @@ export function makeCalls(o: {
   signIn: () => void;
   signOut: () => Promise<void>;
   unsaved: (names: string[]) => void;
+  closeWindow: () => void;
 }): Calls {
   const { home, link, shells, apps } = o;
   const git = ownersGit({});
@@ -76,8 +80,20 @@ export function makeCalls(o: {
   const here = (place: Place) => files(folder(place).path);
   /** The place whose folder it really is: a chat without a copy shares the project's own. */
   const key = (place: Place) => keyOf(folder(place).place);
+  /** What runs in a copy goes before the copy does, or with it. */
+  async function endIn(key: string): Promise<void> {
+    for (const t of shells.of(key)) shells.close(t);
+    if (watched?.key === key) {
+      watched.stop();
+      watched = null;
+    }
+    await apps.stop(key);
+  }
   const last = (lines: string[]) => lines.at(-1) ?? 'Done.';
   const first = (lines: string[]) => lines[0] ?? 'Done.';
+
+  /** The chats while the runner does not answer: their code is on this Mac all the same, and no agent works. */
+  const chatsAsLeft = (): Chat[] => chatStore(home).load().map((c) => (BUSY.includes(c.state) ? { ...c, state: 'stopped' } : c));
 
   async function chooseFolder(title: string, message: string, button: string): Promise<string | null> {
     const options = { title, message, buttonLabel: button, properties: ['openDirectory' as const, 'createDirectory' as const] };
@@ -108,12 +124,15 @@ export function makeCalls(o: {
       app.dock?.setBadge(count > 0 ? String(count) : '');
     },
     unsaved: o.unsaved,
+    closeWindow: o.closeWindow,
     freeSpace: () => {
       const disk = statfsSync(existsSync(home) ? home : homedir());
       return disk.bavail * disk.bsize;
     },
 
     async runner(): Promise<RunnerView> {
+      // A task's copy is removed by the runner, without a word to this app.
+      for (const gone of new Set([...shells.gone(), ...apps.gone()])) void endIn(gone);
       const state = link.state();
       const { repos, drivers, default_profile } = o.config();
       const ours = { projects: Object.keys(repos), accounts: Object.keys(drivers), usual_account: default_profile };
@@ -122,7 +141,7 @@ export function makeCalls(o: {
         return { link: 'up', status: runner, chats, stopped, ...ours };
       }
       const status = readStatus(home);
-      return { link: state, status: isFresh(status, Date.now()) ? status : null, chats: [], stopped: [], ...ours };
+      return { link: state, status: isFresh(status, Date.now()) ? status : null, chats: chatsAsLeft(), stopped: [], ...ours };
     },
     sync: () => void link.call('POST', '/sync').catch(() => {}),
     stopRun: (task) => link.call('POST', `/runs/${id(task)}/stop`),
@@ -149,14 +168,9 @@ export function makeCalls(o: {
     discardChanges: (n, paths) => link.call('POST', `/chats/${id(n)}/discard`, { paths }),
     async closeChat(n) {
       const chat = (await link.call<ChatView>('GET', `/chats/${id(n)}`)).chat;
-      const place = keyOf({ project: chat.project, chat: n });
-      // What runs in the copy goes before the copy does.
-      for (const t of shells.of(place)) shells.close(t);
-      await apps.stop(place);
-      if (watched?.key === place) {
-        watched.stop();
-        watched = null;
-      }
+      // The runner refuses this too, but by then the owner's terminals would be closed.
+      if (BUSY.includes(chat.state)) throw new Error('The agent is working. Wait until it is done, or stop it.');
+      await endIn(keyOf({ project: chat.project, chat: n }));
       await link.call('POST', `/chats/${n}/close`);
     },
     async chatImage(n, name) {

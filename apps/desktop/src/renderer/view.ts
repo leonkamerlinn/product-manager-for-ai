@@ -1,5 +1,4 @@
 // What the window shows beside the conversation, and how much room it has.
-import type { Image } from '../shared/bridge.ts';
 import { remember, remembered, store } from './desk.ts';
 
 export type Tab = 'changes' | 'files' | 'terminal' | 'preview';
@@ -16,6 +15,9 @@ export function setShare(value: number): void {
   remember('share', String(share.get()));
 }
 
+/** The folder of the code that is shown, for a link that names a file by its whole path. */
+export const root = store<string | null>(null);
+
 /** A file to look at: its changes, or the file itself. `key` tells one asking from the next. */
 export const wanted = store<{ path: string; line?: number; at: Tab; key: number } | null>(null);
 let count = 0;
@@ -28,7 +30,3 @@ export function look(path: string, at: Tab, line?: number): void {
 /** The left part of Files: the folders, or a search. */
 export const searching = store(false);
 export const quickOpen = store(false);
-
-/** A picture of the preview, for the chat beside it. */
-export const picture = store<{ image: Image; chat: number; key: number } | null>(null);
-export const givePicture = (chat: number, image: Image) => picture.set({ chat, image, key: ++count });

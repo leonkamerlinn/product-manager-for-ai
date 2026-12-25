@@ -51,6 +51,8 @@ function start(): void {
   let declined = false;
   let quitting = false;
   let unsaved: string[] = [];
+  /** What the page asked of Plan desk and is not answered whole. */
+  const asking = new Set<AbortController>();
   let view: RunnerView = { link: 'down', status: null, chats: [], stopped: [], projects: [], accounts: [], usual_account: '' };
   let seen: RunnerView | null = null;
 
@@ -71,6 +73,8 @@ function start(): void {
       });
       win.on('closed', () => (win = null));
       const page = win.webContents;
+      // What the page before asked for has nobody to go to, and a server answers a few at a time.
+      page.on('did-navigate', () => asking.forEach((a) => a.abort()));
       if (to) page.once('did-finish-load', () => send({ type: 'go', to }));
       return;
     }
@@ -82,7 +86,8 @@ function start(): void {
 
   function askToSignIn(asked: boolean): void {
     if (asked) declined = false;
-    if (signIn) return signIn.focus();
+    // It is there: it comes forward when the owner asks, not at each call that is refused meanwhile.
+    if (signIn) return asked ? signIn.focus() : undefined;
     if (declined) return;
     let inside = false;
     signIn = signInWindow(config.server, win, () => {
@@ -102,7 +107,7 @@ function start(): void {
       send({ type: 'signed-out' });
       askToSignIn(false);
     },
-  });
+  }, asking);
 
   const link = runnerLink({
     home,
@@ -142,6 +147,7 @@ function start(): void {
       send({ type: 'signed-out' });
     },
     unsaved: (names) => (unsaved = names),
+    closeWindow: () => win?.close(),
   });
 
   ipcMain.handle('desk', async (event, name: string, args: unknown[]) => {

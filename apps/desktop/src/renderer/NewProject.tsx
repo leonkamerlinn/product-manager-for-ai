@@ -38,7 +38,7 @@ export function NewProject() {
     if (description.trim() && !remembered('draft.new')) remember('draft.new', 'Read PROMPT.md and suggest how to begin.');
     lookAtRunner();
     tell(said);
-    window.location.hash = to.newChat(name);
+    if (window.location.hash === to.newProject) window.location.hash = to.newChat(name);
   }
 
   return (

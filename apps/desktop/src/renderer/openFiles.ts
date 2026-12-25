@@ -19,8 +19,8 @@ export interface OpenFile {
   shown: Shown;
   /** Typed in and not saved. */
   dirty: boolean;
-  /** The file is something else on the disk than what was opened: `now`, or null when it is gone. */
-  clash: { now: string | null } | null;
+  /** The file is something else on the disk than what was opened: `now`, or null when that is no text. Not `there`: it is gone. */
+  clash: { now: string | null; there: boolean } | null;
 }
 
 export interface OpenIn {
@@ -35,7 +35,10 @@ interface Kept {
   stamp: string | null;
   /** The box's version that is on the disk. */
   saved: unknown;
-  clash: OpenFile['clash'];
+  /** With the stamp of what the owner is shown of it. */
+  clash: { now: string | null; there: boolean; stamp: string | null } | null;
+  /** Its text is being put in, not typed. */
+  filling: boolean;
 }
 interface Room {
   files: Kept[];
@@ -45,6 +48,8 @@ interface Room {
 const NOTHING: OpenIn = { files: [], current: null };
 const keyOf = (p: Place) => `${p.project}/${p.chat ?? ''}/${p.task ?? ''}`;
 const dirty = (f: Kept) => f.box !== null && f.box.version() !== f.saved;
+const stampOf = (read: FileRead | null) => (read && 'stamp' in read ? read.stamp : null);
+const clashWith = (read: FileRead | null) => ({ now: read && 'text' in read ? read.text : null, there: read !== null, stamp: stampOf(read) });
 
 export function openFiles(o: {
   read: (place: Place, path: string) => Promise<FileRead>;
@@ -64,24 +69,29 @@ export function openFiles(o: {
   const find = (place: Place, path: string) => rooms.get(keyOf(place))?.files.find((f) => f.path === path);
 
   function changed(place: Place): void {
-    const r = room(place);
-    views.set(keyOf(place), { current: r.current, files: r.files.map((f) => ({ path: f.path, shown: f.shown, dirty: dirty(f), clash: f.clash })) });
+    const r = rooms.get(keyOf(place));
+    if (!r) return;
+    views.set(keyOf(place), { current: r.current, files: r.files.map((f) => ({ path: f.path, shown: f.shown, dirty: dirty(f), clash: f.clash && { now: f.clash.now, there: f.clash.there } })) });
     heard.forEach((fn) => fn());
+  }
+
+  function boxFor(place: Place, f: Kept, text: string): Box {
+    const box = o.box(keyOf(place), f.path, text);
+    box.onChange(() => {
+      // Said when it differs from what the window shows, not at each letter.
+      const shown = views.get(keyOf(place))?.files.find((v) => v.path === f.path);
+      if (!f.filling && shown && shown.dirty !== dirty(f)) changed(place);
+    });
+    return box;
   }
 
   /** Puts what was read into the file. */
   function fill(place: Place, f: Kept, read: FileRead): void {
     if ('text' in read) {
+      f.filling = true;
       if (f.box) f.box.set(read.text);
-      else {
-        f.box = o.box(keyOf(place), f.path, read.text);
-        let was = false;
-        f.box.onChange(() => {
-          if (dirty(f) === was) return;
-          was = dirty(f);
-          changed(place);
-        });
-      }
+      else f.box = boxFor(place, f, read.text);
+      f.filling = false;
       f.saved = f.box.version();
       f.stamp = read.stamp;
       f.shown = { kind: 'text' };
@@ -89,7 +99,7 @@ export function openFiles(o: {
     }
     f.box?.dispose();
     f.box = null;
-    f.stamp = null;
+    f.stamp = stampOf(read);
     f.shown = 'picture' in read ? { kind: 'picture', src: read.picture } : { kind: 'binary' in read ? 'binary' : 'large' };
   }
 
@@ -103,15 +113,15 @@ export function openFiles(o: {
       message = (e as Error).message;
     }
     // Saved, renamed or closed meanwhile: what was read is old.
-    if (f.stamp !== stamp || !room(place).files.includes(f)) return;
-    if (read && 'text' in read && f.box && read.stamp === stamp) {
+    if (f.stamp !== stamp || !rooms.get(keyOf(place))?.files.includes(f)) return;
+    if (stamp !== null && stampOf(read) === stamp) {
       if (f.clash) {
         f.clash = null;
         changed(place);
       }
       return;
     }
-    if (dirty(f)) f.clash = { now: read && 'text' in read ? read.text : null };
+    if (dirty(f)) f.clash = clashWith(read);
     else if (read) {
       f.clash = null;
       fill(place, f, read);
@@ -132,7 +142,7 @@ export function openFiles(o: {
       f.stamp = written.stamp;
       f.saved = version;
       f.clash = null;
-    } else f.clash = { now: written.now };
+    } else f.clash = { now: written.now, there: written.stamp !== null, stamp: written.stamp };
     changed(place);
     return written.ok;
   }
@@ -146,15 +156,10 @@ export function openFiles(o: {
     box: (place: Place, path: string): Box | null => find(place, path)?.box ?? null,
 
     async open(place: Place, path: string): Promise<void> {
+      const read = find(place, path) ? null : await o.read(place, path);
       const r = room(place);
-      const there = find(place, path);
-      if (there) {
-        r.current = path;
-        return changed(place);
-      }
-      const read = await o.read(place, path);
-      if (!find(place, path)) {
-        const f: Kept = { path, shown: { kind: 'text' }, box: null, stamp: null, saved: null, clash: null };
+      if (read && !find(place, path)) {
+        const f: Kept = { path, shown: { kind: 'text' }, box: null, stamp: null, saved: null, clash: null, filling: false };
         fill(place, f, read);
         r.files.push(f);
       }
@@ -179,12 +184,10 @@ export function openFiles(o: {
       const f = find(place, path);
       return f ? write(place, f, f.stamp) : Promise.resolve(false);
     },
-    /** The owner saw both and wants what they typed. */
-    async keepMine(place: Place, path: string): Promise<boolean> {
+    /** The owner saw both and wants what they typed. False when the file is a newer one by now, which is shown then. */
+    keepMine(place: Place, path: string): Promise<boolean> {
       const f = find(place, path);
-      if (!f) return false;
-      const now = await o.read(place, path).catch(() => null);
-      return write(place, f, now && 'text' in now ? now.stamp : null);
+      return f ? write(place, f, f.clash ? f.clash.stamp : f.stamp) : Promise.resolve(false);
     },
     async takeTheirs(place: Place, path: string): Promise<void> {
       const f = find(place, path);
@@ -201,27 +204,53 @@ export function openFiles(o: {
     },
     /** Something changed in the place's folder. */
     async refresh(place: Place): Promise<void> {
-      await Promise.all([...room(place).files].map((f) => look(place, f)));
+      await Promise.all([...(rooms.get(keyOf(place))?.files ?? [])].map((f) => look(place, f)));
     },
     /** A file or a folder has another name now. */
     async moved(place: Place, from: string, to: string): Promise<void> {
-      const r = room(place);
-      for (const f of r.files) {
+      const r = rooms.get(keyOf(place));
+      if (!r) return;
+      for (const f of [...r.files]) {
         if (f.path !== from && !f.path.startsWith(`${from}/`)) continue;
         const path = to + f.path.slice(from.length);
         if (r.current === f.path) r.current = path;
-        const typed = f.box && dirty(f) ? f.box.text() : null;
         f.path = path;
-        if (!f.box) continue;
+        let stamp: string | null;
+        let read: FileRead | null;
+        do {
+          stamp = f.stamp;
+          read = await o.read(place, path).catch(() => null);
+          // Saved meanwhile: what was read is old.
+        } while (f.stamp !== stamp);
+        if (!f.box || !r.files.includes(f)) continue;
         // A new box: the name says which language it is.
-        const saved = await o.read(place, path).catch(() => null);
+        const typed = dirty(f) ? f.box.text() : null;
+        if (typed === null && !read) continue;
         f.box.dispose();
         f.box = null;
-        if (saved) fill(place, f, saved);
-        if (typed !== null) (f as Kept).box?.set(typed);
+        if (typed === null) fill(place, f, read!);
+        else if (read && 'text' in read && read.stamp === f.stamp) {
+          fill(place, f, read);
+          (f as Kept).box!.set(typed);
+        } else {
+          // The rename decides nothing: both versions are still there to choose from.
+          f.box = boxFor(place, f, typed);
+          f.saved = {};
+          f.clash = clashWith(read);
+        }
       }
       changed(place);
     },
+    /** The place itself is gone, and nothing typed there can be saved any more. */
+    drop(place: Place): void {
+      const r = rooms.get(keyOf(place));
+      if (!r) return;
+      rooms.delete(keyOf(place));
+      views.delete(keyOf(place));
+      heard.forEach((fn) => fn());
+      for (const f of r.files) f.box?.dispose();
+    },
+    unsavedIn: (place: Place): string[] => (rooms.get(keyOf(place))?.files ?? []).filter(dirty).map((f) => f.path),
     unsaved: (): string[] => [...rooms.values()].flatMap((r) => r.files.filter(dirty).map((f) => f.path)),
   };
 }

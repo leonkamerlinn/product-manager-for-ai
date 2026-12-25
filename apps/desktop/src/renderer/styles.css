@@ -94,6 +94,7 @@ textarea { resize: vertical; }
 .top { height: 46px; flex: none; }
 #left h2 { padding: 18px 8px 5px; display: flex; gap: 8px; align-items: center; color: var(--muted); font-weight: 500; }
 #left h2 .icon { width: 24px; height: 24px; margin-block: -4px; }
+#left .lost { padding: 2px 8px 6px; }
 #left .new { justify-content: space-between; }
 .item { display: block; width: 100%; padding: 7px 8px; border-radius: 7px; line-height: 1.35; text-decoration: none; }
 .item:hover { background: light-dark(#e3e7ea, #232628); }

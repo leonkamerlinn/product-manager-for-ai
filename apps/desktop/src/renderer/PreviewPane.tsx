@@ -2,10 +2,10 @@
 // the place this part keeps free for it.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Place, PreviewState } from '../shared/bridge.ts';
+import { give } from './Composer.tsx';
 import { attempt, desk, keyOf, tell, useDesk } from './desk.ts';
 import { Empty, Icon, over } from './parts.tsx';
 import { to } from './route.ts';
-import { givePicture } from './view.ts';
 
 // Colours and other signs for a terminal, which this is not.
 // eslint-disable-next-line no-control-regex
@@ -126,7 +126,7 @@ export function PreviewPane({ place, chat, visible }: { place: Place; chat: numb
             className="btn"
             onClick={() =>
               void attempt(async () => {
-                givePicture(chat, await desk.previewPicture(place));
+                give(`chat-${chat}`, { text: '', images: [await desk.previewPicture(place)] });
                 tell('The picture is in your message.');
               })
             }

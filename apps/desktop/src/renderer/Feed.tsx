@@ -17,26 +17,14 @@ export interface FeedActions {
 }
 
 /** The agent's words, with its code in colour. */
-export const Words = memo(function Words({ text, onFile, writing }: { text: string; onFile: (path: string) => void; writing?: boolean }) {
+export const Words = memo(function Words({ text, writing }: { text: string; writing?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     // Once it is all there.
     if (ref.current && !writing) void colour(ref.current);
   }, [text, writing]);
   return (
-    <div
-      ref={ref}
-      className="words"
-      onClick={(e) => {
-        const link = (e.target as HTMLElement).closest('a');
-        const to = link?.getAttribute('href');
-        if (!to || to.startsWith('#')) return;
-        e.preventDefault();
-        if (/^https?:/i.test(to)) void desk.openLink(to);
-        // The agent names a file as a link: src/a.ts, or src/a.ts#L12.
-        else onFile(decodeURIComponent(to.replace(/[#:].*$/, '').replace(/^\.\//, '')));
-      }}
-    >
+    <div ref={ref} className="words">
       <Markdown>{text}</Markdown>
     </div>
   );
@@ -115,7 +103,7 @@ const BlockView = memo(function BlockView({ block, live, actions }: { block: Blo
         </div>
       );
     case 'text':
-      return <Words text={block.text} onFile={actions.onFile} />;
+      return <Words text={block.text} />;
     case 'steps':
       return (
         <div className="steps">
@@ -145,7 +133,7 @@ export function Feed({ feed, root, writing, live, asks, actions }: { feed: FeedE
       {blocks.map((b, i) => (
         <BlockView key={b.key} block={b} live={live && i === blocks.length - 1} actions={actions} />
       ))}
-      {writing?.kind === 'text' && <Words writing text={writing.text} onFile={actions.onFile} />}
+      {writing?.kind === 'text' && <Words writing text={writing.text} />}
       {live && writing?.kind !== 'text' && (
         <div className="working" role="status">
           <Pencil /> {writing?.kind === 'thinking' ? 'Thinking' : 'Working'}

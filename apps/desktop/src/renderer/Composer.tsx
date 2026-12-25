@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { AGENT_MODELS, EFFORT_LEVELS } from '../../../../server/domain/types.ts';
 import type { Image, Setup } from '../shared/bridge.ts';
-import { remember, remembered, runner, tell } from './desk.ts';
+import { remember, remembered, runner, store, tell } from './desk.ts';
 import { clock, Icon } from './parts.tsx';
 
 const TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
@@ -70,6 +70,16 @@ export interface Draft {
   images: Image[];
 }
 
+const together = (...texts: string[]) => texts.filter((t) => t.trim()).join('\n\n');
+
+/** On the way into a message box, by its name. It waits when that box is not on the window. */
+const given = store<Record<string, Draft>>({});
+
+/** Puts something into a message box: what the agent had not read, what did not go out, a picture of the preview. */
+export function give(name: string, { text, images }: Draft): void {
+  given.set((was) => ({ ...was, [name]: { text: together(text, was[name]?.text ?? ''), images: [...images, ...(was[name]?.images ?? [])] } }));
+}
+
 export function Composer(p: {
   /** What is typed is kept under this name until it is sent. */
   name: string;
@@ -81,8 +91,6 @@ export function Composer(p: {
   /** False when it was not taken: the words stay in the box. */
   onSend: (draft: Draft, now: boolean) => Promise<boolean>;
   onStop?: () => void;
-  /** Something put into the box from outside: what the agent had not read, a picture of the preview. */
-  given?: { draft: Draft; key: number } | null;
   autoFocus?: boolean;
   children?: ReactNode;
 }) {
@@ -97,15 +105,15 @@ export function Composer(p: {
   useEffect(() => {
     if (p.autoFocus) box.current?.focus();
   }, [p.autoFocus]);
-  const given = p.given?.key;
+  const mine = given.use()[p.name];
   useEffect(() => {
-    if (!p.given) return;
-    const { draft } = p.given;
-    setText((was) => [draft.text, was].filter((t) => t.trim()).join('\n\n'));
-    setImages((was) => [...draft.images, ...was].slice(0, IMAGES_MAX));
+    if (!mine) return;
+    given.set(({ [p.name]: _, ...others }) => others);
+    // In front of what is typed already.
+    setText((was) => together(mine.text, was));
+    setImages((was) => [...mine.images, ...was].slice(0, IMAGES_MAX));
     box.current?.focus();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [given]);
+  }, [mine, p.name]);
 
   // As high as what is in it, up to a point.
   useLayoutEffect(() => {
@@ -125,13 +133,12 @@ export function Composer(p: {
     if (empty || sending) return;
     setSending(true);
     const draft = { text: text.trim(), images };
-    try {
-      if (!(await p.onSend(draft, now))) return;
-      setText('');
-      setImages([]);
-    } finally {
-      setSending(false);
-    }
+    // At once: what is typed from here on is the next message.
+    setText('');
+    setImages([]);
+    const sent = await p.onSend(draft, now).catch(() => false);
+    if (!sent) give(p.name, draft);
+    setSending(false);
   }
 
   return (
@@ -162,7 +169,7 @@ export function Composer(p: {
           aria-label="Message"
           rows={2}
           value={text}
-          placeholder={p.hint}
+          placeholder={sending ? 'Sending…' : p.hint}
           onChange={(e) => setText(e.target.value)}
           onPaste={(e) => {
             if (!e.clipboardData.files.length) return;

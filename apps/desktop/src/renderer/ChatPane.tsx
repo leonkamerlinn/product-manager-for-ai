@@ -1,13 +1,14 @@
 // The middle: a conversation with an agent, and starting one.
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { ChatView, Setup } from '../shared/bridge.ts';
 import { AskCard } from './AskCard.tsx';
-import { Composer, type Draft } from './Composer.tsx';
+import { code } from './code.ts';
+import { Composer, give, type Draft } from './Composer.tsx';
 import { attempt, desk, remember, remembered, runner, soon, tell, useDesk } from './desk.ts';
 import { Feed, useFollow, type FeedActions } from './Feed.tsx';
 import { clock, Dialog, Empty, Icon } from './parts.tsx';
-import { to } from './route.ts';
-import { drawer, look, picture, wide } from './view.ts';
+import { parse, to } from './route.ts';
+import { drawer, look, wide } from './view.ts';
 
 /** The line at the top of the middle column. */
 export function Head({ title, children, right }: { title: string; children?: ReactNode; right?: ReactNode }) {
@@ -68,20 +69,10 @@ function useChat(id: number): { view: ChatView | null; error: string | null } {
 export function ChatPane({ id }: { id: number }) {
   const { view, error } = useChat(id);
   const all = runner.use();
-  const shot = picture.use();
   const [setup, setSetup] = useState<Required<Setup> | null>(null);
-  const [given, setGiven] = useState<{ draft: Draft; key: number } | null>(null);
   const [closing, setClosing] = useState(false);
   const [told, setTold] = useState(false);
-  const keys = useRef(0);
   const follow = useFollow([view?.feed.length, view?.writing?.text.length, view?.question?.id, view?.chat.queued.length]);
-
-  const give = useCallback((draft: Draft) => setGiven({ draft, key: ++keys.current }), []);
-  useEffect(() => {
-    if (shot?.chat !== id) return;
-    give({ text: '', images: [shot.image] });
-    picture.set(null);
-  }, [shot, id, give]);
 
   const image = useCallback((name: string) => desk.chatImage(id, name), [id]);
   const checkpoints = view?.chat.checkpoints;
@@ -110,6 +101,8 @@ export function ChatPane({ id }: { id: number }) {
 
   const { chat, question } = view;
   const busy = !still;
+  const place = { project: chat.project, chat: id };
+  const typed = closing ? code.unsavedIn(place) : [];
   const mine: Required<Setup> = setup ?? { account: chat.account, model: chat.model, effort: chat.effort };
   const others = (all?.accounts ?? []).filter((a) => a !== chat.account && !all?.status?.profiles.some((p) => p.name === a && (!p.ok || (p.limited_until && Date.parse(p.limited_until) > Date.now()))));
 
@@ -121,7 +114,7 @@ export function ChatPane({ id }: { id: number }) {
   }
   async function stop() {
     const back = await attempt(() => desk.haltChat(id));
-    if (back) give(back);
+    if (back) give(`chat-${id}`, back);
   }
 
   return (
@@ -176,11 +169,16 @@ export function ChatPane({ id }: { id: number }) {
           )}
         </div>
       </div>
-      <Composer name={`chat-${id}`} hint={busy ? 'Correct it while it works' : 'Correct it, or ask for something else'} setup={mine} onSetup={setSetup} busy={busy} onSend={send} onStop={busy ? () => void stop() : undefined} given={given} />
+      <Composer name={`chat-${id}`} hint={busy ? 'Correct it while it works' : 'Correct it, or ask for something else'} setup={mine} onSetup={setSetup} busy={busy} onSend={send} onStop={busy ? () => void stop() : undefined} />
       {closing && (
         <Dialog label="Close this chat" onClose={() => setClosing(false)}>
           <h2>Close this chat?</h2>
           <p>Its copy of the code goes away, with every change you did not keep. What you kept stays on its branch{chat.branch && <>, {chat.branch}</>}.</p>
+          {typed.length > 0 && (
+            <p>
+              Typed in and not saved, it goes away too: <span className="mono">{typed.join(', ')}</span>
+            </p>
+          )}
           <div className="row end">
             <button type="button" className="btn" onClick={() => setClosing(false)}>
               Go back
@@ -191,8 +189,10 @@ export function ChatPane({ id }: { id: number }) {
               onClick={async () => {
                 setClosing(false);
                 if ((await attempt(async () => (await desk.closeChat(id), true))) === undefined) return;
-                window.location.hash = to.newChat(chat.project);
+                code.drop(place);
                 tell('The chat is closed.');
+                // They may be somewhere else by now.
+                if (window.location.hash === to.chat(id)) window.location.hash = to.newChat(chat.project);
               }}
             >
               Close chat
@@ -220,7 +220,7 @@ export function NewChat({ project, onProject }: { project: string | null; onProj
     if (!chat) return false;
     remember('account', known.account);
     remember('project', project);
-    window.location.hash = to.chat(chat.id);
+    if (parse(window.location.hash).page === 'new') window.location.hash = to.chat(chat.id);
     return true;
   }
 

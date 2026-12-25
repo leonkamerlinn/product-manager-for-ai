@@ -30,10 +30,10 @@ const POLICY = [
 ].join('; ');
 
 /** Answers `app://plandesk/…`: Plan desk's `/api/`, or a file of this app. */
-export function servePage(root: string, desk: PlanDesk): void {
+export function servePage(root: string, desk: PlanDesk, asking: Set<AbortController>): void {
   session.defaultSession.protocol.handle('app', async (request) => {
     const { host, pathname } = new URL(request.url);
-    if (pathname.startsWith('/api/')) return forward(request, desk);
+    if (pathname.startsWith('/api/')) return forward(request, desk, asking);
     const name = pathname === '/' ? 'index.html' : pathname.slice(1);
     if (host !== 'plandesk' || !/^(?:[\w-]+\/)*[\w.-]+$/.test(name) || name.includes('..')) return new Response('Not found', { status: 404 });
     try {
@@ -82,17 +82,25 @@ export function mainWindow(o: { preload: string; boundsFile: string; server: () 
     webPreferences: { preload: o.preload, contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: true },
   });
   const outside = (url: string) => {
-    // A picture of a task's, opened from the web's pages: the server has it.
-    openOutside(url.startsWith(PAGE) ? new URL(url.slice(PAGE.length - 1), o.server()).href : url);
+    if (!url.startsWith(PAGE)) return openOutside(url);
+    // A picture of a task's, opened from the web's pages: the server has it. Nothing else of the page's is anywhere.
+    if (url.startsWith(`${PAGE}api/`)) openOutside(new URL(url.slice(PAGE.length - 1), o.server()).href);
   };
   win.webContents.setWindowOpenHandler(({ url }) => {
     outside(url);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (event) => {
-    if (event.url.startsWith(PAGE) && !event.url.startsWith(`${PAGE}api/`)) return;
+    // The page stays: loading it anew would lose what is typed in it. Its own addresses are after the #.
     event.preventDefault();
     outside(event.url);
+  });
+  let crashed = 0;
+  win.webContents.on('render-process-gone', (_event, { reason }) => {
+    if (reason === 'clean-exit' || win.isDestroyed()) return;
+    // Better than an empty window; but not over and over.
+    if (Date.now() - crashed > 10_000) win.webContents.reload();
+    crashed = Date.now();
   });
   win.webContents.on('will-attach-webview', (event) => event.preventDefault());
   win.once('ready-to-show', () => win.show());

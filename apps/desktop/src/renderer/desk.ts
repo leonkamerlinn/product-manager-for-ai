@@ -1,5 +1,5 @@
 // The page's side of the bridge, and the few things every part of the window knows.
-import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Desk, DeskEvent, Place, RunnerView } from '../shared/bridge.ts';
 
 declare global {
@@ -22,6 +22,16 @@ export function useDesk(listener: (e: DeskEvent) => void): void {
   const ref = useRef(listener);
   ref.current = listener;
   useEffect(() => onDesk((e) => ref.current(e)), []);
+}
+
+/** False for a moment after `key` changed: a second click meant for what was there before hits nothing. */
+export function useSettled(key: string, ms = 600): boolean {
+  const [settled, setSettled] = useState<string | null>(null);
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(key), ms);
+    return () => clearTimeout(timer);
+  }, [key, ms]);
+  return settled === key;
 }
 
 export interface Store<T> {

@@ -5,7 +5,8 @@ import { ProjectsContext } from '../../../../web/src/projects.ts';
 import type { Place } from '../shared/bridge.ts';
 import { ChatPane, Head, NewChat } from './ChatPane.tsx';
 import { code } from './code.ts';
-import { desk, remember, remembered, runner, said, useDesk } from './desk.ts';
+import { attempt, desk, remember, remembered, runner, said, useDesk } from './desk.ts';
+import { leadsTo } from './links.ts';
 import { NewProject } from './NewProject.tsx';
 import { Empty, Guarded, Icon } from './parts.tsx';
 import { QuickOpen } from './QuickOpen.tsx';
@@ -14,7 +15,7 @@ import { placeOf, to, useRoute, type Route } from './route.ts';
 import { Settings } from './Settings.tsx';
 import { Sidebar } from './Sidebar.tsx';
 import { RunsPane, TaskPane, WebPane } from './TaskPane.tsx';
-import { drawer, quickOpen, searching, setShare, share, tab, wide } from './view.ts';
+import { drawer, look, quickOpen, root, searching, setShare, share, tab, wide } from './view.ts';
 
 /** Pages that take the whole room beside the list. */
 const alone = (route: Route) => ['settings', 'runs', 'new-project'].includes(route.page);
@@ -92,7 +93,7 @@ export function App() {
     onSignedOut(() => setSignedIn(false));
     return () => onSignedOut(null);
   }, []);
-  const { data: projects, reload } = useLoad(() => api.projects(), [session], 'tasks', 'projects');
+  const { data: projects, reload, error } = useLoad(() => api.projects(), [session], 'tasks', 'projects');
   const { data: waiting } = useLoad(() => api.needsYou(), [session], 'tasks', 'desk-needs-you');
   const reloadRef = useRef(reload);
   reloadRef.current = reload;
@@ -118,6 +119,23 @@ export function App() {
     setLast(project);
     remember('project', project);
   }, [project]);
+
+  // One place for every link, in the agent's words, a plan or a task: none of them loads the page anew.
+  useEffect(() => {
+    const follow = (e: MouseEvent) => {
+      const link = e.target instanceof Element ? e.target.closest('a[href]') : null;
+      if (!link || e.defaultPrevented) return;
+      const leads = leadsTo(link.getAttribute('href')!, root.get());
+      if (leads === undefined) return;
+      e.preventDefault();
+      if (!leads) return;
+      if ('web' in leads) void desk.openLink(leads.web);
+      // In a chat, what the agent did to the file comes first.
+      else look(leads.file, link.closest('.words') && !leads.line ? 'changes' : 'files', leads.line);
+    };
+    document.addEventListener('click', follow);
+    return () => document.removeEventListener('click', follow);
+  }, []);
 
   const count = (waiting?.length ?? 0) + (view?.chats.filter((c) => c.state === 'asking').length ?? 0);
   useEffect(() => void desk.badge(count), [count]);
@@ -169,7 +187,10 @@ export function App() {
         break;
       case 'close-tab':
         // The file on top; without one it is the window.
-        if (!folder || alone(route) || tab.get() !== 'files' || !code.of(folder).current) window.close();
+        if (!folder || alone(route) || tab.get() !== 'files' || !code.of(folder).current) void desk.closeWindow();
+        break;
+      case 'reload-preview':
+        if (folder && !alone(route) && tab.get() === 'preview') void attempt(() => desk.reloadPreview(folder));
         break;
       case 'settings':
       case 'runs':
@@ -187,7 +208,7 @@ export function App() {
     <ProjectsContext.Provider value={projects}>
       <div id="app" className={`${full && !solo ? 'wide' : ''} ${solo ? 'solo' : ''} ${open ? 'nav' : ''}`} style={{ '--share': part } as React.CSSProperties}>
         <Guarded name="The list">
-          <Sidebar key={session} route={route} projects={projects} />
+          <Sidebar key={session} route={route} projects={projects} problem={signedIn ? error : null} />
         </Guarded>
         {open && <button type="button" className="veil" aria-label="Hide tasks and chats" onClick={() => drawer.set(false)} />}
         <main id="mid" aria-label="Conversation" inert={full && !solo}>

@@ -96,3 +96,42 @@ test('live events come through as they are sent, and end when the page is gone',
     server.close();
   }
 });
+
+/** An answer that goes on, as the live stream does. */
+function streaming() {
+  const signals: AbortSignal[] = [];
+  const to = {
+    server: () => SERVER,
+    fetch: async (_url: string, init: RequestInit) => {
+      signals.push(init.signal!);
+      return new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode('data: 1\n\n')) }), { headers: { 'content-type': 'text/event-stream' } });
+    },
+    onSignedOut: () => {},
+  };
+  return { to, signals };
+}
+
+test('a stream the page lets go of is let go of at Plan desk too', async () => {
+  const { to, signals } = streaming();
+  const answer = await forward(new Request('app://plandesk/api/events'), to);
+  const reader = answer.body!.getReader();
+  assert.equal(new TextDecoder().decode((await reader.read()).value), 'data: 1\n\n');
+  assert.equal(signals[0].aborted, false);
+  await reader.cancel();
+  assert.equal(signals[0].aborted, true);
+});
+
+test('when the page goes, everything it asked for ends', async () => {
+  const { to, signals } = streaming();
+  const open = new Set<AbortController>();
+  await forward(new Request('app://plandesk/api/events'), to, open);
+  await forward(new Request('app://plandesk/api/events'), to, open);
+  assert.equal(open.size, 2);
+  open.forEach((c) => c.abort());
+  assert.deepEqual(signals.map((s) => s.aborted), [true, true]);
+  // One that was answered whole is not kept in mind.
+  const s = stub(() => new Response('{}'));
+  const ended = new Set<AbortController>();
+  await (await forward(new Request('app://plandesk/api/projects'), s.to, ended)).text();
+  assert.equal(ended.size, 0);
+});

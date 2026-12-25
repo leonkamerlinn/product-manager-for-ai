@@ -1,6 +1,7 @@
 // The project's own app, started for a place and shown in the window. Its page is a view of its
 // own: other cookies, no bridge, and nothing of this app within its reach.
 import { shell, WebContentsView, type BrowserWindow } from 'electron';
+import { existsSync } from 'node:fs';
 import { spawn, type IPty } from 'node-pty';
 import type { Place, PreviewState, Rect } from '../shared/bridge.ts';
 import { addressIn } from './address.ts';
@@ -10,6 +11,7 @@ const KEPT = 40_000;
 
 interface Running {
   place: Place;
+  cwd: string;
   command: string;
   pty: IPty | null;
   output: string;
@@ -20,8 +22,10 @@ interface Running {
 
 export interface Previews {
   state(key: string, command: string | null): PreviewState;
-  start(key: string, place: Place, command: string, cwd: string): void;
+  start(key: string, place: Place, command: string, cwd: string): Promise<void>;
   stop(key: string): Promise<void>;
+  /** The keys of those whose folder is not there any more. */
+  gone(): string[];
   show(key: string, at: Rect | null): void;
   reload(key: string): void;
   go(key: string, address: string): void;
@@ -37,6 +41,8 @@ const isWeb = (address: string) => /^https?:\/\//i.test(address);
 
 export function previews(window: () => BrowserWindow | null, onChange: (place: Place, state: PreviewState) => void): Previews {
   const all = new Map<string, Running>();
+  /** Stopped, and not done with it: it may still hold its port. */
+  const ending = new Map<string, Promise<void>>();
   let shown: string | null = null;
 
   const stateOf = (r: Running): PreviewState => ({ state: r.state, command: r.command, url: r.view?.webContents.getURL() || r.url, output: r.output });
@@ -89,7 +95,10 @@ export function previews(window: () => BrowserWindow | null, onChange: (place: P
     const r = all.get(key);
     if (!r) return Promise.resolve();
     if (shown === key) hide();
-    const ended = end(r);
+    const ended = Promise.all([ending.get(key), end(r)]).then(() => {
+      if (ending.get(key) === ended) ending.delete(key);
+    });
+    ending.set(key, ended);
     r.view?.webContents.close();
     all.delete(key);
     onChange(r.place, { state: 'off', command: r.command, url: null, output: '' });
@@ -101,10 +110,14 @@ export function previews(window: () => BrowserWindow | null, onChange: (place: P
       const r = all.get(key);
       return r ? stateOf(r) : { state: command ? 'off' : 'none', command, url: null, output: '' };
     },
-    start(key, place, command, cwd) {
+    async start(key, place, command, cwd) {
       void stop(key);
+      if (ending.has(key)) onChange(place, { state: 'starting', command, url: null, output: '' });
+      await ending.get(key);
+      // Asked for twice meanwhile.
+      if (all.has(key)) return;
       const pty = spawn(ownersShell(), ['-l', '-c', command], { name: 'xterm-256color', cwd, cols: 120, rows: 40, env: ownersEnv({ BROWSER: 'none' }) });
-      const r: Running = { place, command, pty, output: '', state: 'starting', url: null, view: null };
+      const r: Running = { place, cwd, command, pty, output: '', state: 'starting', url: null, view: null };
       all.set(key, r);
       pty.onData((text) => {
         r.output = (r.output + text).slice(-KEPT);
@@ -127,6 +140,7 @@ export function previews(window: () => BrowserWindow | null, onChange: (place: P
       tell(r);
     },
     stop,
+    gone: () => [...all].filter(([, r]) => !existsSync(r.cwd)).map(([key]) => key),
     show(key, at) {
       const win = window();
       if (!at || !win) {
@@ -157,7 +171,8 @@ export function previews(window: () => BrowserWindow | null, onChange: (place: P
       return { media_type: 'image/png', data: wide.toPNG().toString('base64') };
     },
     async closeAll() {
-      await Promise.all([...all.keys()].map(stop));
+      for (const key of [...all.keys()]) void stop(key);
+      await Promise.all(ending.values());
     },
   };
 }
