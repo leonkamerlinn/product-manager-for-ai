@@ -128,3 +128,43 @@ Both apps can run side by side. `apps/macos` is removed only when the owner says
 - Agents run in the runner; HTTP on a Unix socket; the CLI's own message format, not the Agent SDK (which brings a second copy of Claude Code).
 - 5 minutes until a quiet chat's process ends; 5 GB for the disk warning.
 - Keep is a commit on the chat's branch; nothing reaches main without a button the owner presses.
+
+## Decided while building, and what each costs
+
+**Chats**
+- A message sent while the agent works goes to the CLI at once and is read at its next step; ⌘⏎ interrupts; Stop gives back what was not read. This replaces "held until the turn ends". Cost: it rests on a call of the CLI that is not documented; without it the process is ended.
+- Account, model and effort are locked while the agent works. Cost: Stop first.
+- Undo also unstages. Cost: what the owner staged in a copy is unstaged by an undo.
+- Discard can be undone. A file git once ignored in a copy is left alone by undo and "Discard all" for good. Cost: one un-ignored on purpose is not put back.
+- Keep makes its commit itself, not with `git commit --only`, which cannot finish a merge, follow a link or change capitals. Cost: none known.
+- A listed `copy_files` file that git does not ignore is not copied, and the chat says so. Cost: a line in `.gitignore` first.
+- Programs an agent left running end with its CLI (5 quiet minutes, or close). Cost: a server the agent started stops; Preview is the place for one.
+- A git repository inside a copy that has no commit is left out of undo, because `git add` would run its filters.
+
+**The window**
+- ⌘W closes the file on top, or else hides the window. ⌘R reloads the preview; the window's own page is never reloaded, except after it broke down. Cost: habits from other editors.
+- Buttons under a list that moved, or in a new question, do nothing for 0.6 s. Cost: a very quick owner clicks twice.
+- While the runner is down, chats are read from its folder and shown as stopped. Cost: their last state shows once it is back.
+- A task without a copy shows the owner's own folder in Files. The owner's own folder lists uncommitted changes, which are committed in the terminal. Cost: no commit button there.
+- TypeScript's type errors are off in the editor: a file is checked alone there and would show false ones. Cost: syntax errors only.
+- Settings are saved as one patch. "Restart the runner" is `install`, with a warning when tasks run.
+- The web pages' own titles and back links are hidden, and the window uses the same `#` addresses. The editor also makes, renames and throws away files (to the Trash) and shows pictures. Cost: none.
+
+**Safety**
+- The socket asks for no more proof than being the Mac's user, and its calls are not signed. Accept, push, pull request and merge are not on it at all. Cost: an agent that sets out to could allow its own question or change a setting, as it could by editing `config.json`.
+- Settings are checked just before git runs, not locked. Cost: a program an agent left could change them in between; it runs as the owner's user already.
+- How a fetch or a push connects (`core.sshCommand`, credential helpers) stays the repository's own. The address, the program at the far end and signatures are fixed by the app. Cost: such a setting written by an agent runs at the owner's button, as at their next `git fetch`.
+- A push is refused when a `url` rule or a remote's section rewrites the checked address. Cost: such a repository is pushed in the terminal.
+- The app reads git without fetching what is missing. Cost: in a partial clone, a file's earlier text can be shown as absent.
+- The app's archive is checked for changes (asar integrity) besides the five fuses. Cost: it is built whole each time.
+
+**The work itself**
+- Built without a stop for the plan's review, after "keep going, finish all". Two reviewers read the branch instead of one: 12 000 lines do not fit one careful read.
+
+## Known and left for later
+
+- An empty branch of a chat stays after the chat is closed, and closed chats' words and pictures stay in `~/.plandesk/chats/closed`.
+- A push from the app does not upload Git LFS objects.
+- A file with mixed line endings gets one kind of them when it is saved.
+- A save writes the file in place: a full disk or a power failure in that instant can cut it short. A chat's line cut that way swallows the next.
+- In a narrow window a note can be hidden under the preview.
