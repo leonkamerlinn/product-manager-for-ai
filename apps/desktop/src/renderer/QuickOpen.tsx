@@ -49,7 +49,11 @@ export function QuickOpen({ place, onClose }: { place: Place; onClose: () => voi
           setOn(0);
         }}
         onKeyDown={(e) => {
-          if (e.key === 'Enter') open(found[on]);
+          if (e.key === 'Enter') {
+            // The list closes and the button used before has the focus again: the key must not press that.
+            e.preventDefault();
+            open(found[on]);
+          }
           const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
           if (!step) return;
           e.preventDefault();

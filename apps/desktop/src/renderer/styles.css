@@ -264,6 +264,7 @@ legend { padding: 0 0 6px; font-weight: 600; }
 .picture { flex: 1; min-height: 0; display: grid; place-items: center; padding: 24px; overflow: auto; background: var(--raised); }
 .picture img { max-width: 100%; }
 .clash { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; background: var(--mark); color: var(--mark-ink); flex: none; }
+.clash > .grow { flex: 1 1 230px; }
 .clash > .btn { background: transparent; border-color: #17191c66; color: inherit; }
 .clash > .btn:hover:not(:disabled) { background: #ffffff66; }
 

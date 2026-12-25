@@ -81,7 +81,10 @@ function NameField({ start, onDone }: { start: string; onDone: (name: string | n
       onChange={(e) => setName(e.target.value)}
       onBlur={() => end(null)}
       onKeyDown={(e) => {
-        if (e.key === 'Enter') end(name.trim() || null);
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          end(name.trim() || null);
+        }
         if (e.key === 'Escape') end(null);
       }}
     />
