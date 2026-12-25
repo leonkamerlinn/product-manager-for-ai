@@ -36,9 +36,9 @@ export function useRuns(task: number | null): AgentRun[] {
 /** What an agent did in one run. */
 export function RunFeed({ run }: { run: AgentRun }) {
   const feed = useRunFeed(run.task, run.name, run.running);
-  const follow = useFollow([feed.length]);
+  const follow = useFollow();
   return (
-    <div className="scroll" ref={follow.ref} onScroll={follow.onScroll}>
+    <div className="scroll" ref={follow.ref}>
       <div className="col">
         <Feed feed={feed} root={null} live={run.running} actions={{ onFile: (path) => look(path.replace(/^.*\/worktrees\/[^/]+\/task-\d+\//, ''), 'changes') }} />
       </div>

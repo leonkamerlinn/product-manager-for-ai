@@ -72,7 +72,7 @@ export function ChatPane({ id }: { id: number }) {
   const [setup, setSetup] = useState<Required<Setup> | null>(null);
   const [closing, setClosing] = useState(false);
   const [told, setTold] = useState(false);
-  const follow = useFollow([view?.feed.length, view?.writing?.text.length, view?.question?.id, view?.chat.queued.length]);
+  const follow = useFollow();
 
   const image = useCallback((name: string) => desk.chatImage(id, name), [id]);
   const checkpoints = view?.chat.checkpoints;
@@ -129,7 +129,7 @@ export function ChatPane({ id }: { id: number }) {
       >
         {chat.project}, {chat.branch ? <>its own copy on branch {chat.branch}</> : 'its copy is being made'}
       </Head>
-      <div className="scroll" ref={follow.ref} onScroll={follow.onScroll}>
+      <div className="scroll" ref={follow.ref}>
         <div className="col">
           <details className="told" open={told} onToggle={(e) => setTold(e.currentTarget.open)}>
             <summary>What the agent is told besides your messages</summary>

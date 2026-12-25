@@ -310,6 +310,60 @@ test('a second click hits nothing the owner has not seen, and a discard can be u
   await button('Send').waitFor();
 });
 
+test('the conversation stays at its end while the agent writes, and where the owner scrolled to', async () => {
+  const left = () => page.evaluate(() => { const el = document.querySelector('.scroll:has(.col)')!; return Math.round(el.scrollHeight - el.scrollTop - el.clientHeight); });
+  const send = (text: string) => page.evaluate((t) => window.desk.sendMessage(1, { text: t, images: [] }), text);
+  await until('it is at the end', async () => (await left()) < 2);
+  // What is drawn next can be there before the page hears of its own scrolling.
+  await page.evaluate(async () => {
+    const el = document.querySelector('.scroll:has(.col)')!;
+    const more = document.createElement('div');
+    more.id = 'more';
+    more.style.height = '200px';
+    el.querySelector('.col')!.append(more);
+    el.scrollTop = el.scrollHeight;
+    more.style.height = '600px';
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  });
+  await send('say It goes on.');
+  await page.getByText('It goes on.', { exact: true }).waitFor();
+  await until('it followed', async () => (await left()) < 2);
+
+  await page.locator('.scroll:has(.col)').hover();
+  await page.mouse.wheel(0, -300);
+  await until('the owner reads further up', async () => (await left()) > 200);
+  const at = await page.evaluate(() => document.querySelector('.scroll:has(.col)')!.scrollTop);
+  await send('say And on.');
+  await page.getByText('And on.', { exact: true }).waitFor();
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(await page.evaluate(() => document.querySelector('.scroll:has(.col)')!.scrollTop), at);
+  await page.mouse.wheel(0, 5000);
+  await until('the end again', async () => (await left()) < 2);
+  await send('say Still here.');
+  await page.getByText('Still here.', { exact: true }).waitFor();
+  await until('it follows again', async () => (await left()) < 2);
+  await page.evaluate(() => document.getElementById('more')!.remove());
+
+  // A message being written takes room from the conversation.
+  const box = page.getByLabel('Message', { exact: true });
+  await box.fill('one\ntwo\nthree\nfour\nfive\nsix\nseven');
+  await until('the end is over the message box', async () => (await left()) < 2);
+  await box.fill('');
+
+  // What the owner opens to read stays where it is.
+  await send('run seq 1 200');
+  await button('Allow').click();
+  const step = page.getByRole('button', { name: /seq 1 200/ }).last();
+  await until('it ran, and the end is in sight', async () => (await step.isVisible()) && (await left()) < 2 && (await button('Send').isVisible()));
+  const top = async () => (await step.boundingBox())!.y;
+  const was = await top();
+  await step.click();
+  await page.locator('pre.out', { hasText: /199\s+200/ }).waitFor();
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(await top(), was);
+  await step.click();
+});
+
 test('the project is searched', async () => {
   await menu('Search the project');
   await page.getByRole('textbox', { name: 'Search the project' }).fill('sameSite');

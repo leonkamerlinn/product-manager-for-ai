@@ -1,5 +1,5 @@
 // A conversation, or a task's run: what was said, and the steps between.
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Markdown } from '../../../../web/src/components/Markdown.tsx';
 import type { FeedEntry } from '../shared/bridge.ts';
 import { attempt, desk, onDesk } from './desk.ts';
@@ -143,23 +143,44 @@ export function Feed({ feed, root, writing, live, asks, actions }: { feed: FeedE
   );
 }
 
-/** Keeps a column at its end while it grows, unless the owner scrolled up to read. */
-export function useFollow(deps: unknown[]) {
-  const ref = useRef<HTMLDivElement>(null);
+/** Keeps a column at its end whatever its size becomes, unless the owner scrolled up or opened something to read. */
+export function useFollow() {
   const following = useRef(true);
-  useEffect(() => {
-    const el = ref.current;
-    if (el && following.current) el.scrollTop = el.scrollHeight;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, deps);
-  return {
-    ref,
-    follow: () => (following.current = true),
-    onScroll: () => {
-      const el = ref.current;
-      if (el) following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-    },
-  };
+  const ref = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return;
+    let top = 0;
+    let height = 0;
+    const atEnd = () => el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+    const note = () => {
+      top = el.scrollTop;
+      height = el.scrollHeight;
+    };
+    const sized = new ResizeObserver(() => {
+      if (following.current) el.scrollTop = el.scrollHeight;
+      else following.current = atEnd();
+      note();
+    });
+    sized.observe(el);
+    sized.observe(el.firstElementChild!);
+    const onScroll = () => {
+      if (atEnd()) following.current = true;
+      // The browser scrolls too, to hold the text still when something above it comes or goes.
+      // That is not the owner: only going up in a column that stayed the same is.
+      else if (el.scrollTop < top && el.scrollHeight === height) following.current = false;
+      note();
+    };
+    const onClick = (e: Event) => {
+      if ((e.target as Element).closest('summary, [aria-expanded="false"]')) following.current = false;
+    };
+    el.addEventListener('scroll', onScroll);
+    el.addEventListener('click', onClick, true);
+    return () => {
+      sized.disconnect();
+      el.removeEventListener('scroll', onScroll);
+      el.removeEventListener('click', onClick, true);
+    };
+  }, []);
+  return { ref, follow: () => (following.current = true) };
 }
 
 /** A task's run, read as it is written. */
