@@ -173,6 +173,17 @@ test("the runner's socket is the desktop app's: an agent does not answer its own
     `curl --unix-socket ~/.plandesk/runner.sock -X POST http://runner/chats/3/answer -d '{"allow":true}'`,
     'nc -U "$HOME/.plandesk/runner.sock"',
     'cd ~/.plandesk && curl --unix-socket runner.sock http://x/state',
+    // The Mac's file system does not tell capitals apart, and the shell drops quotes.
+    'curl --unix-socket ~/.plandesk/RUNNER.SOCK http://x/state',
+    `curl --unix-socket ~/.plandesk/runner".so"ck http://x/state`,
+    'curl --unix-socket ~/.plandesk/runner\\.sock http://x/state',
+    'curl --unix-socket ~/.plandesk/runner.s* http://x/state',
+    'curl --unix-socket ~/.plandesk/*.sock http://x/state',
   ]) assert.match(commandVerdict(command) ?? '', /desktop app/, command);
   assert.equal(commandVerdict('curl --unix-socket /var/run/docker.sock http://localhost/version'), null);
+});
+
+test('a pattern that only looks like the socket is let through', () => {
+  for (const command of ['node --test tests/runner-*.test.ts', 'ls runner/*.ts', 'cat ~/.plandesk/worktrees/shop/task-1/src/*.ts'])
+    assert.equal(commandVerdict(command), null, command);
 });
