@@ -22,8 +22,11 @@ function once(cwd: string, args: string[], timeoutMs: number): Promise<string> {
       { cwd, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' } },
       (error, stdout, stderr) => {
         if (!error) return done(stdout.trim());
-        const said = (stderr || error.message).trim();
-        fail(new Error(error.killed ? `git ${args[0]} took longer than ${Math.round(timeoutMs / 1000)} s in ${cwd}.` : `git ${args.join(' ')} failed in ${cwd}: ${said}`));
+        // Without the settings before the command: nobody chose those.
+        let at = 0;
+        while (args[at] === '-c') at += 2;
+        const said = (stderr || `it ended with ${error.code ?? error.signal}`).trim();
+        fail(new Error(error.killed ? `git ${args[at]} took longer than ${Math.round(timeoutMs / 1000)} s in ${cwd}.` : `git ${args.slice(at).join(' ')} failed in ${cwd}: ${said}`));
       },
     );
   });
@@ -259,6 +262,12 @@ export async function ensureChatWorktree(req: ChatWorktreeRequest): Promise<{ pa
     await git(repoPath, [...safe, 'worktree', 'prune']);
     const there = existsSync(path) && (await worktrees(repoPath)).some((t) => t.path === real(path));
     if (there && req.branch) return { path, branch: req.branch, base: await baseRef(repoPath, safe), created: false };
+    if (!req.branch && existsSync(path)) {
+      // Half made by a runner that ended meanwhile: the chat never had it, so nothing of it is anybody's.
+      if (there) await git(repoPath, [...safe, 'worktree', 'remove', '--force', '--force', path]).catch(() => {});
+      rmSync(path, { recursive: true, force: true });
+      await git(repoPath, [...safe, 'worktree', 'prune']);
+    }
     mkdirSync(dirname(path), { recursive: true });
     if (await hasOrigin(repoPath)) await git(repoPath, [...safe, 'fetch', '--quiet', 'origin'], { timeoutMs: FETCH_TIMEOUT_MS });
     const base = await baseRef(repoPath, safe);
@@ -314,6 +323,16 @@ export function copyInto(o: { from: string; to: string; files: string[] }): stri
       return false;
     }
   });
+}
+
+/** Of the listed files that are there to copy, those git would not ignore in the copy: they would be committed with the rest. */
+export async function notIgnored(o: { from: string; to: string; files: string[] }): Promise<string[]> {
+  const found: string[] = [];
+  for (const file of o.files) {
+    if (!existsSync(join(o.from, file)) || existsSync(join(o.to, file))) continue;
+    if ((await tryGit(o.to, ['check-ignore', '--quiet', '--', file])) === null) found.push(file);
+  }
+  return found;
 }
 
 export type PrState = 'merged' | 'closed' | 'open' | 'unknown';

@@ -65,7 +65,11 @@ test('settings that come into force only in the new copy, and those of a reposit
   await restoreSnapshot(c.path, made);
   // On record in the copy itself, git would look whether the inner one's files changed: with the inner one's settings.
   assert.ok((await changedPaths(c.path)).includes('inner/'));
-  await keepFiles(c.path, ['inner/'], 'keep the inner one');
+  assert.equal(existsSync(mark), false, existsSync(mark) ? readFileSync(mark, 'utf8') : '');
+  // An agent can put it on record: here without a command that would run the programs itself.
+  sh(c.path, '-c', 'core.fsmonitor=false', 'update-index', '--add', '--cacheinfo', `160000,${sh(inner, 'rev-parse', 'HEAD')},inner`);
+  sh(c.path, 'update-ref', 'HEAD', sh(c.path, 'commit-tree', sh(c.path, '-c', 'core.fsmonitor=false', 'write-tree'), '-p', 'HEAD', '-m', 'keep the inner one'));
+  rmSync(mark, { force: true });
   // As long as before: only then does git read the file, through the filter, to see whether it changed.
   writeFileSync(join(inner, 'x.txt'), 'y\n');
   await changedPaths(c.path);

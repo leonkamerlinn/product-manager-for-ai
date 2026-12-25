@@ -50,6 +50,12 @@ export function startCli(o: { command: string; args: string[]; cwd: string; env:
       if (rest) o.onLine(rest);
       ended = true;
       clearTimeout(kill);
+      // What it left running in the background was its own. Only the group: the number may be another process's by now.
+      try {
+        if (child.pid) process.kill(-child.pid, 'SIGTERM');
+      } catch {
+        // nothing left
+      }
       resolve({ code, signal: by, said: (said ?? err.trim().split('\n').pop() ?? '').trim().slice(0, 300) });
     };
     child.on('error', (e: NodeJS.ErrnoException) => finish(null, null, e.code === 'ENOENT' ? `${o.command} is not installed or not on the PATH.` : `Could not start ${o.command}: ${e.message}`));

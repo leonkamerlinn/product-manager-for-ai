@@ -6,7 +6,7 @@
 // merge. Nothing here pushes, opens a pull request, merges or accepts a plan.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CHAT_CHILDREN, signal, startOf, stopLeftovers, writeChildren, type Child } from '../children.ts';
 import { expandHome, type RunnerConfig } from '../config.ts';
@@ -14,10 +14,10 @@ import { ClaudeDriver } from '../drivers.ts';
 import { entriesOf, shownSummary, type FeedEntry, type FeedKind, type FeedState } from '../feed.ts';
 import { ensureGuardHooks, guardEnv } from '../guard.ts';
 import { allowedServersOf, runSettings } from '../runSettings.ts';
-import { copyInto, ensureChatWorktree, originUrl, removeChatWorktree } from '../worktree.ts';
+import { copyInto, ensureChatWorktree, git, notIgnored, originUrl, removeChatWorktree } from '../worktree.ts';
 import { startCli, type Cli, type CliEnd } from './cli.ts';
 import { answerLine, cancelLine, chatArgs, initializeLine, interruptLine, readLine, refuseLine, userLine, type ChatQuestion, type Image } from './protocol.ts';
-import { changedPaths, discardFiles, dropSnapshots, keepFiles, restoreSnapshot, takeSnapshot } from './snapshot.ts';
+import { allOf, changedPaths, discardFiles, dropSnapshots, keepFiles, restoreSnapshot, takeSnapshot } from './snapshot.ts';
 import { chatStore } from './store.ts';
 
 /** The first three are the agent's; in the others it waits for the owner's next message. */
@@ -50,6 +50,8 @@ export interface Chat {
   branch: string | null;
   /** What the branch was cut from. */
   base: string | null;
+  /** The copy has its listed files, and its setup command has run. Until then both are done again. */
+  set_up?: boolean;
   session_id: string;
   /** The account has that session: it is gone on in, not started. */
   session_started: boolean;
@@ -320,6 +322,7 @@ export function createChats(deps: ChatsDeps): Chats {
     const { cli } = l;
     if (!cli) return;
     l.cli = null;
+    l.sent.clear();
     clearTimeout(l.quiet);
     cli.finish();
     const slow = setTimeout(() => cli.kill(), 5000);
@@ -388,19 +391,26 @@ export function createChats(deps: ChatsDeps): Chats {
     chat.worktree = tree.path;
     chat.branch = tree.branch;
     chat.base ??= tree.base;
+    if (tree.created) chat.set_up = false;
     changed(l);
-    if (tree.created) {
-      const copied = copyInto({ from: repo.path, to: tree.path, files: repo.copy_files ?? [] });
+    if (l.halted) throw new Halted();
+    if (!chat.set_up) {
+      const files = repo.copy_files ?? [];
+      const exposed = await notIgnored({ from: repo.path, to: tree.path, files });
+      const copied = copyInto({ from: repo.path, to: tree.path, files: files.filter((f) => !exposed.includes(f)) });
       if (copied.length) add(l, 'note', { text: `Copied ${naming(copied)}.` });
-      if (repo.setup_command && !l.halted) {
+      const it = exposed.length > 1 ? 'them' : 'it';
+      if (exposed.length) add(l, 'note', { text: `Not copied: ${naming(exposed)}. Git does not ignore ${it}, so keeping everything would commit ${it} too. List ${it} in .gitignore first.` });
+      if (repo.setup_command) {
         become(l, 'starting', `Setting up the copy: ${repo.setup_command}`);
         const failure = await setUp(l, repo.setup_command, tree.path);
         if (l.halted) throw new Halted();
         add(l, 'note', { text: failure === null ? `Ran the setup command: ${repo.setup_command}` : `The setup command failed (${repo.setup_command}):\n${failure}` });
         if (failure !== null) chat.tell.push(`The setup command of this copy (${repo.setup_command}) failed. It said last:\n  ${indented(failure)}`);
       }
+      chat.set_up = true;
+      changed(l);
     }
-    if (l.halted) throw new Halted();
     return { cwd: tree.path, repoPath: repo.path };
   }
 
@@ -422,11 +432,13 @@ export function createChats(deps: ChatsDeps): Chats {
   /** The CLI, started and ready for a message. */
   async function open(l: Live, again = false): Promise<void> {
     const { chat } = l;
+    // It is there. Nothing of the repository is needed, which a task may hold for as long as a fetch takes.
+    if (l.cli && l.startedWith === wanted(chat) && chat.worktree && existsSync(chat.worktree)) return;
     const { cwd, repoPath } = await ensureCopy(l);
-    if (l.cli && l.startedWith === wanted(chat)) return;
     leave(l);
     // The session is one file: never two processes on it.
     await l.leaving;
+    if (l.halted) throw new Halted();
     become(l, 'starting', `Starting ${chat.account}…`);
     const driver = accountOf(chat.account);
     const settings = join(store.folder(chat.id), 'settings.json');
@@ -511,6 +523,8 @@ export function createChats(deps: ChatsDeps): Chats {
         cli.write(userLine(next.uuid, [told, next.text].filter(Boolean).join('\n\n'), store.readImages(chat.id, next.images)));
         if (chat.state !== 'asking') become(l, 'working');
       }
+      // All of it was taken back meanwhile.
+      if (chat.state === 'starting' && !chat.queued.length && !l.inTurn) become(l, 'stopped');
     } catch (e) {
       if (e instanceof Halted || l.halted) {
         if (!chat.queued.length) become(l, 'stopped');
@@ -613,6 +627,7 @@ export function createChats(deps: ChatsDeps): Chats {
   function ended(l: Live, end: CliEnd): void {
     const { chat, stopping } = l;
     l.cli = null;
+    l.sent.clear();
     record();
     for (const answer of l.waiting.values()) answer(false);
     l.waiting.clear();
@@ -674,6 +689,15 @@ export function createChats(deps: ChatsDeps): Chats {
       if (!l.chat.worktree) throw new Error('This chat has no copy of the code yet.');
       return fn(l, l.chat.worktree);
     });
+  }
+
+  /** The files the owner named, or all there are to keep or discard; `left` says which those are not. */
+  async function choice(worktree: string, paths: string[] | null, what: 'keep' | 'discard'): Promise<{ chosen: string[]; left: string }> {
+    if (paths) return { chosen: paths, left: '' };
+    const all = await changedPaths(worktree);
+    const chosen = allOf(worktree, all, what);
+    const rest = all.filter((p) => !chosen.includes(p));
+    return { chosen, left: rest.length ? ` Left as they are: ${naming(rest)}.` : '' };
   }
 
   const lastMessage = (id: number) => String(store.feed(id).findLast((e) => e.kind === 'you' && String(e.data.text).trim())?.data.text ?? '');
@@ -797,7 +821,12 @@ export function createChats(deps: ChatsDeps): Chats {
           if (taken) back.unshift(...takeBack(l, q));
         }
         if (l.inTurn || given.some((q) => chat.queued.includes(q))) interrupt(l, 'stop');
-        else if (BUSY.has(chat.state)) become(l, 'stopped');
+        else {
+          // The process has nothing to do, and another may be on its way.
+          l.halted = true;
+          l.abortSetup?.();
+          if (BUSY.has(chat.state)) become(l, 'stopped');
+        }
         changed(l);
       }
       if (!back.length) return null;
@@ -824,33 +853,42 @@ export function createChats(deps: ChatsDeps): Chats {
         const { chat } = l;
         const to = chat.checkpoints.find((c) => c.n === n);
         if (!to) throw new Error('There is nothing to go back to.');
-        const before = store.feed(id).find((e) => e.kind === 'you' && e.data.n === n);
-        const text = `The files are back to how they were before ${before ? `"${firstLine(String(before.data.text), 60) || 'a picture'}"` : 'the undo'}.`;
+        const at = store.feed(id).find((e) => e.data.n === n);
+        const what = at?.kind === 'you' ? `"${firstLine(String(at.data.text), 60) || 'a picture'}"` : String(at?.data.text).startsWith('You discarded') ? 'you discarded something' : 'the undo';
         // First the files as they are: an undo can be undone too.
         const mine = chat.next_n++;
         const commit = await takeSnapshot(worktree, `refs/plandesk/chat-${id}/${mine}`);
         chat.checkpoints.push({ n: mine, commit });
-        await restoreSnapshot(worktree, to.commit);
+        const stayed = await restoreSnapshot(worktree, to.commit);
+        const text = `The files are back to how they were before ${what}.${stayed.length ? ` Not touched: ${naming(stayed)}. Git ignores that, or it is a repository of its own.` : ''}`;
         chat.tell.push(`The owner used undo. ${text} Read a file again before you change it.`);
         add(l, 'note', { text, n: mine });
         changed(l);
       }),
     keep: (id, paths, message) =>
       withFiles(id, async (l, worktree) => {
-        const chosen = paths ?? (await changedPaths(worktree));
+        const { branch } = l.chat;
+        const on = await git(worktree, ['symbolic-ref', '--quiet', '--short', 'HEAD']).catch(() => '');
+        if (on !== branch) throw new Error(`The chat's copy is on ${on || 'no branch'}, not on its own, ${branch}: what you keep there would not be in the chat's branch. Ask the agent to switch back to it, or do it in the terminal.`);
+        const { chosen, left } = await choice(worktree, paths, 'keep');
         if (!chosen.length) throw new Error('There is nothing to keep.');
         await keepFiles(worktree, chosen, message?.trim() || firstLine(lastMessage(id), 72) || l.chat.title);
         l.chat.tell.push(`The owner kept (committed) ${naming(chosen)}.`);
-        add(l, 'note', { text: `You kept ${naming(chosen)}.` });
+        add(l, 'note', { text: `You kept ${naming(chosen)}.${left}` });
         changed(l);
       }),
     discard: (id, paths) =>
       withFiles(id, async (l, worktree) => {
-        const chosen = paths ?? (await changedPaths(worktree));
+        const { chat } = l;
+        const { chosen, left } = await choice(worktree, paths, 'discard');
         if (!chosen.length) throw new Error('There is nothing to discard.');
+        // First the files as they are, for the owner who wants them back.
+        const mine = chat.next_n++;
+        const commit = await takeSnapshot(worktree, `refs/plandesk/chat-${id}/${mine}`, chosen.filter((p) => !p.endsWith('/')));
         await discardFiles(worktree, chosen);
-        l.chat.tell.push(`The owner discarded the changes to ${naming(chosen)}. Do not make them again unless asked.`);
-        add(l, 'note', { text: `You discarded the changes to ${naming(chosen)}.` });
+        chat.checkpoints.push({ n: mine, commit });
+        chat.tell.push(`The owner discarded the changes to ${naming(chosen)}. Do not make them again unless asked.`);
+        add(l, 'note', { text: `You discarded the changes to ${naming(chosen)}.${left}`, n: mine });
         changed(l);
       }),
 

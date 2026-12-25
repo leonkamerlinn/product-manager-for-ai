@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { createChats, type Chats, type ChatEvent, type Limits } from '../runner/chat/chats.ts';
 import { defaultConfig, type RepoConfig, type RunnerConfig } from '../runner/config.ts';
 import type { FeedEntry } from '../runner/feed.ts';
+import { withRepoLock } from '../runner/lock.ts';
 import { isolateGit, makeRepoWithRemote, sh, tmp } from './support/git.ts';
 import { alive, fakeClaudeCommand, until } from './support/runner.ts';
 
@@ -340,6 +341,7 @@ test("the guard holds in a chat: no push to main and no merge, whatever the owne
 
 test('a new copy is set up first: the listed files, then the setup command, whose failure is told', async (t) => {
   const d = desk(t, { repo: { setup_command: 'cat .env > made.txt', copy_files: ['.env', 'missing'] } });
+  writeFileSync(join(d.repo, '.git', 'info', 'exclude'), '.env\n');
   writeFileSync(join(d.repo, '.env'), 'KEY=1\n');
   const { id, worktree } = await d.begin('say One');
   assert.equal(readFileSync(join(worktree!, 'made.txt'), 'utf8'), 'KEY=1\n');
@@ -398,4 +400,133 @@ test('what cannot be started is refused at once', (t) => {
   writeFileSync(join(d.home, 'chats', '77', 'chat.json'), '{broken');
   assert.doesNotThrow(() => d.make().list());
   assert.deepEqual(d.starts(), []);
+});
+
+test('a discard can be undone: of one file, and of everything, the owner’s own edits too', async (t) => {
+  const d = desk(t);
+  const { id, worktree } = await d.begin('write a.txt hello\nwrite b.txt there');
+  const text = (file: string) => (existsSync(join(worktree!, file)) ? readFileSync(join(worktree!, file), 'utf8') : null);
+  const undoLast = () => d.chats.undo(id, Number(last(d.chats.view(id).feed).data.n));
+  await d.chats.discard(id, ['a.txt']);
+  assert.deepEqual([text('a.txt'), text('b.txt')], [null, 'there\n']);
+  await undoLast();
+  assert.equal(text('a.txt'), 'hello\n');
+  assert.match(last(texts(d.chats.view(id).feed, 'note')), /before you discarded something/);
+  writeFileSync(join(worktree!, 'mine.txt'), 'by hand\n');
+  await d.chats.discard(id, null);
+  assert.deepEqual([text('a.txt'), text('b.txt'), text('mine.txt')], [null, null, null]);
+  await undoLast();
+  assert.deepEqual([text('a.txt'), text('b.txt'), text('mine.txt')], ['hello\n', 'there\n', 'by hand\n']);
+});
+
+test('"all" leaves alone what git ignored before and a repository inside, and says so', async (t) => {
+  const d = desk(t);
+  writeFileSync(join(d.repo, '.git', 'info', 'exclude'), '.env\n');
+  const { id, worktree } = await d.begin('write a.txt hello\nwrite .env KEY=1');
+  await d.say(id, 'say Two');
+  writeFileSync(join(d.repo, '.git', 'info', 'exclude'), '');
+  mkdirSync(join(worktree!, 'app'));
+  sh(join(worktree!, 'app'), 'init', '-q');
+  writeFileSync(join(worktree!, 'app', 'x'), 'x');
+  await d.chats.discard(id, null);
+  assert.deepEqual([existsSync(join(worktree!, 'a.txt')), existsSync(join(worktree!, '.env')), existsSync(join(worktree!, 'app', 'x'))], [false, true, true]);
+  assert.match(last(texts(d.chats.view(id).feed, 'note')), /You discarded the changes to a\.txt\. Left as they are: \.env, app\/\./);
+  await assert.rejects(d.chats.keep(id, ['app/'], null), /repository of its own/);
+  writeFileSync(join(worktree!, 'b.txt'), 'b\n');
+  await d.chats.keep(id, ['b.txt'], null);
+});
+
+test('keep goes to the chat’s own branch or nowhere', async (t) => {
+  const d = desk(t);
+  const { id, worktree, branch } = await d.begin('write a.txt hello');
+  sh(worktree!, 'checkout', '-q', '--detach');
+  await assert.rejects(d.chats.keep(id, null, null), new RegExp(`on no branch, not on its own, ${branch}`));
+  sh(worktree!, 'checkout', '-q', '-b', 'another');
+  await assert.rejects(d.chats.keep(id, null, null), /is on another, not on its own/);
+  sh(worktree!, 'checkout', '-q', branch!);
+  await d.chats.keep(id, null, null);
+  assert.equal(sh(d.repo, 'show', `${branch}:a.txt`), 'hello');
+});
+
+/** Holds the repository's lock, as a task that fetches does. Gives the release. */
+async function locked(home: string, repo: string): Promise<() => Promise<void>> {
+  let release!: () => void;
+  let held!: () => void;
+  const has = new Promise<void>((r) => (held = r));
+  const done = withRepoLock(home, repo, () => (held(), new Promise<void>((r) => (release = r))));
+  await has;
+  return () => (release(), done);
+}
+
+test('a stop before the next process is there: the chat rests, and nothing is started', async (t) => {
+  const d = desk(t);
+  const { id } = await d.begin('write a.txt hello');
+  const free = await locked(d.home, d.repo);
+  d.chats.send(id, { text: 'say Two', model: 'opus' });
+  // It waits for the repository now.
+  await new Promise((r) => setTimeout(r, 200));
+  assert.deepEqual(await d.chats.halt(id), { text: 'say Two', images: [] });
+  await free();
+  await d.chats.keep(id, null, null);
+  assert.equal(d.chats.view(id).chat.state, 'stopped');
+  assert.equal(d.starts().length, 1);
+  await d.say(id, 'say Three');
+  assert.equal(last(texts(d.chats.view(id).feed, 'text')), 'Three');
+});
+
+test('a chat that goes on waits for nobody else’s work in the repository', async (t) => {
+  const d = desk(t);
+  const { id } = d.chats.create({ project: 'alpha', text: 'hang' });
+  await d.state(id, 'working');
+  await until(() => texts(d.chats.view(id).feed, 'you').length, 'the agent to read it');
+  const free = await locked(d.home, d.repo);
+  try {
+    d.chats.send(id, { text: 'say Now', now: true });
+    await until(() => texts(d.chats.view(id).feed, 'text').includes('Now'), 'the answer', 4000);
+  } finally {
+    await free();
+  }
+});
+
+test('a setup that was stopped runs again with the next message, until it has run', async (t) => {
+  const go = join(tmp('go'), 'go');
+  const d = desk(t, { repo: { setup_command: `test -f ${go} || sleep 30; echo x >> set-up.txt` } });
+  const { id } = d.chats.create({ project: 'alpha', text: 'say One' });
+  await until(() => /Setting up/.test(d.chats.view(id).chat.detail));
+  await d.chats.halt(id);
+  await d.state(id, 'stopped');
+  writeFileSync(go, '');
+  await d.say(id, 'say Two');
+  const { worktree } = d.chats.view(id).chat;
+  assert.equal(readFileSync(join(worktree!, 'set-up.txt'), 'utf8'), 'x\n');
+  await d.say(id, 'say Three');
+  assert.equal(readFileSync(join(worktree!, 'set-up.txt'), 'utf8'), 'x\n', 'once');
+
+  // Stopped while the copy itself was made.
+  const free = await locked(d.home, d.repo);
+  const other = d.chats.create({ project: 'alpha', text: 'say One' });
+  await d.chats.halt(other.id);
+  await free();
+  const { worktree: second } = await d.say(other.id, 'say Two');
+  assert.equal(readFileSync(join(second!, 'set-up.txt'), 'utf8'), 'x\n');
+});
+
+test('a listed file that git does not ignore is not copied: keeping all would commit it', async (t) => {
+  const d = desk(t, { repo: { copy_files: ['.env', 'README.md', 'missing'] } });
+  writeFileSync(join(d.repo, '.env'), 'KEY=1\n');
+  const { id, worktree } = await d.begin('write a.txt hello');
+  assert.equal(existsSync(join(worktree!, '.env')), false);
+  assert.match(texts(d.chats.view(id).feed, 'note').join(), /^Not copied: \.env\. Git does not ignore it.*\.gitignore/);
+});
+
+test('what the agent left running in the background ends with its process', async (t) => {
+  const d = desk(t, { quietMs: 300 });
+  const { id } = d.chats.create({ project: 'alpha', text: 'run sleep 300 > /dev/null 2>&1 & echo $! > pid.txt' });
+  await d.state(id, 'asking');
+  d.chats.answer(id, { question: d.chats.view(id).question!.id, allow: true });
+  const { worktree } = await d.state(id, 'idle');
+  const pid = Number(readFileSync(join(worktree!, 'pid.txt'), 'utf8'));
+  assert.equal(alive(pid), true);
+  await until(() => !alive(d.starts()[0].pid), 'the quiet process to end');
+  await until(() => !alive(pid), 'what it started to end', 5000);
 });

@@ -236,3 +236,25 @@ test('the files a copy gets: those that are there and in the repository, never o
   assert.equal(readFileSync(join(to, 'there.txt'), 'utf8'), 'mine');
   assert.equal(existsSync(join(to, 'link')), false);
 });
+
+test('a chat whose copy was half made when the runner ended gets a whole one', async () => {
+  const { repo } = makeRepoWithRemote();
+  const home = tmp('home');
+  const first = await chat(home, repo);
+  // The runner died before the chat had its branch on record.
+  rmSync(join(first.path, 'README.md'));
+  const again = await chat(home, repo);
+  assert.equal(again.path, first.path);
+  assert.equal(readFileSync(join(again.path, 'README.md'), 'utf8'), '# test\n');
+  // Or before git had the copy on its list.
+  await removeChatWorktree({ home, project: 'alpha', repoPath: repo, chatId: 7 });
+  mkdirSync(first.path, { recursive: true });
+  writeFileSync(join(first.path, 'half'), '');
+  assert.equal(existsSync(join((await chat(home, repo)).path, 'half')), false);
+});
+
+test('a git that fails says what failed, not every setting it was given', async () => {
+  const { repo, remote } = makeRepoWithRemote();
+  rmSync(remote, { recursive: true });
+  await assert.rejects(chat(tmp('home'), repo), (e: Error) => /^git fetch --quiet origin failed in /.test(e.message) && !e.message.includes('core.hooksPath'));
+});

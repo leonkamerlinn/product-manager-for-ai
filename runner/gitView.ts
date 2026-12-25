@@ -5,6 +5,7 @@
 import { execFile } from 'node:child_process';
 import { closeSync, constants, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
+import { covers, readIgnored } from './chat/ignored.ts';
 import { namesSecretFile } from './secretFiles.ts';
 
 export interface GitViewFile {
@@ -128,7 +129,8 @@ export async function gitSnapshot(o: {
     });
 
   // What is not committed: anything `status` names (untracked files are "??").
-  const status = (await g(['status', '-z', '--porcelain=v1', '--untracked-files=all', '--no-renames', '--ignore-submodules=all'])).split('\0').filter(Boolean);
+  const left = covers(readIgnored(o.worktree).left);
+  const status = (await g(['status', '-z', '--porcelain=v1', '--untracked-files=all', '--no-renames', '--ignore-submodules=all'])).split('\0').filter((e) => e && !(e.startsWith('?? ') && left(e.slice(3))));
   const uncommitted = new Set(status.map((e) => e.slice(3)));
   const untracked = status.filter((e) => e.startsWith('?? ')).map((e) => e.slice(3));
 
