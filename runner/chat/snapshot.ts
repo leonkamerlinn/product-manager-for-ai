@@ -8,10 +8,9 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { copyFileSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { safeGitArgs } from '../safeGit.ts';
 
 const TIMEOUT_MS = 120_000;
-/** An agent can write the copy's git settings and hooks: none of those that start a program is used here. */
-const SAFE = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.pager=cat', '-c', 'advice.addEmbeddedRepo=false'];
 const GIT_BUSY = /\.lock': File exists|Unable to create '.*\.lock'|cannot lock ref/i;
 /** A snapshot is the runner's, not the owner's: it is under no name of theirs. */
 const OURS = { GIT_AUTHOR_NAME: 'Plan desk', GIT_AUTHOR_EMAIL: 'plandesk@localhost', GIT_COMMITTER_NAME: 'Plan desk', GIT_COMMITTER_EMAIL: 'plandesk@localhost' };
@@ -22,9 +21,11 @@ interface GitOptions {
   paths?: string[];
 }
 
-function once(cwd: string, args: string[], o: GitOptions): Promise<string> {
+async function once(cwd: string, args: string[], o: GitOptions): Promise<string> {
+  // Asked each time: an agent may have changed the copy's settings since.
+  const safe = await safeGitArgs(cwd);
   return new Promise((done, fail) => {
-    const child = spawn('git', [...SAFE, ...args, ...(o.paths ? ['--pathspec-from-file=-', '--pathspec-file-nul'] : [])], {
+    const child = spawn('git', [...safe, ...args, ...(o.paths ? ['--pathspec-from-file=-', '--pathspec-file-nul'] : [])], {
       cwd,
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1', LC_ALL: 'C', ...o.env },
       timeout: TIMEOUT_MS,
@@ -103,7 +104,7 @@ async function checkChosen(worktree: string, paths: string[]): Promise<void> {
   if (wrong !== undefined) throw new Error(`"${wrong}" is not among the changes of this chat's copy. It may have changed back since.`);
 }
 
-/** Commits the chosen files, and nothing else, to the branch the copy is on. In the owner's name: git's own settings say it. */
+/** Commits the chosen files, and nothing else, to the branch the copy is on. In the owner's name, as git's settings say it; not signed: the program that signs may ask for a password nobody sees. */
 export async function keepFiles(worktree: string, paths: string[], message: string): Promise<string> {
   await checkChosen(worktree, paths);
   await git(worktree, ['add', '--all'], { paths });

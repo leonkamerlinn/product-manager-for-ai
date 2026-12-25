@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { withRepoLock } from './lock.ts';
+import { safeGitArgs } from './safeGit.ts';
 
 /** Well under the ten minutes after which a repository's lock is taken over. */
 const FETCH_TIMEOUT_MS = 5 * 60_000;
@@ -259,15 +260,17 @@ export async function ensureChatWorktree(req: ChatWorktreeRequest): Promise<{ pa
     mkdirSync(dirname(path), { recursive: true });
     if (await hasOrigin(repoPath)) await git(repoPath, ['fetch', '--quiet', 'origin'], { timeoutMs: FETCH_TIMEOUT_MS });
     const base = await baseRef(repoPath);
+    // Making it writes files and would run the repository's hooks and filters: an agent of an earlier chat could have set those.
+    const safe = await safeGitArgs(repoPath);
     if (req.branch && (await refExists(repoPath, `refs/heads/${req.branch}`))) {
-      await git(repoPath, ['worktree', 'add', '--quiet', path, req.branch]);
+      await git(repoPath, [...safe, 'worktree', 'add', '--quiet', path, req.branch]);
       return { path, branch: req.branch, base, created: true };
     }
     const s = slug(req.title);
     const wanted = s ? `pm/chat-${chatId}-${s}` : `pm/chat-${chatId}`;
     let branch = wanted;
     for (let n = 2; await refExists(repoPath, `refs/heads/${branch}`); n++) branch = `${wanted}-${n}`;
-    await git(repoPath, ['worktree', 'add', '--quiet', '--no-track', '-b', branch, path, base]);
+    await git(repoPath, [...safe, 'worktree', 'add', '--quiet', '--no-track', '-b', branch, path, base]);
     return { path, branch, base, created: true };
   });
 }
@@ -276,7 +279,7 @@ export async function ensureChatWorktree(req: ChatWorktreeRequest): Promise<{ pa
 export async function removeChatWorktree(req: Pick<ChatWorktreeRequest, 'home' | 'project' | 'repoPath' | 'chatId'>): Promise<void> {
   const path = chatWorktreePath(req.home, req.project, req.chatId);
   await withRepoLock(req.home, req.repoPath, async () => {
-    if (existsSync(path)) await git(req.repoPath, ['worktree', 'remove', '--force', path]);
+    if (existsSync(path)) await git(req.repoPath, [...(await safeGitArgs(req.repoPath)), 'worktree', 'remove', '--force', path]);
     await git(req.repoPath, ['worktree', 'prune']);
   });
 }

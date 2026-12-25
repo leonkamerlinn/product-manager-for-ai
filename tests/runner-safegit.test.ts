@@ -1,0 +1,55 @@
+// The runner's own git in a copy an agent works in: no program named by the copy's settings runs.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { discardFiles, keepFiles, restoreSnapshot, takeSnapshot } from '../runner/chat/snapshot.ts';
+import { safeGitArgs } from '../runner/safeGit.ts';
+import { ensureChatWorktree } from '../runner/worktree.ts';
+import { commit, isolateGit, makeRepo, sh, tmp } from './support/git.ts';
+
+isolateGit();
+
+test('filters, hooks and signing programs set in the repository do not run, and a file is kept as it is', async () => {
+  const dir = makeRepo();
+  commit(dir, 'a.txt', 'a\n');
+  const mark = join(tmp('mark'), 'ran');
+  const program = join(tmp('bin'), 'program');
+  writeFileSync(program, `#!/bin/sh\necho "$0 $*" >> ${mark}\ncat\n`, { mode: 0o755 });
+  mkdirSync(join(dir, '.git', 'hooks'), { recursive: true });
+  for (const hook of ['post-checkout', 'pre-commit', 'post-commit', 'post-index-change', 'reference-transaction']) writeFileSync(join(dir, '.git', 'hooks', hook), `#!/bin/sh\necho ${hook} >> ${mark}\n`, { mode: 0o755 });
+  for (const [k, v] of [['filter.evil.clean', program], ['filter.evil.smudge', program], ['filter.evil.required', 'true'], ['filter.two.process', program], ['core.fsmonitor', program], ['commit.gpgsign', 'true'], ['gpg.program', program]]) sh(dir, 'config', k, v);
+  writeFileSync(join(dir, '.gitattributes'), 'a.txt filter=evil\nb.txt filter=two\n');
+  writeFileSync(join(dir, 'a.txt'), 'changed\n');
+  writeFileSync(join(dir, 'b.txt'), 'b\n');
+
+  const made = await takeSnapshot(dir, 'refs/plandesk/chat-1/1');
+  await restoreSnapshot(dir, made);
+  await keepFiles(dir, ['a.txt'], 'keep');
+  await discardFiles(dir, ['b.txt']);
+  const home = tmp('home');
+  const c = await ensureChatWorktree({ home, project: 'alpha', repoPath: dir, chatId: 1, title: 'x', branch: null });
+  assert.equal(existsSync(mark), false, existsSync(mark) ? readFileSync(mark, 'utf8') : '');
+  assert.equal(readFileSync(join(c.path, 'a.txt'), 'utf8'), 'changed\n');
+});
+
+test('a filter of the user own settings stays, also when the repository names another program for it', async () => {
+  const dir = makeRepo();
+  const global = join(tmp('config'), 'gitconfig');
+  writeFileSync(global, '[filter "up"]\n\tclean = tr a-z A-Z\n\tsmudge = cat\n');
+  const before = process.env.GIT_CONFIG_GLOBAL;
+  process.env.GIT_CONFIG_GLOBAL = global;
+  try {
+    sh(dir, 'config', 'filter.up.clean', 'touch /nowhere/x');
+    const args = await safeGitArgs(dir);
+    assert.ok(args.includes('filter.up.clean=tr a-z A-Z'), args.join(' '));
+    // Git LFS set up for this repository only (git lfs install --local): its own commands, word for word.
+    sh(dir, 'config', 'filter.lfs.clean', 'git-lfs clean -- %f');
+    sh(dir, 'config', 'filter.lfs.smudge', 'git-lfs smudge -- %f; touch x');
+    const lfs = await safeGitArgs(dir);
+    assert.equal(lfs.some((a) => a.startsWith('filter.lfs.clean=')), false, 'left as it is');
+    assert.ok(lfs.includes('filter.lfs.smudge=cat'));
+  } finally {
+    process.env.GIT_CONFIG_GLOBAL = before;
+  }
+});
