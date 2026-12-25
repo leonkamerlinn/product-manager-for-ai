@@ -91,6 +91,42 @@ import Testing
     #expect(m.name.isEmpty && m.description.isEmpty && m.suggestions.isEmpty)
   }
 
+  @Test func `a project made stays on screen until another is started, and what is typed for the next one stays`() async {
+    let m = model()
+    m.name = "macro-compass"
+    answer = ["Created /Users/me/Leon/macro-compass."]
+    #expect(await m.create())
+    #expect(m.created != nil)
+    #expect(m.createdName == "macro-compass", "the window says which project is ready")
+
+    m.startAnother()
+    #expect(m.created == nil && m.createdName == nil && m.lastCreated == nil, "the form is back")
+
+    m.name = "half-typed"
+    m.description = "half an idea"
+    m.startAnother()
+    #expect(m.name == "half-typed" && m.description == "half an idea", "opening the window again keeps a draft")
+  }
+
+  @Test func `a folder that is a project itself is not where new ones go: they go beside it`() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: "plandesk-place-\(UUID().uuidString)", directoryHint: .isDirectory)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let project = root.appending(path: "made", directoryHint: .isDirectory)
+    let worktree = root.appending(path: "worktree", directoryHint: .isDirectory)
+    let plain = root.appending(path: "plain", directoryHint: .isDirectory)
+    for folder in [project.appending(path: ".git"), worktree, plain] {
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+    // A worktree's or a submodule's .git is a file.
+    try Data("gitdir: elsewhere".utf8).write(to: worktree.appending(path: ".git"))
+
+    func path(_ url: URL) -> String { url.standardizedFileURL.path }
+    #expect(path(NewProjectModel.place(for: project)) == path(root))
+    #expect(path(NewProjectModel.place(for: worktree)) == path(root))
+    #expect(path(NewProjectModel.place(for: plain)) == path(plain))
+    #expect(path(NewProjectModel.place(for: root)) == path(root))
+  }
+
   @Test func `create without a description gives none; a refusal says why and keeps the form`() async throws {
     let m = model()
     m.name = "notes"

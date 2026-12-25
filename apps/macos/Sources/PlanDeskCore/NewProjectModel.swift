@@ -27,7 +27,7 @@ public final class NewProjectModel {
   public private(set) var creating = false
   /// The runner's sentence: why names were not suggested, or why the project was not made.
   public private(set) var problem: String?
-  /// What the runner said it made.
+  /// What the runner said it made. While it is there the window shows the project made, not the form.
   public private(set) var created: String?
   /// The folder of the project made last.
   public private(set) var lastCreated: String?
@@ -52,6 +52,16 @@ public final class NewProjectModel {
     guard let most = counts.max(by: { $0.value < $1.value || ($0.value == $1.value && $0.key > $1.key) })?.key else { return home }
     return URL(filePath: most)
   }
+
+  /// Where new projects go when `folder` is chosen: a folder that is a project itself (it has a
+  /// `.git`) has them beside it, not inside its repository.
+  public static func place(for folder: URL) -> URL {
+    FileManager.default.fileExists(atPath: folder.appending(path: ".git").path(percentEncoded: false))
+      ? folder.deletingLastPathComponent() : folder
+  }
+
+  /// The name of the project made last.
+  public var createdName: String? { lastCreated.map { URL(filePath: $0).lastPathComponent } }
 
   /// The project's folder.
   public var folder: URL { location.appending(path: name.trimmingCharacters(in: .whitespaces)) }
@@ -89,7 +99,13 @@ public final class NewProjectModel {
     }
   }
 
-  /// Makes the project. True when it was made: the form then starts over for the next one.
+  /// Back to the form, from the project just made. What is typed in the form stays.
+  public func startAnother() {
+    created = nil
+    lastCreated = nil
+  }
+
+  /// Makes the project. True when it was made: the form is then empty, for the next one.
   @discardableResult
   public func create() async -> Bool {
     guard canCreate else { return false }

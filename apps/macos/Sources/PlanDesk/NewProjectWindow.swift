@@ -11,7 +11,7 @@ final class NewProjectWindow: NSObject {
   /// Where new projects go: the folder chosen last time, else where most served repositories are.
   static func location(served: [String]) -> URL {
     if let chosen = UserDefaults.standard.string(forKey: locationKey), FileManager.default.fileExists(atPath: chosen) {
-      return URL(filePath: chosen, directoryHint: .isDirectory)
+      return NewProjectModel.place(for: URL(filePath: chosen, directoryHint: .isDirectory))
     }
     return NewProjectModel.defaultLocation(served: served, home: FileManager.default.homeDirectoryForCurrentUser)
   }
@@ -38,12 +38,15 @@ final class NewProjectWindow: NSObject {
         chooseLocation: { [weak self] in self?.chooseLocation() },
         close: { [weak window] in window?.close() },
         showInFinder: { [weak self] in self?.showCreated() },
+        openPlanDesk: { [weak app] in app?.openPlanDesk() },
         created: { [weak app] in app?.projectCreated() }))
     window.contentMinSize = NSSize(width: 460, height: 420)
     window.center()
   }
 
   func show() {
+    // Asked for a new project: the form, not the one made last.
+    model.startAnother()
     // Without a Dock icon the app is not in front by itself, and the window would open behind.
     NSApplication.shared.activate()
     window.makeKeyAndOrderFront(nil)
@@ -60,8 +63,9 @@ final class NewProjectWindow: NSObject {
     panel.message = "Choose the folder new projects are made in."
     panel.prompt = "Choose"
     guard panel.runModal() == .OK, let url = panel.url else { return }
-    model.location = url
-    UserDefaults.standard.set(url.path(percentEncoded: false), forKey: Self.locationKey)
+    let place = NewProjectModel.place(for: url)
+    model.location = place
+    UserDefaults.standard.set(place.path(percentEncoded: false), forKey: Self.locationKey)
   }
 
   /// The project just made, in the Finder.
@@ -76,9 +80,47 @@ private struct NewProjectView: View {
   let chooseLocation: () -> Void
   let close: () -> Void
   let showInFinder: () -> Void
+  let openPlanDesk: () -> Void
   let created: () -> Void
 
   var body: some View {
+    if let said = model.created {
+      done(said)
+    } else {
+      form
+    }
+  }
+
+  /// The project just made, in place of the form: an empty form looks as if nothing was made.
+  private func done(_ said: String) -> some View {
+    VStack(spacing: 14) {
+      Spacer(minLength: 0)
+      Image(systemName: "checkmark.circle.fill")
+        .font(.system(size: 44))
+        .foregroundStyle(.green)
+        .accessibilityHidden(true)
+      Text("\(model.createdName ?? "The project") is ready").font(.title2.weight(.semibold))
+      Text(said)
+        .foregroundStyle(.secondary)
+        .multilineTextAlignment(.center)
+        .textSelection(.enabled)
+      HStack(spacing: 8) {
+        Button("Show in Finder", action: showInFinder)
+        Button("Open Plan desk", action: openPlanDesk)
+      }
+      Spacer(minLength: 0)
+      HStack {
+        Button("Make another project") { model.startAnother() }
+        Spacer()
+        Button("Close", action: close)
+          .keyboardShortcut(.cancelAction)
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .padding(20)
+  }
+
+  private var form: some View {
     VStack(alignment: .leading, spacing: 14) {
       VStack(alignment: .leading, spacing: 6) {
         Text("What is the project?").font(.headline)
@@ -129,12 +171,6 @@ private struct NewProjectView: View {
 
       if let problem = model.problem {
         Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.red).textSelection(.enabled)
-      }
-      if let created = model.created {
-        HStack {
-          Label(created, systemImage: "checkmark.circle").foregroundStyle(.green).textSelection(.enabled)
-          Button("Show in Finder", action: showInFinder)
-        }
       }
 
       Spacer(minLength: 0)
