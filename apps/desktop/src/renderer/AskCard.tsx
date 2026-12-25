@@ -1,6 +1,7 @@
 // The agent stopped to ask: may it do this, or which of these does the owner want.
 import { useState } from 'react';
 import type { ChatView } from '../shared/bridge.ts';
+import { wants } from './asks.ts';
 
 type Question = NonNullable<ChatView['question']>;
 interface Choice {
@@ -10,30 +11,23 @@ interface Choice {
   multiSelect?: boolean;
 }
 
-/** What it wants to do, in full: the owner decides on what is here. */
-function wants({ tool, input }: Question): { words: string; body: string; why: string } {
-  const text = (v: unknown) => (typeof v === 'string' ? v : '');
-  const why = text(input.description);
-  if (tool === 'Bash') return { words: 'The agent asks: may it run this?', body: text(input.command), why };
-  if (['Edit', 'MultiEdit', 'Write', 'NotebookEdit'].includes(tool)) return { words: 'The agent asks: may it change this file?', body: `${text(input.file_path) || text(input.notebook_path)}\n\n${text(input.new_string) || text(input.content) || text(input.new_source)}`.trim(), why };
-  if (tool === 'Read') return { words: 'The agent asks: may it read this file?', body: text(input.file_path), why };
-  if (tool === 'WebFetch') return { words: 'The agent asks: may it open this page?', body: text(input.url), why: text(input.prompt) };
-  if (tool === 'ExitPlanMode') return { words: 'The agent has a plan. May it start?', body: text(input.plan), why: '' };
-  const mcp = /^mcp__(.+?)__(.+)$/.exec(tool);
-  return { words: `The agent asks: may it use ${mcp ? `${mcp[2]} of ${mcp[1]}` : tool}?`, body: JSON.stringify(input, null, 2), why };
-}
-
 export function AskCard({ question, onAnswer }: { question: Question; onAnswer: (a: { allow: boolean; message?: string; answers?: Record<string, string> }) => void }) {
   const [refusing, setRefusing] = useState(false);
   const [message, setMessage] = useState('');
   if (question.tool === 'AskUserQuestion') return <Choices choices={(question.input.questions as Choice[]) ?? []} onAnswer={onAnswer} />;
-  const { words, body, why } = wants(question);
+  const { words, body, why, rest } = wants(question);
   return (
     <section className="ask" aria-label="The agent asks">
       <p>{words}</p>
       <div>
         <pre className="want" tabIndex={0}>
           {body}
+          {rest.map(([name, value], i) => (
+            <span key={name} className="muted">
+              {i || body ? '\n' : ''}
+              {name}: {value}
+            </span>
+          ))}
         </pre>
         {why && <span className="muted">{why}</span>}
         {refusing && <textarea autoFocus rows={2} aria-label="What it should do instead" placeholder="What should it do instead? You can leave this empty." value={message} onChange={(e) => setMessage(e.target.value)} />}
