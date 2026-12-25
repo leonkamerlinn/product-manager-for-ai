@@ -50,11 +50,11 @@ const words = async (of: Locator) => (await of.innerText().catch(() => '')).repl
 const typed = () => words(editor());
 const screen = () => words(page.locator('.xterm-rows').first());
 /** Two clicks on the same spot, as an impatient hand does. */
-async function twice(name: string, wait: number, within = page.locator('body')): Promise<void> {
+async function twice(name: string, between: () => Promise<unknown>, within = page.locator('body')): Promise<void> {
   const box = (await within.getByRole('button', { name, exact: true }).first().boundingBox())!;
   const at = [box.x + box.width / 2, box.y + box.height / 2] as const;
   await page.mouse.click(...at);
-  await new Promise((r) => setTimeout(r, wait));
+  await between();
   await page.mouse.click(...at);
 }
 
@@ -286,7 +286,8 @@ test('a second click hits nothing the owner has not seen, and a discard can be u
   const before = await rows.count();
   const discard = rows.filter({ hasText: 'one.txt' });
   await until('it can be pressed', () => discard.getByRole('button', { name: 'Discard' }).isEnabled());
-  await twice('Discard', 350, discard);
+  // The second one comes as soon as the next file has moved up to where this one was.
+  await twice('Discard', () => page.waitForFunction((n) => document.querySelectorAll('ul[aria-label="Changed files"] li').length === n, before - 1), discard);
   await new Promise((r) => setTimeout(r, 1500));
   assert.equal(await rows.count(), before - 1);
   assert.deepEqual(['one.txt', 'two.txt', 'uno.txt'].map((f) => existsSync(join(copy(), f))), [false, true, true]);
@@ -299,7 +300,7 @@ test('a second click hits nothing the owner has not seen, and a discard can be u
   await page.getByText('echo 1 > first.txt').last().waitFor();
   await button('Allow').waitFor();
   await until('it can be pressed', () => button('Allow').isEnabled());
-  await twice('Allow', 300);
+  await twice('Allow', () => page.waitForFunction(() => document.querySelector('.ask')?.textContent?.includes('second.txt')));
   await until('the first ran', () => existsSync(join(copy(), 'first.txt')));
   await page.getByText('echo 2 > second.txt').last().waitFor();
   await new Promise((r) => setTimeout(r, 800));

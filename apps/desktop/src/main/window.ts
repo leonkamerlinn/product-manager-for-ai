@@ -30,10 +30,10 @@ const POLICY = [
 ].join('; ');
 
 /** Answers `app://plandesk/…`: Plan desk's `/api/`, or a file of this app. */
-export function servePage(root: string, desk: PlanDesk, asking: Set<AbortController>): void {
+export function servePage(root: string, desk: PlanDesk): void {
   session.defaultSession.protocol.handle('app', async (request) => {
     const { host, pathname } = new URL(request.url);
-    if (pathname.startsWith('/api/')) return forward(request, desk, asking);
+    if (pathname.startsWith('/api/')) return forward(request, desk);
     const name = pathname === '/' ? 'index.html' : pathname.slice(1);
     if (host !== 'plandesk' || !/^(?:[\w-]+\/)*[\w.-]+$/.test(name) || name.includes('..')) return new Response('Not found', { status: 404 });
     try {

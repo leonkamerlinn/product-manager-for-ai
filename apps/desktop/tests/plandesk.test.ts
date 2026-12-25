@@ -120,18 +120,3 @@ test('a stream the page lets go of is let go of at Plan desk too', async () => {
   await reader.cancel();
   assert.equal(signals[0].aborted, true);
 });
-
-test('when the page goes, everything it asked for ends', async () => {
-  const { to, signals } = streaming();
-  const open = new Set<AbortController>();
-  await forward(new Request('app://plandesk/api/events'), to, open);
-  await forward(new Request('app://plandesk/api/events'), to, open);
-  assert.equal(open.size, 2);
-  open.forEach((c) => c.abort());
-  assert.deepEqual(signals.map((s) => s.aborted), [true, true]);
-  // One that was answered whole is not kept in mind.
-  const s = stub(() => new Response('{}'));
-  const ended = new Set<AbortController>();
-  await (await forward(new Request('app://plandesk/api/projects'), s.to, ended)).text();
-  assert.equal(ended.size, 0);
-});

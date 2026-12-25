@@ -24,8 +24,7 @@ function only(headers: Headers, names: string[]): Headers {
   return kept;
 }
 
-/** `open`: what is asked and not answered whole yet, so all of it can be ended when the page goes. */
-export async function forward(request: Request, to: PlanDesk, open = new Set<AbortController>()): Promise<Response> {
+export async function forward(request: Request, to: PlanDesk): Promise<Response> {
   const url = new URL(request.url);
   if (url.host !== 'plandesk' || !url.pathname.startsWith('/api/')) return new Response('Not found', { status: 404 });
   const server = new URL(to.server());
@@ -34,8 +33,6 @@ export async function forward(request: Request, to: PlanDesk, open = new Set<Abo
   const read = request.method === 'GET' || request.method === 'HEAD';
   const body = read ? undefined : await request.arrayBuffer();
   const asked = new AbortController();
-  open.add(asked);
-  asked.signal.addEventListener('abort', () => open.delete(asked));
   request.signal.addEventListener('abort', () => asked.abort());
   let answer: Response;
   try {
@@ -48,24 +45,21 @@ export async function forward(request: Request, to: PlanDesk, open = new Set<Abo
       signal: asked.signal,
     });
   } catch {
-    open.delete(asked);
     return Response.error();
   }
   if (answer.status === 401) to.onSignedOut();
   const from = answer.body?.getReader();
-  if (!from) open.delete(asked);
-  // By hand: a stream that is let go of here is let go of at Plan desk too.
+  // By hand: a stream that is let go of here, as at a reload, is let go of at Plan desk too. A few that
+  // are not, and it gets no more questions through.
   const rest = from
     ? new ReadableStream<Uint8Array>({
-        async pull(to) {
+        async pull(page) {
           try {
             const { done, value } = await from.read();
-            if (!done) return to.enqueue(value);
-            open.delete(asked);
-            to.close();
+            if (!done) return page.enqueue(value);
+            page.close();
           } catch (e) {
-            open.delete(asked);
-            to.error(e);
+            page.error(e);
           }
         },
         cancel: () => asked.abort(),
