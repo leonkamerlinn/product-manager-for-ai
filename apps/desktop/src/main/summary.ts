@@ -1,5 +1,6 @@
 // The runner's state as lines for the menu bar's menu, and what of a change is worth telling.
 import type { RunnerView } from '../shared/bridge.ts';
+import { stepWords } from '../shared/steps.ts';
 
 /** A menu does not wrap a line. */
 const LINE_MAX = 120;
@@ -49,7 +50,7 @@ export function menuSummary({ link, status, chats }: RunnerView, now: number): M
     head,
     count: status.running.length ? `Running (${status.running.length} of ${status.max_active_tasks})` : 'No task is running',
     running: [
-      ...status.running.map((r) => ({ text: line(`#${r.task_id} ${r.title} (${r.project}): ${r.step} with ${r.profile}, for ${length(now - Date.parse(r.started_at))}`), to: `#/t/${r.task_id}` })),
+      ...status.running.map((r) => ({ text: line(`#${r.task_id} ${r.title} (${r.project}): ${stepWords(r.step).toLowerCase()} with ${r.profile}, for ${length(now - Date.parse(r.started_at))}`), to: `#/t/${r.task_id}` })),
       ...chats
         .filter((c) => ['starting', 'working', 'asking'].includes(c.state))
         .map((c) => ({ text: line(`${c.title} (${c.project}): ${c.state === 'asking' ? 'asks you something' : 'working'}`), to: `#/c/${c.id}` })),

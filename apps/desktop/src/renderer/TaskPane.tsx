@@ -5,6 +5,7 @@ import { TaskForm } from '../../../../web/src/pages/TaskForm.tsx';
 import { TaskList } from '../../../../web/src/pages/TaskList.tsx';
 import { href } from '../../../../web/src/nav.ts';
 import type { AgentRun } from '../shared/bridge.ts';
+import { stepWords } from '../shared/steps.ts';
 import { Head } from './ChatPane.tsx';
 import { attempt, desk, runner, useDesk } from './desk.ts';
 import { Feed, useFollow, useRunFeed } from './Feed.tsx';
@@ -22,7 +23,7 @@ const Web = ({ children }: { children: ReactNode }) => (
 
 const day = (iso: string) => new Date(iso).toLocaleDateString([], { day: 'numeric', month: 'short' });
 const ENDED: Record<string, string> = { ok: 'done', failed: 'failed', stopped: 'stopped', limit: 'usage limit' };
-const label = (r: AgentRun) => `${day(r.started_at)}, ${clock(r.started_at)}: ${r.step} with ${r.profile}, ${r.running ? 'running' : (ENDED[r.outcome ?? ''] ?? 'ended')}`;
+const label = (r: AgentRun) => `${day(r.started_at)}, ${clock(r.started_at)}: ${stepWords(r.step)} with ${r.profile}, ${r.running ? 'running' : (ENDED[r.outcome ?? ''] ?? 'ended')}`;
 
 export function useRuns(task: number | null): AgentRun[] {
   const [runs, setRuns] = useState<AgentRun[]>([]);

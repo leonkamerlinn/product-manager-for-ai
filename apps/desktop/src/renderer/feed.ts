@@ -1,5 +1,6 @@
 // The runner's feed as a conversation: messages, what the agent said, and its steps in groups.
 import type { FeedEntry } from '../shared/bridge.ts';
+import { stepWords } from '../shared/steps.ts';
 
 export type StepIcon = 'thought' | 'read' | 'find' | 'run' | 'edit' | 'web' | 'ask' | 'tool';
 
@@ -41,6 +42,7 @@ const WORDS: Record<string, [StepIcon, Words]> = {
   Read: ['read', of('read', 'Reading', 'Read')],
   Grep: ['find', of('search for', 'Searching for', 'Searched for')],
   Glob: ['find', of('look for files like', 'Looking for files like', 'Looked for files like')],
+  Skill: ['read', of('read the skill', 'Reading the skill', 'Read the skill')],
   WebFetch: ['web', of('open', 'Opening', 'Opened')],
   WebSearch: ['web', of('search the web for', 'Searching the web for', 'Searched the web for')],
   Task: ['tool', of('ask a helper to', 'A helper is asked to', 'Asked a helper to')],
@@ -55,13 +57,24 @@ const SILENT: Record<string, Words> = {
   ToolSearch: of('look for a tool', 'Looking for a tool', 'Looked for a tool'),
 };
 
+/** A tool's input is told as JSON when it is none of the usual ones. Of one text, that text says it. */
+function plainInput(summary: string): string {
+  if (!summary.startsWith('{')) return summary;
+  try {
+    const values = Object.values(JSON.parse(summary) as object);
+    return values.length === 1 && typeof values[0] === 'string' ? values[0] : summary;
+  } catch {
+    return summary;
+  }
+}
+
 function toolStep(key: number, name: string, summary: string, short: (path: string) => string): { step: Step; words: Words } {
   const base = { key, failed: false, open: true };
   if (Object.hasOwn(SILENT, name)) return { step: { ...base, icon: 'tool', words: SILENT[name][0], subject: '' }, words: SILENT[name] };
   const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
   const named = mcp ? `${mcp[1]} ${mcp[2]}` : name;
   const [icon, words] = Object.hasOwn(WORDS, name) ? WORDS[name] : (['tool', of(`use ${named}`, `Using ${named}`, `Used ${named}`)] as const);
-  const said = icon === 'read' ? short(summary) : summary;
+  const said = icon === 'read' ? short(plainInput(summary)) : icon === 'run' ? summary : plainInput(summary);
   const subject = said.split(/\s+/).filter(Boolean).join(' ');
   return { step: { ...base, icon, words: words[0], subject: subject.slice(0, 400), ...(subject === said && said.length <= 90 ? {} : { whole: said }) }, words };
 }
@@ -140,7 +153,7 @@ export function blocksOf(feed: FeedEntry[], root: string | null): Block[] {
         break;
       case 'run':
         for (const id of [...open.keys()]) end(id, 2);
-        if (data.phase === 'start') note(key, `${text(data.step)} with ${[data.profile, data.model].map(text).filter(Boolean).join(', ')}`);
+        if (data.phase === 'start') note(key, `${stepWords(text(data.step))} with ${[data.profile, data.model].map(text).filter(Boolean).join(', ')}`);
         else note(key, text(data.detail) || (data.outcome === 'ok' ? 'Done.' : data.outcome === 'stopped' ? 'Stopped.' : ''), data.outcome === 'failed');
         break;
     }

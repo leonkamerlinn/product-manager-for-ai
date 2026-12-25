@@ -100,6 +100,8 @@ test('a plan is read, its question answered, and accepted; the agent then works,
   await until('the plan is accepted', async () => (await desk.api('GET', `/api/tasks/${desk.tasks.plan}`)).task.status !== 'waiting_for_me');
   await page.getByRole('tab', { name: "Agent's work" }).click();
   await page.getByLabel('Run', { exact: true }).getByText(/running/).waitFor({ state: 'attached' });
+  await page.getByText('The agent has changed nothing yet').waitFor();
+  await page.locator('#mid .col').getByText('Building the plan with claude2').waitFor();
   await button('Stop the agent').click();
   await button('Let it go on').waitFor();
 });

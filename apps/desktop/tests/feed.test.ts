@@ -62,7 +62,7 @@ test('a turn that went well says nothing; one that did not says why', () => {
 
 test('a task’s run: how it began, its hand-in and its end', () => {
   const blocks = blocksOf([e('run', { phase: 'start', step: 'build:1', profile: 'claude2', model: 'opus' }), e('gate', { passed: false, text: 'Tests fail.' }), e('run', { phase: 'end', outcome: 'failed', detail: 'Gone.' })], null);
-  assert.deepEqual(blocks.map((b) => b.kind === 'note' && b.text), ['build:1 with claude2, opus', 'The hand-in was refused: Tests fail.', 'Gone.']);
+  assert.deepEqual(blocks.map((b) => b.kind === 'note' && b.text), ['Building the plan with claude2, opus', 'The hand-in was refused: Tests fail.', 'Gone.']);
 });
 
 test('a file by a few of its letters: names before folders, whole parts before scattered letters', () => {
@@ -73,4 +73,19 @@ test('a file by a few of its letters: names before folders, whole parts before s
   assert.deepEqual(rank(files, 'zzz'), []);
   assert.deepEqual(rank(files, 'pkg')[0].at, [0, 3, 5]);
   assert.equal(rank(files, '').length, 5);
+});
+
+test('a step of a task is said in words', () => {
+  const said = (step: string) => blocksOf([e('run', { phase: 'start', step, profile: 'claude2', model: null })], null).map((b) => (b.kind === 'note' ? b.text : ''))[0];
+  assert.equal(said('start:1'), 'Building the plan with claude2');
+  assert.equal(said('plan:0'), 'Writing the plan with claude2');
+  assert.equal(said('claim'), 'Writing the plan with claude2');
+  assert.equal(said('msg:12'), 'Reading your message with claude2');
+  assert.equal(said('check:3'), 'Checking what you asked with claude2');
+  assert.equal(said('something new'), 'something new with claude2');
+});
+
+test('an input of one text is that text, not the braces around it', () => {
+  const [steps] = blocksOf([e('tool', { id: 'a', name: 'Skill', summary: '{"skill":"tdd"}' }), e('tool', { id: 'b', name: 'mcp__pm__x', summary: '{"a":"b","c":1}' })], null);
+  assert.deepEqual(steps.kind === 'steps' && steps.steps.map((s) => [s.words, s.subject]), [['Reading the skill', 'tdd'], ['Using pm x', '{"a":"b","c":1}']]);
 });

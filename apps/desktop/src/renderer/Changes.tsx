@@ -137,7 +137,7 @@ export function ChangesPane({ place, chat, changes }: { place: Place; chat: Chat
                 ? 'What you kept is in the main branch, and nothing new came since.'
                 : 'What the agent changes shows up here, line by line, as it works.'
               : place.task !== undefined
-                ? 'This task has no copy of the code on this Mac. The agent gets one when it builds the plan you accepted. Files shows your own folder.'
+                ? 'The agent has changed nothing yet. What it changes shows up here, line by line, as it works.'
                 : 'Your own folder is as it was at the last commit.'}
           </p>
         </Empty>

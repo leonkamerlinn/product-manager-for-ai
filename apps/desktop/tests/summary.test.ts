@@ -42,7 +42,7 @@ test('what runs, and what each account can do', () => {
   assert.equal(s.head[3].length, 120);
   assert.equal(s.count, 'Running (1 of 4)');
   assert.deepEqual(s.running, [
-    { text: '#5 Login loops (shop): build:1 with claude2, for 1 h', to: '#/t/5' },
+    { text: '#5 Login loops (shop): building the plan with claude2, for 1 h', to: '#/t/5' },
     { text: 'Chat 1 (shop): working', to: '#/c/1' },
     { text: 'Chat 2 (shop): asks you something', to: '#/c/2' },
   ]);
