@@ -9,7 +9,7 @@ import { ServerError, createClient } from './client.ts';
 import { configPath, expandHome, loadConfig, plandeskHome, runnerId, saveConfig, watchConfig, type RunnerConfig } from './config.ts';
 import { doctor } from './doctor.ts';
 import { install, uninstall } from './launchd.ts';
-import { startLocalApi, type LocalApi } from './local/server.ts';
+import { runnerAnswers, socketPath, startLocalApi, type LocalApi } from './local/server.ts';
 import { createRunner } from './loop.ts';
 import { change, patchFor, shownSettings, withoutRepo } from './settings.ts';
 import { clearStatus, isFresh, readStatus, writeStatus, type RunnerStatus } from './status.ts';
@@ -129,6 +129,9 @@ async function run(): Promise<number> {
   if (other && isFresh(other, Date.now()) && other.pid !== process.pid && alive(other.pid)) {
     throw new Fail(`A runner is already running here (process ${other.pid}). Stop it first, or see "status".`);
   }
+
+  // Its file may be old, as just after the Mac slept. Before anything is taken over from it.
+  if (await runnerAnswers(home)) throw new Fail(`A runner is already running here: it answers on ${socketPath(home)}. Stop it first, or see "status".`);
 
   let signal!: (name: string) => void;
   const ending = new Promise<string>((r) => (signal = r));

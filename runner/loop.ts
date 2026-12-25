@@ -517,7 +517,8 @@ export function createRunner(deps: RunnerDeps): Runner {
   const sessionAfter = (run: ActiveRun): string | null => {
     const o = run.outcome;
     if (!o?.started) return run.resume ? run.sessionId : null;
-    return o.facts.init ? run.sessionId : null;
+    // Stopped by the owner before it said a word: the session is as it was.
+    return o.facts.init || (run.byOwner && run.resume) ? run.sessionId : null;
   };
 
   /** A run ended before this look at the queue: say how it went. */
@@ -549,7 +550,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       profilesChanged = true;
     }
     // A CLI that ends before its session starts is how a changed flag or event shape shows.
-    if (o.started && !o.facts.init && o.failure && !gone && !atLimit && !trouble) await problem('warning', where, o.failure, context);
+    if (o.started && !o.facts.init && o.failure && !gone && !atLimit && !trouble && !run.byOwner) await problem('warning', where, o.failure, context);
 
     const still = items.some((i) => i.task_id === item.task_id && i.key === item.key);
     const body: Omit<RuntimeBody, 'runner_id'> = {

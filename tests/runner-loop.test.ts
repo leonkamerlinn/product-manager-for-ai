@@ -582,6 +582,25 @@ test('a run the owner stops is no failed attempt, stays stopped over a restart, 
   assert.deepEqual(second.stoppedByOwner(), []);
 });
 
+test('a run stopped in its first moments is nobody’s fault, and a session it went on in is kept', async (t) => {
+  const w = await world(t, { mode: 'hang' });
+  const runner = w.make();
+  await runner.start();
+  const id = await w.newTask('Stop me');
+  await until(() => starts(w.record).length === 1, 'the agent to start');
+  runner.stopRun(id);
+  await until(() => runner.status().running.length === 0, 'it to stop');
+  await runner.idle();
+  writeFileSync(w.modeFile, 'silent');
+  await runner.startRun(id);
+  await until(() => starts(w.record).length === 2 && runner.status().running[0]?.pid, 'it to go on');
+  runner.stopRun(id);
+  await until(() => runner.status().running.length === 0, 'it to stop again');
+  await runner.idle();
+  assert.deepEqual(w.problems().filter((p) => p.source === 'runner'), []);
+  assert.equal((await w.detail(id)).runtime!.session_id, starts(w.record)[0].sessionId);
+});
+
 test("a stopped task's next step is not held: the owner has answered since", async (t) => {
   const w = await world(t, { mode: 'hang' });
   const runner = w.make();

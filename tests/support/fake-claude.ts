@@ -1,7 +1,7 @@
 // A stand-in for the `claude` CLI in the runner's tests. It takes the same arguments, prints the
 // same kind of event lines, and (in the modes that do work) calls Plan desk's MCP tools the way an
 // agent would. What it does is set by the FAKE_CLAUDE variable, a JSON object:
-//   mode            work | nothing | hang | crash | auth | limit | gone | nomcp   (default: nothing)
+//   mode            work | nothing | hang | silent | crash | auth | limit | gone | nomcp   (default: nothing)
 //   modeFile        a file whose text is the mode, read at each start: a test changes it between runs
 //   byConfigDir     the mode for a profile, by its CLAUDE_CONFIG_DIR ('' for the default profile); it comes first
 //   server          Plan desk's address, for `work`
@@ -82,6 +82,12 @@ if (mode === 'crash') {
 // Hook events come before the init event, as in the real CLI.
 say({ type: 'system', subtype: 'hook_started', hook_name: 'SessionStart:startup', hook_event: 'SessionStart' });
 say({ type: 'system', subtype: 'hook_response', hook_name: 'SessionStart:startup', hook_event: 'SessionStart', exit_code: 0, outcome: 'success' });
+
+if (mode === 'silent') {
+  // Started, and no session yet.
+  record();
+  await new Promise((r) => setTimeout(r, 60_000));
+}
 
 if (mode === 'gone' && resumed) {
   record();

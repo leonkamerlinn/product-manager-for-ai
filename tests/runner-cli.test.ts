@@ -180,6 +180,12 @@ test('run says hello and keeps a status file; a signal stops it cleanly; a secon
     assert.match(second.err, new RegExp(`A runner is already running here \\(process ${first.child.pid}\\)`));
     assert.equal((await d.runner())!.connected, true, 'the refused one did not say it stops');
 
+    // Just after the Mac slept, the file is old and the runner is there: it answers on its socket.
+    writeStatus(home, { ...readStatus(home)!, updated_at: new Date(Date.now() - 91_000).toISOString() });
+    const third = await run(home, 'run');
+    assert.equal(third.code, 1);
+    assert.match(third.err, /A runner is already running here/);
+
     first.child.kill('SIGTERM');
     const ended = await first.done;
     assert.equal(ended.code, 0, ended.err);

@@ -72,6 +72,9 @@ const answers = (path: string) =>
     socket.on('error', () => done(false));
   });
 
+/** Is there a runner of this folder that answers? */
+export const runnerAnswers = (home: string) => answers(socketPath(home));
+
 export async function startLocalApi(o: {
   home: string;
   runner: Pick<Runner, 'status' | 'stopRun' | 'startRun' | 'stoppedByOwner' | 'sync'>;
