@@ -1,0 +1,156 @@
+// The right side: what changed, the files, terminals, and the project's app.
+import { useEffect, useState } from 'react';
+import type { Place } from '../shared/bridge.ts';
+import { ChangesPane, useChanges } from './Changes.tsx';
+import { onPlace } from './code.ts';
+import { attempt, desk, keyOf, runner, soon } from './desk.ts';
+import { FilesPane } from './FilesPane.tsx';
+import { Empty, Guarded, Icon } from './parts.tsx';
+import { PreviewPane } from './PreviewPane.tsx';
+import { TerminalPane } from './TerminalPane.tsx';
+import { searching, tab, wide, type Tab } from './view.ts';
+
+interface Folder {
+  place: Place;
+  path: string;
+  branch: string | null;
+}
+
+/** Where the code of the page is. Undefined while it is looked up; null when it is not on this Mac. */
+function useFolder(asked: Place | null): Folder | null | undefined {
+  const key = keyOf(asked);
+  const [found, setFound] = useState<{ key: string; folder: Folder | null } | null>(null);
+  useEffect(() => {
+    if (!asked) return;
+    let gone = false;
+    const load = soon(() => desk.folder(asked).then((folder) => !gone && setFound((was) => (was?.key === key && JSON.stringify(was.folder) === JSON.stringify(folder) ? was : { key, folder })), () => !gone && setFound({ key, folder: null })), 20);
+    load();
+    const off = onPlace(asked, load);
+    return () => {
+      gone = true;
+      off();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  return found?.key === key ? found.folder : undefined;
+}
+
+const TABS: [Tab, string][] = [
+  ['changes', 'Changes'],
+  ['files', 'Files'],
+  ['terminal', 'Terminal'],
+  ['preview', 'Preview'],
+];
+
+export function RightPane({ asked, onFolder }: { asked: Place | null; onFolder: (place: Place | null) => void }) {
+  const folder = useFolder(asked);
+  const now = tab.use();
+  const full = wide.use();
+  const place = folder?.place ?? null;
+  const key = keyOf(place);
+  useEffect(() => {
+    onFolder(place);
+    void attempt(() => desk.watch(place));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  return (
+    <section id="right" aria-label="Code">
+      {place && folder ? (
+        <Code key={key} asked={asked!} folder={folder} />
+      ) : (
+        <>
+          <Tabs now={now} full={full} count={0} />
+          {asked && folder === null ? (
+            <Empty title={`${asked.project} is not on this Mac`}>
+              <p>Add its repository in Settings to see its code and to let agents work on it here.</p>
+              <a className="btn" href="#/settings">
+                Open Settings
+              </a>
+            </Empty>
+          ) : (
+            !asked && (
+              <Empty title="No project is open">
+                <p>Choose a chat, a task or a project on the left.</p>
+              </Empty>
+            )
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+function Tabs({ now, full, count }: { now: Tab; full: boolean; count: number }) {
+  return (
+    <div className="tabs">
+      <div role="tablist" className="row" aria-label="Code">
+        {TABS.map(([name, label]) => (
+          <button key={name} type="button" role="tab" aria-selected={now === name} onClick={() => tab.set(name)}>
+            {label}
+            {name === 'changes' && count > 0 && ` ${count}`}
+          </button>
+        ))}
+      </div>
+      <span className="grow drag" />
+      <button
+        type="button"
+        className="icon"
+        aria-label="Search the project"
+        title="Search the project"
+        onClick={() => {
+          searching.set(true);
+          tab.set('files');
+        }}
+      >
+        <Icon name="find" />
+      </button>
+      <button type="button" className="icon" aria-label={full ? 'Show the conversation' : 'Fill the window with the code'} title={full ? 'Show the conversation' : 'Fill the window with the code'} onClick={() => wide.set(!full)}>
+        <Icon name="wide" />
+      </button>
+    </div>
+  );
+}
+
+function Code({ asked, folder }: { asked: Place; folder: Folder }) {
+  const now = tab.use();
+  const full = wide.use();
+  const view = runner.use();
+  const { place } = folder;
+  const changes = useChanges(place);
+  const chat = view?.chats.find((c) => c.id === asked.chat) ?? null;
+  /** The copy asked for is not there: this is the owner's own folder, and what is changed there is theirs. */
+  const waits = (asked.chat !== undefined && place.chat === undefined) || (asked.task !== undefined && place.task === undefined);
+  return (
+    <>
+      <Tabs now={now} full={full} count={waits ? 0 : (changes.view?.files.length ?? 0)} />
+      <div id="body">
+        {now === 'changes' && (
+          <Guarded name="Changes">
+            {waits ? (
+              <Empty title="No changes yet">
+                <p>{asked.chat !== undefined ? 'What the agent changes shows up here, line by line, as it works.' : 'This task has no copy of the code on this Mac. The agent gets one when it builds the plan you accepted. Files shows your own folder.'}</p>
+              </Empty>
+            ) : (
+              <ChangesPane place={place} chat={place.chat !== undefined ? chat : null} changes={changes} />
+            )}
+          </Guarded>
+        )}
+        {now === 'files' && (
+          <Guarded name="Files">
+            <FilesPane place={place} path={folder.path} branch={folder.branch} changes={changes} visible />
+          </Guarded>
+        )}
+        <div className="hold" hidden={now !== 'terminal'}>
+          <Guarded name="Terminal">
+            <TerminalPane place={place} visible={now === 'terminal'} />
+          </Guarded>
+        </div>
+        <div className="hold" hidden={now !== 'preview'}>
+          <Guarded name="Preview">
+            <PreviewPane place={place} chat={place.chat ?? null} visible={now === 'preview'} />
+          </Guarded>
+        </div>
+      </div>
+    </>
+  );
+}

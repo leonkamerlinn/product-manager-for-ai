@@ -1,0 +1,76 @@
+// The conversation, from the runner's feed: messages, what the agent said, and its steps together.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { blocksOf } from '../src/renderer/feed.ts';
+import { rank } from '../src/renderer/fuzzy.ts';
+import type { FeedEntry } from '../src/shared/bridge.ts';
+
+let seq = 0;
+const e = (kind: FeedEntry['kind'], data: Record<string, unknown>): FeedEntry => ({ seq: ++seq, at: '2026-12-25T10:00:00.000Z', kind, data });
+
+test('steps that follow each other are one group, each with its answer; words cut them', () => {
+  const blocks = blocksOf(
+    [
+      e('you', { text: 'Fix it', images: ['1-0.png'], n: 1 }),
+      e('thinking', { text: 'Hm.' }),
+      e('tool', { id: 'a', name: 'Read', summary: '/w/copy/src/a.ts' }),
+      e('tool', { id: 'b', name: 'Bash', summary: 'npm test\nnpm run lint' }),
+      e('result', { id: 'b', ok: false, image: false, text: 'boom' }),
+      e('result', { id: 'a', ok: true, image: false, text: 'x' }),
+      e('text', { text: 'Found it.' }),
+      e('edit', { id: 'c', name: 'Edit', file: '/w/copy/src/a.ts', added: 2, removed: 1, diff: '' }),
+      e('result', { id: 'c', ok: true, image: false, text: 'ok' }),
+      e('ask', { tool: 'Bash', summary: 'npm i x', allowed: true, message: '' }),
+      e('tool', { id: 'd', name: 'mcp__pm__add_note', summary: '{}' }),
+    ],
+    '/w/copy',
+  );
+  assert.deepEqual(blocks.map((b) => b.kind), ['you', 'steps', 'text', 'steps']);
+  const [, first, , second] = blocks;
+  assert.ok(first.kind === 'steps' && second.kind === 'steps');
+  assert.deepEqual(first.steps.map((s) => [s.icon, s.words, s.subject, s.out, s.failed]), [
+    ['thought', 'Thought', '', 'Hm.', false],
+    ['read', 'Read', 'src/a.ts', 'x', false],
+    ['run', 'Ran', 'npm test npm run lint', 'boom', true],
+  ]);
+  assert.deepEqual(second.steps.map((s) => [s.icon, s.words, s.subject, s.file, s.added, s.removed, s.open]), [
+    ['edit', 'Edited', 'src/a.ts', 'src/a.ts', 2, 1, false],
+    ['ask', 'You allowed', 'npm i x', undefined, undefined, undefined, false],
+    ['tool', 'Using pm add_note', '{}', undefined, undefined, undefined, true],
+  ]);
+});
+
+test('a step says it is going on until it has an answer, or the turn is over', () => {
+  const words = (...more: FeedEntry[]) => blocksOf([e('tool', { id: 'b', name: 'Bash', summary: 'npm test' }), e('edit', { id: 'c', name: 'Write', file: 'a.ts', added: 1, removed: 0, diff: '' }), ...more], null).flatMap((b) => (b.kind === 'steps' ? b.steps.map((s) => `${s.words}${s.open ? '…' : ''}`) : []));
+  assert.deepEqual(words(), ['Running…', 'Writing…']);
+  assert.deepEqual(words(e('result', { id: 'b', ok: true, text: '' })), ['Ran', 'Writing…']);
+  assert.deepEqual(words(e('turn', { outcome: 'stopped', detail: '' })), ['Began to run', 'Began to write']);
+});
+
+test('a whole command is there to read, though its line is one line', () => {
+  const [b] = blocksOf([e('tool', { id: 'b', name: 'Bash', summary: 'a\nb' }), e('result', { id: 'b', ok: true, text: 'out' })], null);
+  assert.ok(b.kind === 'steps');
+  assert.equal(b.steps[0].whole, 'a\nb');
+});
+
+test('a turn that went well says nothing; one that did not says why', () => {
+  const said = (outcome: string, detail = '') => blocksOf([e('turn', { outcome, detail, duration_ms: 5, cost_usd: 0 })], null);
+  assert.deepEqual(said('ok'), []);
+  assert.deepEqual(said('stopped').map((b) => b.kind === 'note' && b.text), ['You stopped the agent.']);
+  assert.deepEqual(said('failed', 'It broke.').map((b) => b.kind === 'note' && [b.text, b.wrong]), [['It broke.', true]]);
+});
+
+test('a task’s run: how it began, its hand-in and its end', () => {
+  const blocks = blocksOf([e('run', { phase: 'start', step: 'build:1', profile: 'claude2', model: 'opus' }), e('gate', { passed: false, text: 'Tests fail.' }), e('run', { phase: 'end', outcome: 'failed', detail: 'Gone.' })], null);
+  assert.deepEqual(blocks.map((b) => b.kind === 'note' && b.text), ['build:1 with claude2, opus', 'The hand-in was refused: Tests fail.', 'Gone.']);
+});
+
+test('a file by a few of its letters: names before folders, whole parts before scattered letters', () => {
+  const files = ['src/session.ts', 'src/sessions/index.ts', 'test/session.test.ts', 'docs/a-sess.md', 'package.json'];
+  assert.deepEqual(rank(files, 'sess').map((r) => r.path).slice(0, 2), ['src/session.ts', 'test/session.test.ts']);
+  assert.equal(rank(files, 'pkg')[0].path, 'package.json');
+  assert.equal(rank(files, 'src/ind')[0].path, 'src/sessions/index.ts');
+  assert.deepEqual(rank(files, 'zzz'), []);
+  assert.deepEqual(rank(files, 'pkg')[0].at, [0, 3, 5]);
+  assert.equal(rank(files, '').length, 5);
+});
