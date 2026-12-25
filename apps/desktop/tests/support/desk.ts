@@ -2,13 +2,14 @@
 // remote, and a runner whose `claude` is the stand-in from the runner's own tests. Nothing in it
 // reaches the internet or an account.
 //
-//   node apps/desktop/tests/support/desk.ts [port]     stays until it is stopped
+//   node apps/desktop/tests/support/desk.ts [port] [password]     stays until it is stopped
 import { spawn, type ChildProcess } from 'node:child_process';
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
-import type { AddressInfo } from 'node:net';
+import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { login } from '../../../../runner/auth.ts';
 import { defaultConfig, saveConfig } from '../../../../runner/config.ts';
 import { startServer } from '../../../../server/app.ts';
 import { commit, isolateGit, makeRepoWithRemote, sh, tmp } from '../../../../tests/support/git.ts';
@@ -96,7 +97,27 @@ export interface Desk {
   stop(): Promise<void>;
 }
 
-export async function startDesk(o: { port?: number; runner?: boolean } = {}): Promise<Desk> {
+async function freePort(): Promise<number> {
+  const s = createServer();
+  await new Promise<void>((r) => s.listen(0, '127.0.0.1', r));
+  const { port } = s.address() as AddressInfo;
+  await new Promise((r) => s.close(r));
+  return port;
+}
+
+const form = (fields: Record<string, string>) => ({ method: 'POST', body: new URLSearchParams(fields), redirect: 'manual' as const });
+
+/** The owner at the browser: reads the page that asks, gives the password, allows it. */
+async function allow(server: string, password: string, url: string): Promise<void> {
+  const page = await (await fetch(url)).text();
+  const request = /name="request" value="([^"]+)"/.exec(page)![1];
+  const answered = await fetch(`${server}/oauth/approve`, form({ request, password, decision: 'allow' }));
+  await fetch(answered.headers.get('location')!);
+}
+
+/** With a `password` it is a Plan desk on the internet as the owner has one: nobody is let in without
+ * signing in, the runner neither. A task's stand-in agent then only works until it is stopped. */
+export async function startDesk(o: { port?: number; runner?: boolean; password?: string } = {}): Promise<Desk> {
   isolateGit();
   const { repo, remote } = makeRepoWithRemote();
   for (const [file, text] of Object.entries(FILES)) {
@@ -106,10 +127,19 @@ export async function startDesk(o: { port?: number; runner?: boolean } = {}): Pr
   sh(repo, 'push', '-q', 'origin', 'main');
   writeFileSync(join(repo, '.env'), 'KEY=example\n');
 
-  const server = await startServer({ dataDir: tmp('data'), port: o.port ?? 0, helper: async () => ({ text: 'stub' }) });
-  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const dataDir = tmp('data');
+  const helper = async () => ({ text: 'stub' });
+  // With a password, the example is written to a Plan desk without one first, at another address.
+  let server = await startServer({ dataDir, port: o.password ? 0 : (o.port ?? 0), helper });
+  const portOf = () => (server.address() as AddressInfo).port;
+  let url = `http://127.0.0.1:${portOf()}`;
+  const stopServer = () => {
+    server.closeAllConnections();
+    return new Promise((r) => server.close(r));
+  };
+  let cookie = '';
   const api = async (method: string, path: string, body?: unknown) => {
-    const res = await fetch(url + path, { method, headers: body === undefined ? {} : { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const res = await fetch(url + path, { method, headers: { ...(cookie ? { cookie } : {}), ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) });
     const text = await res.text();
     if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${text}`);
     return res.headers.get('content-type')?.includes('json') ? JSON.parse(text) : text;
@@ -135,8 +165,18 @@ export async function startDesk(o: { port?: number; runner?: boolean } = {}): Pr
   await api('POST', `/api/tasks/${review}/send`, { kind: 'accept', hash });
   await tool('start_implementation', { task_id: review, branch: `pm/${review}-delivery-date` });
   await tool('submit_for_review', { task_id: review, summary: 'The cart shows the delivery date.', test_steps: [{ action: 'Open the cart', expected: 'The date is under the total' }], branch: `pm/${review}-delivery-date` });
+  // It was planned by hand here: with an account it is the runner's.
+  await api('PUT', `/api/tasks/${plan}/execution`, { agent_profile: 'claude2' });
   const draft = await make('Faster search', 'Search takes 4 seconds with 20 000 products.', 'feature', false);
   await client.close();
+
+  if (o.password) {
+    const port = o.port || (await freePort());
+    await stopServer();
+    url = `http://127.0.0.1:${port}`;
+    server = await startServer({ dataDir, port, publicUrl: url, ownerPassword: o.password, helper });
+    cookie = (await fetch(`${url}/login`, form({ password: o.password, next: '/' }))).headers.get('set-cookie')!.split(';')[0];
+  }
 
   const home = tmp('home');
   const bin = tmp('bin');
@@ -149,6 +189,7 @@ export async function startDesk(o: { port?: number; runner?: boolean } = {}): Pr
     drivers: { claude: driver, claude2: { ...driver, config_dir: join(bin, 'two') } },
     repos: { shop: { path: repo, test_command: 'npm test', dev_command: 'npm run dev' } },
   });
+  if (o.password) await login({ server: url, home, open: (page) => void allow(url, o.password!, page), log: () => {} });
   let runner: ChildProcess | null = null;
   if (o.runner !== false) {
     runner = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'runner/index.ts'), 'run'], {
@@ -157,7 +198,7 @@ export async function startDesk(o: { port?: number; runner?: boolean } = {}): Pr
         PLANDESK_HOME: home,
         PLANDESK_CAFFEINATE: '0',
         FAKE_CHAT: JSON.stringify({ dir: bin }),
-        FAKE_CLAUDE: JSON.stringify({ server: url, record: join(bin, 'starts.jsonl'), mode: 'work' }),
+        FAKE_CLAUDE: JSON.stringify({ server: url, record: join(bin, 'starts.jsonl'), mode: o.password ? 'hang' : 'work' }),
       },
       stdio: ['ignore', 'ignore', 'inherit'],
     });
@@ -178,14 +219,13 @@ export async function startDesk(o: { port?: number; runner?: boolean } = {}): Pr
     stopRunner,
     async stop() {
       await stopRunner();
-      server.closeAllConnections();
-      await new Promise((r) => server.close(r));
+      await stopServer();
     },
   };
 }
 
 if (process.argv[1] === import.meta.filename) {
-  const desk = await startDesk({ port: Number(process.argv[2] ?? 0) });
+  const desk = await startDesk({ port: Number(process.argv[2] ?? 0), password: process.argv[3] });
   console.log(JSON.stringify({ url: desk.url, home: desk.home, repo: desk.repo, tasks: desk.tasks }));
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => void desk.stop().then(() => process.exit(0)));
 }
