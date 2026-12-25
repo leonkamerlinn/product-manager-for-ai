@@ -10,8 +10,13 @@ export interface Wants {
   rest: [name: string, value: string][];
 }
 
-/** Letters that cannot be seen, or that turn the text around them, are written out. */
-const seen = (text: string) => text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+/** Letters that cannot be seen, that turn the text around them, or that look like a plain space: they are written out. */
+const HIDDEN = /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Co}\p{Cn}\u2800]|(?!\n|\t)\p{Cc}|(?! )\p{Zs}/gu;
+const seen = (text: string) =>
+  text.replace(HIDDEN, (c) => {
+    const code = c.codePointAt(0)!.toString(16);
+    return code.length > 4 ? `\\u{${code}}` : `\\u${code.padStart(4, '0')}`;
+  });
 const shown = (v: unknown) => seen(typeof v === 'string' && v.trim() ? v : JSON.stringify(v) ?? '');
 const lines = (sign: string, text: string) =>
   text

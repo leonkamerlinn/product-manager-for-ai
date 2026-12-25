@@ -40,6 +40,10 @@ test('nothing of an input is left out, whatever the tool is', () => {
 
 test('letters that cannot be seen, or that turn the text around, are written out', () => {
   assert.equal(wants({ tool: 'Bash', input: { command: 'rm a\u202e b\rls\u200b\u0007\n\tok' } }).body, 'rm a\\u202e b\\u000dls\\u200b\\u0007\n\tok');
+  // A tag letter, a variation selector, a filler that looks like a space, half a letter, a private one.
+  const hidden = ['\u{e0041}', '\ufe0f', '\u3164', '\u2800', '\ud800', '\ue000', '\u2028', '\u00a0', '\u3000'];
+  assert.equal(wants({ tool: 'Bash', input: { command: hidden.join('.') } }).body, '\\u{e0041}.\\ufe0f.\\u3164.\\u2800.\\ud800.\\ue000.\\u2028.\\u00a0.\\u3000');
+  assert.equal(wants({ tool: 'Bash', input: { command: 'echo "š日本 é ß 👍"' } }).body, 'echo "š日本 é ß 👍"');
 });
 
 test('a tool of a server is named with its server', () => {
