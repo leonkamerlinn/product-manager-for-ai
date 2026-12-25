@@ -1,6 +1,6 @@
 import { useEffect, useState, type Ref } from 'react';
 import { api, ApiError, type Preview } from '../api.ts';
-import { href } from '../App.tsx';
+import { href } from '../nav.ts';
 import { pendingCheck } from '../checks.ts';
 import { AutoDoneInfo, CheckDoneInfo, ReplyInfo } from './Explanations.tsx';
 import type { Message, MessageKind, TaskDetail } from '../../../server/domain/types.ts';

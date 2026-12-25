@@ -39,6 +39,16 @@ export type RunnerPrompt = { text: string; key: string } | { text: null; reason:
 
 export { ApiError };
 
+/** The session ended. In the browser: sign in, then come back to this page. */
+const toSignIn = () => {
+  window.location.href = `/login?next=${encodeURIComponent(window.location.pathname + window.location.hash)}`;
+};
+let signedOut: () => void = toSignIn;
+/** What happens when the session ended; null for what the browser does. The desktop app has a sign-in window of its own. */
+export function onSignedOut(fn: (() => void) | null): void {
+  signedOut = fn ?? toSignIn;
+}
+
 async function call<T>(
   method: string,
   path: string,
@@ -59,8 +69,7 @@ async function call<T>(
     throw fetchFailure(e, navigator.onLine);
   });
   if (res.status === 401) {
-    // Public mode: the session ended. Sign in, then come back here.
-    window.location.href = `/login?next=${encodeURIComponent(window.location.pathname + window.location.hash)}`;
+    signedOut();
     throw new ApiError(401, 'unauthorized', 'Sign in again.');
   }
   if (res.status === 204) return undefined as T;

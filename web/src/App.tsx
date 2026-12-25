@@ -6,6 +6,7 @@ import { TaskDetailPage } from './pages/TaskDetail.tsx';
 import { ProblemsPage } from './pages/Problems.tsx';
 import { InboxPage } from './pages/Inbox.tsx';
 import type { Kind } from '../../server/domain/types.ts';
+import { go, href, rememberProject } from './nav.ts';
 import { useScrollRestoration } from './scroll.ts';
 import { setNeedsYouCount } from './title.ts';
 import { ProjectsContext } from './projects.ts';
@@ -31,38 +32,6 @@ function parse(hash: string): Route {
     return parts[2] === 'edit' ? { page: 'edit', id: Number(parts[1]) } : { page: 'task', id: Number(parts[1]) };
   }
   return { page: 'home' };
-}
-
-export const href = {
-  /** The inbox: what needs the user, in every project. */
-  home: '#/',
-  project: (p: string) => `#/p/${encodeURIComponent(p)}`,
-  newTask: (p: string, kind: Kind) => `#/p/${encodeURIComponent(p)}/new/${kind}`,
-  task: (id: number) => `#/t/${id}`,
-  edit: (id: number) => `#/t/${id}/edit`,
-  problems: '#/problems',
-};
-
-export function go(to: string) {
-  window.location.hash = to;
-}
-
-const LAST_PROJECT = 'pm.lastProject';
-
-function rememberProject(p: string) {
-  try {
-    localStorage.setItem(LAST_PROJECT, p);
-  } catch {
-    // storage unavailable; not important
-  }
-}
-
-export function lastProject(): string | null {
-  try {
-    return localStorage.getItem(LAST_PROJECT);
-  } catch {
-    return null;
-  }
 }
 
 export function App() {

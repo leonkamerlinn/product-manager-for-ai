@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, fileUrl } from '../api.ts';
-import { go, href } from '../App.tsx';
+import { go, href } from '../nav.ts';
 import { TagPicker, toggleTag } from '../components/Tags.tsx';
 import { PriorityPicker } from '../components/Status.tsx';
 import { AddAnotherInfo, PriorityInfo, SaveInfo } from '../components/Explanations.tsx';

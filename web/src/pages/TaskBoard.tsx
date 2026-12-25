@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { TaskSummary } from '../api.ts';
-import { href } from '../App.tsx';
+import { href } from '../nav.ts';
 import { BOARD_COLUMNS, boardColumn } from '../board.ts';
 import { keepNoted } from '../notes.ts';
 import { recentFirst } from '../listFilters.ts';

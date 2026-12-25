@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { api } from '../api.ts';
-import { href } from '../App.tsx';
+import { href } from '../nav.ts';
 import { afterCapture, capturedLine, captureKind, captureTitle } from '../capture.ts';
 import { CaptureInfo } from './Explanations.tsx';
 import type { Kind } from '../../../server/domain/types.ts';

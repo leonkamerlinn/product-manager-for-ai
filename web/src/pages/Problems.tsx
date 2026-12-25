@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, useLoad, type Problem, type ProblemFilter, type ProblemSummary, type ProjectSummary } from '../api.ts';
-import { go, href, lastProject } from '../App.tsx';
+import { go, href, lastProject } from '../nav.ts';
 import { ago, when } from '../time.ts';
 import { LoadError, RefreshNotice } from '../components/LoadState.tsx';
 import { usePageTitle } from '../title.ts';

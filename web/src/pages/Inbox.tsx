@@ -1,6 +1,6 @@
 import { useContext } from 'react';
 import { api, useLoad } from '../api.ts';
-import { href, lastProject } from '../App.tsx';
+import { href, lastProject } from '../nav.ts';
 import { ByClaudeTag, HoldTag, KindTag, NoteMark, PriorityTag } from '../components/Status.tsx';
 import { TagList } from '../components/Tags.tsx';
 import { LoadError, RefreshNotice } from '../components/LoadState.tsx';

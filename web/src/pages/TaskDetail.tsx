@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { api, fileUrl, useLoad, type RunnerPrompt } from '../api.ts';
-import { go, href } from '../App.tsx';
+import { go, href } from '../nav.ts';
 import { ByClaudeTag, HoldTag, KindTag, PriorityPicker, PriorityTag, RunTag, StatusBadge } from '../components/Status.tsx';
 import { TagList, TagPicker, toggleTag } from '../components/Tags.tsx';
 import { Markdown, when } from '../components/Markdown.tsx';
