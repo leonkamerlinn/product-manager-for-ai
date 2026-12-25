@@ -18,9 +18,11 @@ async function onGitHub() {
   commit(repo, 'keep.txt', 'one\n');
   sh(repo, 'push', '-q', 'origin', 'main');
   const made = await chatOf(repo);
-  // Only now: nothing here may ask the real GitHub. A push goes to the folder.
-  sh(repo, 'remote', 'set-url', 'origin', 'https://github.com/ana/shop.git');
-  sh(repo, 'remote', 'set-url', '--push', 'origin', remote);
+  // Only now, and nothing here asks the real GitHub: ssh's place is taken by a script that opens the folder.
+  sh(repo, 'remote', 'set-url', 'origin', 'git@github.com:ana/shop.git');
+  const ssh = join(tmp('ssh'), 'ssh');
+  writeFileSync(ssh, `#!/bin/sh\nexec git-receive-pack '${remote}'\n`, { mode: 0o755 });
+  process.env.GIT_SSH_COMMAND = ssh;
   return { ...made, remote };
 }
 
@@ -78,12 +80,14 @@ test('a pull request: pushes the chat’s branch and opens it once; a second tim
   const first = commit(path, 'keep.txt', 'two\n');
   writeFileSync(join(path, 'draft.txt'), 'not kept\n');
   const opened = await git.openPullRequest(folder, { title: 'Fix “login”', body: 'From a chat.' });
-  assert.deepEqual(opened, { url: 'https://github.com/ana/shop/pull/1', number: 1, state: 'OPEN' });
+  assert.deepEqual(opened, { url: 'https://github.com/ana/shop/pull/1', number: 1, state: 'OPEN', head: first });
   assert.equal(sh(remote, 'rev-parse', branch), first);
   const create = gh.calls().find((c) => c[1] === 'create')!;
   assert.deepEqual(create, ['pr', 'create', '--repo', 'ana/shop', '--head', branch, '--base', 'main', '--title', 'Fix “login”', '--body', 'From a chat.']);
   const second = commit(path, 'keep.txt', 'three\n');
-  assert.equal((await git.openPullRequest(folder, { title: 'x', body: '' })).number, 1);
+  gh.heads({ [branch]: first });
+  assert.equal((await git.pullRequestOf(folder))?.head, first);
+  assert.deepEqual(await git.openPullRequest(folder, { title: 'x', body: '' }), { ...opened, head: second });
   assert.equal(sh(remote, 'rev-parse', branch), second);
   assert.equal(gh.calls().filter((c) => c[1] === 'create').length, 1);
   assert.equal((await git.pullRequestOf(folder))?.number, 1);
@@ -98,6 +102,23 @@ test('only a chat’s own branch is pushed or merged', async () => {
   await assert.rejects(git.openPullRequest({ place: { project: 'shop' }, path: repo, repo }, { title: 'x', body: '' }), /chat/);
   assert.equal(sh(remote, 'rev-parse', 'main'), main);
   assert.equal(sh(remote, 'branch', '--list', 'other'), '');
+});
+
+test('a push goes to the project on GitHub, or nowhere', async () => {
+  const { path, folder, git, repo, remote, branch } = await onGitHub();
+  commit(path, 'keep.txt', 'two\n');
+  const elsewhere = tmp('elsewhere');
+  sh(elsewhere, 'init', '-q', '--bare');
+  for (const url of [elsewhere, 'git@github.com:mallory/shop.git', 'https://github.com.evil.example/ana/shop.git', 'https://evil.example/github.com/ana/shop.git']) {
+    sh(repo, 'remote', 'set-url', '--push', 'origin', url);
+    await assert.rejects(git.openPullRequest(folder, { title: 'x', body: '' }), /pushes to/, url);
+  }
+  assert.equal(sh(elsewhere, 'branch', '--list'), '');
+  sh(repo, 'config', '--unset', 'remote.origin.pushurl');
+  // The remote may not name the program at the other end either.
+  sh(repo, 'config', 'remote.origin.receivepack', 'false');
+  await git.openPullRequest(folder, { title: 'x', body: '' });
+  assert.equal(sh(remote, 'rev-parse', branch), sh(path, 'rev-parse', 'HEAD'));
 });
 
 test('a push starts nothing the repository names', async () => {
@@ -143,6 +164,22 @@ test('a merge that cannot go through leaves the checkout as it was', async () =>
   before = state();
   await assert.rejects(git.mergeIntoMain(folder, 'x'), /is on elsewhere/);
   assert.deepEqual(state(), before);
+});
+
+test('a merge asks no signing program', async () => {
+  const { repo, path, folder, git } = await chatOf(makeRepo());
+  const trace = join(tmp('trace'), 'ran');
+  const program = join(tmp('bin'), 'gpg');
+  writeFileSync(program, `#!/bin/sh\ntouch '${trace}'\nexit 0\n`, { mode: 0o755 });
+  commit(path, 'new.txt', 'new\n');
+  // A commit that carries a signature.
+  const body = sh(path, 'cat-file', 'commit', 'HEAD').replace(/^(committer .*)$/m, '$1\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----');
+  writeFileSync(join(path, '../signed'), body + '\n');
+  const signed = sh(path, 'hash-object', '-t', 'commit', '-w', join(path, '../signed'));
+  sh(path, 'reset', '-q', '--hard', signed);
+  for (const [name, value] of [['gpg.program', program], ['merge.verifySignatures', 'true'], ['log.showSignature', 'true']]) sh(repo, 'config', name, value);
+  await git.mergeIntoMain(folder, 'x');
+  assert.ok(!existsSync(trace));
 });
 
 test('a merge starts no program the branch and the settings name', async () => {

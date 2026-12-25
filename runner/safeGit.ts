@@ -45,7 +45,7 @@ function named(cwd: string): Promise<Setting[]> {
  * repository names a program in a way that cannot be switched off.
  */
 export async function safeGitArgs(cwd: string): Promise<string[]> {
-  const args = ['core.fsmonitor=false', 'core.hooksPath=/dev/null', 'core.pager=cat', 'commit.gpgSign=false', 'advice.addEmbeddedRepo=false'];
+  const args = ['core.fsmonitor=false', 'core.hooksPath=/dev/null', 'core.pager=cat', 'commit.gpgSign=false', 'push.gpgSign=false', 'merge.verifySignatures=false', 'log.showSignature=false', 'advice.addEmbeddedRepo=false'];
   // No tidying up in the background, and no going into a repository inside this one: it has settings of its own.
   args.push('gc.auto=0', 'maintenance.auto=false', 'submodule.recurse=false', 'diff.ignoreSubmodules=dirty', 'status.submoduleSummary=false', 'protocol.ext.allow=never');
   const all = await named(cwd);

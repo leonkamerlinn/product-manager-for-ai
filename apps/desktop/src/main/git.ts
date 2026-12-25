@@ -33,6 +33,10 @@ function run(program: string, args: string[], cwd: string, timeout = 60_000): Pr
   });
 }
 
+/** `owner/name`, for an address on GitHub itself and nowhere else. */
+const nameOnGitHub = (address: string): string | null =>
+  /^(?:https:\/\/(?:[^@/\s]+@)?github\.com\/|(?:ssh:\/\/)?(?:[^@/\s]+@)?github\.com[:/])([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(address)?.[1] ?? null;
+
 export function ownersGit(o: { gh?: string }): OwnersGit {
   const gh = o.gh ?? 'gh';
   /** What each repository's copies are cut from: it can cost a question to the remote. */
@@ -66,14 +70,14 @@ export function ownersGit(o: { gh?: string }): OwnersGit {
 
   /** `owner/name` on GitHub. */
   async function onGitHub(folder: Folder): Promise<string | null> {
-    return /github\.com[:/]+([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/.exec((await git(folder.repo, 'remote', 'get-url', 'origin').catch(() => '')).trim())?.[1] ?? null;
+    return nameOnGitHub((await git(folder.repo, 'remote', 'get-url', 'origin').catch(() => '')).trim());
   }
 
   // gh runs git where it is started: it is started outside the copy, and told what it needs.
   async function pullRequest(repo: string, branch: string): Promise<PullRequest | null> {
-    const found = JSON.parse(await run(gh, ['pr', 'list', '--repo', repo, '--head', branch, '--state', 'all', '--limit', '10', '--json', 'url,number,state'], homedir())) as PullRequest[];
+    const found = JSON.parse(await run(gh, ['pr', 'list', '--repo', repo, '--head', branch, '--state', 'all', '--limit', '10', '--json', 'url,number,state,headRefOid'], homedir())) as (Omit<PullRequest, 'head'> & { headRefOid: string })[];
     const best = found.find((p) => p.state === 'OPEN') ?? found[0];
-    return best ? { url: best.url, number: best.number, state: best.state } : null;
+    return best ? { url: best.url, number: best.number, state: best.state, head: best.headRefOid } : null;
   }
 
   return {
@@ -110,13 +114,17 @@ export function ownersGit(o: { gh?: string }): OwnersGit {
       const repo = await onGitHub(folder);
       if (!repo) throw new Error('The project’s remote is not on GitHub.');
       if (!ahead) throw new Error('There is nothing kept yet. Keep something first.');
-      await git(folder.path, 'push', '--quiet', 'origin', `refs/heads/${branch}:refs/heads/${branch}`);
+      // To the address the pull request is on, not to whatever the copy's settings call "origin".
+      const to = (await git(folder.path, 'remote', 'get-url', '--push', '--all', 'origin')).trim();
+      if (nameOnGitHub(to)?.toLowerCase() !== repo.toLowerCase()) throw new Error(`The project is ${repo} on GitHub, and its remote pushes to ${to.replace(/\s+/g, ', ')}. Push the branch in the terminal.`);
+      await git(folder.path, 'push', '--quiet', '--no-signed', '--receive-pack=git-receive-pack', to, `refs/heads/${branch}:refs/heads/${branch}`);
       const open = await pullRequest(repo, branch);
-      if (open?.state === 'OPEN') return open;
+      const head = (await git(folder.path, 'rev-parse', 'HEAD')).trim();
+      if (open?.state === 'OPEN') return { ...open, head };
       const said = await run(gh, ['pr', 'create', '--repo', repo, '--head', branch, '--base', base.replace(/^origin\//, ''), '--title', title, '--body', body], homedir());
       const url = /https:\/\/\S+\/pull\/(\d+)/.exec(said);
       if (!url) throw new Error(`GitHub did not say where the pull request is: ${said.trim()}`);
-      return { url: url[0], number: Number(url[1]), state: 'OPEN' };
+      return { url: url[0], number: Number(url[1]), state: 'OPEN', head };
     },
     async mergeIntoMain(folder, title) {
       const { branch, base, ahead } = await chatBranch(folder);

@@ -10,7 +10,7 @@ const SELF = fileURLToPath(import.meta.url);
 type State = 'OPEN' | 'MERGED' | 'CLOSED';
 
 /** Writes a `gh` command into `dir`. `set` says what GitHub knows of a pull request (null: nothing); `calls` lists what was asked. */
-export function fakeGh(dir: string): { command: string; set(url: string, state: State | null): void; signOut(): void; calls(): string[][] } {
+export function fakeGh(dir: string): { command: string; set(url: string, state: State | null): void; signOut(): void; heads(byBranch: Record<string, string>): void; calls(): string[][] } {
   const command = join(dir, 'gh');
   const states = join(dir, 'gh-states.json');
   const log = join(dir, 'gh-calls.jsonl');
@@ -25,6 +25,8 @@ export function fakeGh(dir: string): { command: string; set(url: string, state: 
       else delete all[url];
       writeFileSync(states, JSON.stringify(all));
     },
+    /** Each branch's newest commit, as a pull request says it. */
+    heads: (byBranch) => writeFileSync(join(dir, 'gh-heads.json'), JSON.stringify(byBranch)),
     signOut: () => writeFileSync(join(dir, 'gh-signed-out'), ''),
     calls: () =>
       existsSync(log)
@@ -65,7 +67,8 @@ function main(): number {
   const opened = join(dir, 'gh-opened.json');
   const all = existsSync(opened) ? (JSON.parse(readFileSync(opened, 'utf8')) as Record<string, string>[]) : [];
   if (args[0] === 'pr' && args[1] === 'list') {
-    console.log(JSON.stringify(all.filter((p) => p.headRefName === given('--head'))));
+    const heads = existsSync(join(dir, 'gh-heads.json')) ? (JSON.parse(readFileSync(join(dir, 'gh-heads.json'), 'utf8')) as Record<string, string>) : {};
+    console.log(JSON.stringify(all.filter((p) => p.headRefName === given('--head')).map((p) => ({ ...p, headRefOid: heads[p.headRefName] ?? '' }))));
     return 0;
   }
   if (args[0] === 'pr' && args[1] === 'create') {
