@@ -2,12 +2,10 @@
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const FAKE = join(import.meta.dirname, 'fake-claude.ts');
-
-/** Writes a `claude` command into `dir` that starts the fake CLI, and returns its path. */
-export function fakeClaudeCommand(dir: string): string {
+/** Writes a `claude` command into `dir` that starts the fake CLI (`fake-chat.ts`: the one that talks both ways), and returns its path. */
+export function fakeClaudeCommand(dir: string, fake: 'fake-claude.ts' | 'fake-chat.ts' = 'fake-claude.ts'): string {
   const path = join(dir, 'claude');
-  writeFileSync(path, `#!/bin/sh\nexec "${process.execPath}" --disable-warning=ExperimentalWarning "${FAKE}" "$@"\n`);
+  writeFileSync(path, `#!/bin/sh\nexec "${process.execPath}" --disable-warning=ExperimentalWarning "${join(import.meta.dirname, fake)}" "$@"\n`);
   chmodSync(path, 0o755);
   return path;
 }
