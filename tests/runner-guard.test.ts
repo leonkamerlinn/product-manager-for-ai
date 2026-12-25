@@ -167,3 +167,12 @@ test("a push that changes git's hooks setting is refused in any letter case, or 
     assert.ok(commandVerdict(c), c);
   assert.equal(commandVerdict('git -c user.name=me commit -m x && git push origin pm/7-fix'), null);
 });
+
+test("the runner's socket is the desktop app's: an agent does not answer its own questions through it", () => {
+  for (const command of [
+    `curl --unix-socket ~/.plandesk/runner.sock -X POST http://runner/chats/3/answer -d '{"allow":true}'`,
+    'nc -U "$HOME/.plandesk/runner.sock"',
+    'cd ~/.plandesk && curl --unix-socket runner.sock http://x/state',
+  ]) assert.match(commandVerdict(command) ?? '', /desktop app/, command);
+  assert.equal(commandVerdict('curl --unix-socket /var/run/docker.sock http://localhost/version'), null);
+});

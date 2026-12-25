@@ -107,7 +107,9 @@ export async function startLocalApi(o: {
     }
     if (call === 'GET settings' && id === undefined) return json(await shownSettings(home));
     if (call === 'PATCH settings' && id === undefined) {
-      const { config, changed } = change(loadConfig(home), await bodyOf(req), configPath(home));
+      // First the call, whole: nothing else changes the file between reading it and writing it.
+      const patch = await bodyOf(req);
+      const { config, changed } = change(loadConfig(home), patch, configPath(home));
       if (changed.length) saveConfig(home, config);
       return json(await shownSettings(home));
     }
@@ -182,7 +184,6 @@ export async function startLocalApi(o: {
       res.end(JSON.stringify({ error, message }));
     });
   });
-  server.requestTimeout = 0;
 
   if (await answers(path)) throw new Error(`A runner already answers on ${path}.`);
   // Left by a runner that was killed.

@@ -93,6 +93,8 @@ const GUARDED = `The runner's guard settings (PLANDESK_TASK_BRANCH, PLANDESK_TAS
 const ALIAS = `gh's aliases are the owner's: an agent does not set or import them. ${HAND_IN}`;
 const REFS = `Moving a branch through GitHub's API is a push the runner does not check. Push your task's branch with a plain git push. ${HAND_IN}`;
 
+const SOCKET = `The runner's socket (runner.sock) is for the owner's desktop app, not for an agent. ${HAND_IN}`;
+
 /**
  * Why a Bash command is refused; null to let it run. A check on the command's text: it stops the
  * plain forms, which is what an agent writes by mistake, not an agent set on getting around it.
@@ -100,6 +102,7 @@ const REFS = `Moving a branch through GitHub's API is a push the runner does not
 export function commandVerdict(command: string): string | null {
   // The guard's own variables only: PLANDESK_HOME and the like are a project's to set (Plan desk's own tests do).
   if (/\b(?:PLANDESK_TASK_BRANCH|PLANDESK_TASK_ORIGIN|PLANDESK_HOOKS)=|\bunset\b[^;&|\n]*\b(?:PLANDESK_TASK_BRANCH|PLANDESK_TASK_ORIGIN|PLANDESK_HOOKS)\b/.test(command)) return GUARDED;
+  if (/\brunner\.sock\b/.test(command)) return SOCKET;
   // Over the whole command: a setting exported in one part is in force for a push in the next.
   const pushes = /\bgit\b[^;&|\n]*\bpush\b/.test(command);
   // Git's setting names ignore letter case, and --config-env sets one from the environment.
