@@ -29,7 +29,7 @@ async function once(cwd: string, args: string[], o: GitOptions): Promise<string>
   return new Promise((done, fail) => {
     const child = spawn('git', [...safe, ...args, ...(o.paths ? ['--pathspec-from-file=-', '--pathspec-file-nul'] : [])], {
       cwd,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1', LC_ALL: 'C', ...o.env },
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1', GIT_NO_LAZY_FETCH: '1', LC_ALL: 'C', ...o.env },
       timeout: TIMEOUT_MS,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -79,7 +79,7 @@ async function addNow(worktree: string, env: Record<string, string>, paths?: str
     // A file on record that is a folder now: the file goes, and what is in the folder is listed by itself.
     if (!path.endsWith('/')) (isFolder(join(worktree, path)) ? gone : files).push(path);
     // A repository inside: on record as the commit it is on, and left out while it has none.
-    else if (await git(join(worktree, path), ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).catch(() => '')) files.push(path.slice(0, -1));
+    else if (await git(join(worktree, path), ['rev-parse', '--verify', '--quiet', 'HEAD']).catch(() => '')) files.push(path.slice(0, -1));
   }
   if (gone.length) await git(worktree, ['update-index', '-z', '--force-remove', '--stdin'], { env, input: `${gone.join('\0')}\0` });
   if (files.length) await git(worktree, ['update-index', '-z', '--add', '--remove', '--replace', '--stdin'], { env, input: `${files.join('\0')}\0` });

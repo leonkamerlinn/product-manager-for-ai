@@ -2,6 +2,9 @@
 // each step that waits for an agent, and tells Plan desk how each run went. It never decides
 // whether a step got done: a step is done when Plan desk's queue no longer has it.
 import { randomUUID } from 'node:crypto';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Limits } from './chat/chats.ts';
 import { ServerError, type Delivery, type HelloBody, type Queue, type RunnerClient, type RunnerItem, type Runtime, type RuntimeBody } from './client.ts';
 import { startOf, stopLeftovers, writeChildren, type Child } from './children.ts';
 import { expandHome, watchConfig, type RunnerConfig } from './config.ts';
@@ -35,6 +38,7 @@ const BACK_OFF_MAX_MS = 60 * 60_000;
 const STOP_WAIT_MS = 15_000;
 
 const NOT_DONE = 'The agent ended its reply without doing the step.';
+const BY_OWNER = 'You stopped it. It goes on when you start it again.';
 const CUT = 'The runner was stopped while this ran. It goes on when the runner is back.';
 
 export interface RunnerDeps {
@@ -71,6 +75,8 @@ export interface RunnerDeps {
   tidyMs?: number;
   /** How long a run may take. Default: the config's `run_timeout_minutes`. */
   runTimeoutMs?: number;
+  /** What `status` says may have changed (the desktop app's window follows it). */
+  onStatus?: () => void;
   log?: (line: string) => void;
   now?: () => number;
 }
@@ -84,6 +90,15 @@ export interface Runner {
   /** Resolves when no look at the queue is in flight or waiting. */
   idle(): Promise<void>;
   status(): RunnerStatus;
+  /** The settings in use. */
+  config(): RunnerConfig;
+  /** What is known of the accounts' usage limits: the chats share it. */
+  limits: Limits;
+  /** The owner stops a task's run: no failed attempt, and the step waits until `startRun`. False when it does not run. */
+  stopRun(taskId: number): boolean;
+  startRun(taskId: number): Promise<void>;
+  /** The tasks that wait because the owner stopped them. */
+  stoppedByOwner(): number[];
   stats(): { events: number; syncs: number };
 }
 
@@ -100,6 +115,8 @@ interface ActiveRun {
   outcome: RunOutcome | null;
   /** The runner itself stopped it. */
   cut: boolean;
+  /** The owner stopped it. */
+  byOwner: boolean;
   ended: Promise<void>;
 }
 
@@ -110,6 +127,14 @@ const isBuild = (key: string) => key.startsWith('start:') || key.startsWith('bui
 const short = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 const sameServer = (a: string, b: string) => a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
 const sentence = (text: string) => (/[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`);
+
+function readStopped(file: string): [number, string][] {
+  try {
+    return Object.entries(JSON.parse(readFileSync(file, 'utf8')) as Record<string, string>).filter(([id, key]) => /^\d+$/.test(id) && typeof key === 'string').map(([id, key]) => [Number(id), key]);
+  } catch {
+    return [];
+  }
+}
 
 export function createRunner(deps: RunnerDeps): Runner {
   const { home, client, runnerId, host, version } = deps;
@@ -137,6 +162,9 @@ export function createRunner(deps: RunnerDeps): Runner {
   const notBefore: Record<number, number> = {};
   /** By task: what kept its run from starting, as the owner was last told. */
   const couldNotStart = new Map<number, string>();
+  /** By task: the step the owner stopped. On file, so a runner that starts again leaves it alone too. */
+  const stoppedFile = join(home, 'stopped.json');
+  const ownerStopped = new Map<number, string>(readStopped(stoppedFile));
   /** What GitHub said of a pull request, and when. */
   const prSeen = new Map<string, { state: PrState; at: number }>();
   let tidiedAt = 0;
@@ -221,6 +249,40 @@ export function createRunner(deps: RunnerDeps): Runner {
     } catch (e) {
       log(`The status file could not be written: ${(e as Error).message}`);
     }
+    deps.onStatus?.();
+  }
+
+  // ---------- what the owner stopped ----------
+  function saveStopped(): void {
+    try {
+      writeFileSync(`${stoppedFile}.tmp`, `${JSON.stringify(Object.fromEntries(ownerStopped))}\n`);
+      renameSync(`${stoppedFile}.tmp`, stoppedFile);
+    } catch (e) {
+      log(`What you stopped could not be written down: ${(e as Error).message}`);
+    }
+  }
+
+  function stopRun(taskId: number): boolean {
+    const run = active.get(taskId);
+    if (!run || run.outcome) return false;
+    run.byOwner = true;
+    ownerStopped.set(taskId, run.item.key);
+    saveStopped();
+    log(`Task #${taskId}: you stopped step ${run.item.key}.`);
+    run.agent?.stop();
+    return true;
+  }
+
+  async function startRun(taskId: number): Promise<void> {
+    if (ownerStopped.delete(taskId)) saveStopped();
+    await sync();
+  }
+
+  /** A step that is done, or that the owner has answered since, is another step now: that one runs. */
+  function forgetStopped(items: RunnerItem[]): void {
+    const over = [...ownerStopped].filter(([id, key]) => !items.some((i) => i.task_id === id && i.key === key));
+    for (const [id] of over) ownerStopped.delete(id);
+    if (over.length) saveStopped();
   }
 
   // ---------- drivers ----------
@@ -395,6 +457,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       agent: null,
       outcome: null,
       cut: false,
+      byOwner: false,
       ended: new Promise<void>((r) => (done = r)),
     };
     active.set(item.task_id, run);
@@ -431,7 +494,7 @@ export function createRunner(deps: RunnerDeps): Runner {
               }),
             onAgent: (agent) => {
               run.agent = agent;
-              if (stopping) agent.stop();
+              if (stopping || run.byOwner) agent.stop();
               else saveStatus();
               void remember(run, agent.pid);
             },
@@ -510,6 +573,9 @@ export function createRunner(deps: RunnerDeps): Runner {
           context,
         );
       }
+    } else if (run.byOwner) {
+      body.attempts = run.attempts - 1;
+      body.detail = BY_OWNER;
     } else if (atLimit) {
       // Not a failed attempt: the step was cut short, and goes on in the same session.
       body.attempts = run.attempts - 1;
@@ -661,7 +727,9 @@ export function createRunner(deps: RunnerDeps): Runner {
     if (stopping) return;
     for (const run of ended) await settle(run, queue);
     if (now() - checkedAt > CHECK_DRIVERS_MS) await checkDrivers();
+    forgetStopped(queue.items);
     const held = await heldBack(queue.items);
+    for (const id of ownerStopped.keys()) held[id] = BY_OWNER;
     const plan = schedule({ items: queue.items, running: [...active.keys()], config, limited, notBefore, unusable: unusable(), held, now: now() });
     for (const h of plan.held) await sayWaiting(h.item, h.reason);
     for (const planned of plan.start) {
@@ -822,5 +890,13 @@ export function createRunner(deps: RunnerDeps): Runner {
     return stopped;
   }
 
-  return { start, stop, sync, idle, status, stats: () => ({ ...counts }) };
+  const limits: Limits = {
+    until: (profile) => limited[profile] ?? 0,
+    note(profile, until) {
+      limited[profile] = Math.max(until, now() + LIMIT_MIN_MS);
+      saveStatus();
+    },
+  };
+
+  return { start, stop, sync, idle, status, config: () => config, limits, stopRun, startRun, stoppedByOwner: () => [...ownerStopped.keys()], stats: () => ({ ...counts }) };
 }

@@ -4,13 +4,14 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { login, tokenSource } from './auth.ts';
+import { createChats } from './chat/chats.ts';
 import { ServerError, createClient } from './client.ts';
-import { PERMISSION_MODES, configPath, expandHome, loadConfig, plandeskHome, runnerId, saveConfig, watchConfig, type RunnerConfig } from './config.ts';
+import { configPath, expandHome, loadConfig, plandeskHome, runnerId, saveConfig, watchConfig, type RunnerConfig } from './config.ts';
 import { doctor } from './doctor.ts';
 import { install, uninstall } from './launchd.ts';
+import { startLocalApi, type LocalApi } from './local/server.ts';
 import { createRunner } from './loop.ts';
-import { change, patchFor, withoutRepo } from './settings.ts';
-import { serversSeen } from './servers.ts';
+import { change, patchFor, shownSettings, withoutRepo } from './settings.ts';
 import { clearStatus, isFresh, readStatus, writeStatus, type RunnerStatus } from './status.ts';
 import { makeProject, newProjectProblem, suggestNames } from './projects.ts';
 import { deliveryOf, git } from './worktree.ts';
@@ -155,7 +156,16 @@ async function run(): Promise<number> {
     const another = new Promise<RunnerConfig>((r) => (changed = r));
     // The sign-in is read at each call: one made while the runner is up is used at once.
     const client = createClient({ server: serving.server, token: tokenSource(home, serving.server) });
-    const runner = createRunner({ home, config: serving, client, runnerId: runnerId(home), host: host(), version: version(), log, onServerChange: changed });
+    // The desktop app follows both over the socket.
+    let api: LocalApi | null = null;
+    const runner = createRunner({ home, config: serving, client, runnerId: runnerId(home), host: host(), version: version(), log, onServerChange: changed, onStatus: () => api?.publish({ type: 'state' }) });
+    const chats = createChats({ home, config: runner.config, limits: runner.limits, onEvent: (e) => api?.publish(e), log });
+    await chats.start().catch((e: Error) => log(`The chats could not be taken up again: ${e.message}`));
+    // The tasks run without it too.
+    api = await startLocalApi({ home, runner, chats, log }).catch((e: Error) => {
+      log(`The desktop app cannot reach this runner: ${e.message}`);
+      return null;
+    });
     const up = runner.start().then(() => {
       const projects = Object.keys(serving.repos);
       log(`The runner is up: ${host()} serves ${projects.length ? projects.join(', ') : 'no project yet (use "add <path>")'} at ${serving.server}.`);
@@ -163,7 +173,8 @@ async function run(): Promise<number> {
     const next = await Promise.race([ending.then(() => null), another]);
     if (!next) log(`Got ${await ending}: stopping.`);
     await up.catch(() => {});
-    await runner.stop();
+    await api?.close();
+    await Promise.all([runner.stop(), chats.stop()]);
     if (!next) return 0;
     config = next;
   }
@@ -257,17 +268,7 @@ function remove(args: string[]): number {
 /** The settings in use, for a person to read and for the menu bar app's window to show. */
 async function settings(args: string[]): Promise<number> {
   if (args.length) throw new WrongUse();
-  const home = plandeskHome();
-  const config = loadConfig(home);
-  // What each repository's remote decides, whatever its `deliver` says: it is what "left out" would give.
-  const asked = await Promise.all(
-    Object.entries(config.repos).map(async ([name, repo]) => [name, await deliveryOf(expandHome(repo.path)).catch(() => 'branch' as const)] as const),
-  );
-  const printed = JSON.stringify(
-    { file: configPath(home), config, remote_delivers: Object.fromEntries(asked), permission_modes: PERMISSION_MODES, servers_seen: serversSeen(home) },
-    null,
-    2,
-  );
+  const printed = JSON.stringify(await shownSettings(plandeskHome()), null, 2);
   // The menu bar app reads this line by line, and for it these three characters end a line as a
   // line feed does. JSON.stringify leaves them as they are (in a test command pasted from a web
   // page, say), so they are written as escapes: the same JSON, and no value over two lines.

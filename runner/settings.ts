@@ -2,8 +2,10 @@
 // them the menu bar app's window, go through here: a change names settings the runner knows, of
 // accounts and repositories that are there, and the whole config is checked before it is written.
 import { isDeepStrictEqual } from 'node:util';
-import { checkConfig, defaultConfig, type RunnerConfig } from './config.ts';
+import { PERMISSION_MODES, checkConfig, configPath, defaultConfig, expandHome, loadConfig, type RunnerConfig } from './config.ts';
+import { serversSeen } from './servers.ts';
 import { isFresh, type RunnerStatus } from './status.ts';
+import { deliveryOf } from './worktree.ts';
 
 /** A JSON merge patch (RFC 7386) over the config. `null` puts a setting back to its default. */
 export type Patch = Record<string, unknown>;
@@ -148,4 +150,14 @@ export function withoutRepo(config: RunnerConfig, project: string, status: Runne
   const copy = structuredClone(config);
   delete copy.repos[project];
   return copy;
+}
+
+/** The settings in use, as `config` prints them and the desktop app shows them. */
+export async function shownSettings(home: string) {
+  const config = loadConfig(home);
+  // What each repository's remote decides, whatever its `deliver` says: it is what "left out" would give.
+  const asked = await Promise.all(
+    Object.entries(config.repos).map(async ([name, repo]) => [name, await deliveryOf(expandHome(repo.path)).catch(() => 'branch' as const)] as const),
+  );
+  return { file: configPath(home), config, remote_delivers: Object.fromEntries(asked), permission_modes: PERMISSION_MODES, servers_seen: serversSeen(home) };
 }

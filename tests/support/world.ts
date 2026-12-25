@@ -82,7 +82,7 @@ export async function world(t: TestContext, opts: WorldOptions = {}) {
   const runners: Runner[] = [];
   /** What the runner logged. */
   const lines: string[] = [];
-  const make = () => {
+  const make = (more: Partial<RunnerDeps> = {}) => {
     const runner = createRunner({
       home,
       config: loadConfig(home),
@@ -95,6 +95,7 @@ export async function world(t: TestContext, opts: WorldOptions = {}) {
       watchConfig: opts.watchConfig ?? false,
       log: (line) => lines.push(line),
       ...opts.deps,
+      ...more,
     });
     runners.push(runner);
     return runner;

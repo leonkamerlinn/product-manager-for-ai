@@ -77,6 +77,20 @@ test('settings that come into force only in the new copy, and those of a reposit
   assert.equal(existsSync(mark), false, existsSync(mark) ? readFileSync(mark, 'utf8') : '');
 });
 
+test('a repository inside that says it is incomplete is not completed: that would start its fetch program', async () => {
+  const dir = makeRepo();
+  const mark = join(tmp('mark'), 'ran');
+  const program = join(tmp('bin'), 'program');
+  writeFileSync(program, `#!/bin/sh\necho "$0 $*" >> ${mark}\nexit 1\n`, { mode: 0o755 });
+  const inner = join(dir, 'inner');
+  mkdirSync(inner);
+  sh(inner, 'init', '-q', '-b', 'main');
+  for (const [k, v] of [['core.repositoryformatversion', '1'], ['extensions.partialClone', 'origin'], ['remote.origin.promisor', 'true'], ['remote.origin.url', dir], ['remote.origin.uploadpack', program]]) sh(inner, 'config', k, v);
+  writeFileSync(join(inner, '.git', 'refs', 'heads', 'main'), `${'1'.repeat(40)}\n`);
+  await takeSnapshot(dir, 'refs/plandesk/chat-1/1').catch(() => {});
+  assert.equal(existsSync(mark), false, existsSync(mark) ? readFileSync(mark, 'utf8') : '');
+});
+
 test('settings that cannot be switched off end the call', async () => {
   const dir = makeRepo();
   sh(dir, 'config', 'filter.a=b.clean', 'touch /nowhere/x');

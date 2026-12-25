@@ -483,8 +483,8 @@ export function createChats(deps: ChatsDeps): Chats {
     throw new Error(`The ${chat.account} CLI did not answer. Its version may not be one a chat works with: try "${driver.command} update".`);
   }
 
-  /** Gives the agent what the owner wrote, each message after a snapshot of the files. */
-  async function deliver(l: Live): Promise<void> {
+  /** Gives the agent what the owner wrote, each message after a snapshot of the files. `now`: what it does is stopped first. */
+  async function deliver(l: Live, now = false): Promise<void> {
     const { chat } = l;
     l.halted = false;
     if (over || !chat.queued.some((q) => !l.sent.has(q.uuid) || !l.cli)) return;
@@ -506,6 +506,8 @@ export function createChats(deps: ChatsDeps): Chats {
         next.told.push(...chat.tell.splice(0));
         const told = next.told.map((t) => `[From Plan desk: ${t}]`).join('\n');
         l.sent.add(next.uuid);
+        // Before the message: after it, the stop could meet the work on the message itself.
+        if (now && l.inTurn && !l.stopping) interrupt(l, 'now');
         cli.write(userLine(next.uuid, [told, next.text].filter(Boolean).join('\n\n'), store.readImages(chat.id, next.images)));
         if (chat.state !== 'asking') become(l, 'working');
       }
@@ -772,10 +774,7 @@ export function createChats(deps: ChatsDeps): Chats {
       if (o.text.trim() || o.images?.length) queue(l, o);
       if (!busy) become(l, l.cli ? 'working' : 'starting');
       else changed(l);
-      void inTurnOf(l, async () => {
-        await deliver(l);
-        if (busy && o.now && l.inTurn) interrupt(l, 'now');
-      });
+      void inTurnOf(l, () => deliver(l, o.now));
       return structuredClone(chat);
     },
 

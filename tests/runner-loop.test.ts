@@ -546,3 +546,71 @@ test('a runner that starts again says so: what it ran before is no longer shown 
   await new Promise((r) => setTimeout(r, 200));
   assert.equal((await w.detail(id)).runtime!.state, 'running');
 });
+
+test('a run the owner stops is no failed attempt, stays stopped over a restart, and goes on when they say so', async (t) => {
+  const w = await world(t, { mode: 'hang' });
+  let changes = 0;
+  const first = w.make({ onStatus: () => void changes++ });
+  await first.start();
+  const id = await w.newTask('Stop me');
+  const [run] = await until(() => (starts(w.record).length ? starts(w.record) : null), 'the agent to start');
+  await until(() => first.status().running[0]?.pid, 'the run to be shown');
+  assert.ok(changes > 0, 'a window that is open hears of it');
+  assert.equal(first.stopRun(999), false);
+  assert.equal(first.stopRun(id), true);
+  await until(() => !alive(run.pid), 'the agent to be stopped');
+  const said = await until(async () => {
+    const { runtime } = await w.detail(id);
+    return runtime?.state === 'waiting' ? runtime : null;
+  }, 'the task to say that it waits');
+  assert.match(said.detail, /You stopped it/);
+  assert.equal(said.attempts, 0);
+  assert.deepEqual(first.stoppedByOwner(), [id]);
+  await first.sync();
+  assert.equal(starts(w.record).length, 1);
+  await first.stop();
+
+  const second = w.make();
+  await second.start();
+  await second.sync();
+  assert.equal(starts(w.record).length, 1, 'still stopped');
+  writeFileSync(w.modeFile, 'work');
+  await second.startRun(id);
+  const [, again] = await until(() => (starts(w.record).length === 2 ? starts(w.record) : null), 'it to go on');
+  assert.equal(again.resumed, true, 'in the same session');
+  await w.settled(id, 'waiting_for_me');
+  assert.deepEqual(second.stoppedByOwner(), []);
+});
+
+test("a stopped task's next step is not held: the owner has answered since", async (t) => {
+  const w = await world(t, { mode: 'hang' });
+  const runner = w.make();
+  await runner.start();
+  const id = await w.newTask('Stop me');
+  await until(() => runner.status().running[0]?.pid, 'the run to be shown');
+  runner.stopRun(id);
+  await until(() => runner.status().running.length === 0, 'it to stop');
+  await runner.idle();
+  writeFileSync(w.modeFile, 'work');
+  // Closed and opened again: what waits for an agent is another step, or none.
+  writeFileSync(join(w.home, 'stopped.json'), JSON.stringify({ [id]: 'some-other-step', 7777: 'gone' }));
+  await runner.stop();
+  const next = w.make();
+  await next.start();
+  await w.settled(id, 'waiting_for_me');
+  assert.deepEqual(next.stoppedByOwner(), []);
+});
+
+test('chats and tasks share what is known of the usage limits', async (t) => {
+  const w = await world(t, { mode: 'nothing' });
+  const runner = w.make();
+  assert.equal(runner.limits.until('claude'), 0);
+  const until1 = Date.now() + 3_600_000;
+  runner.limits.note('claude', until1);
+  assert.equal(runner.limits.until('claude'), until1);
+  assert.equal(runner.status().profiles.find((p) => p.name === 'claude')!.limited_until, new Date(until1).toISOString());
+  await runner.start();
+  await w.newTask('Plan me');
+  const [run] = await until(() => (starts(w.record).length ? starts(w.record) : null), 'the agent to start');
+  assert.equal(run.configDir, join(w.bin, 'profile2'), 'the other account took it');
+});

@@ -82,12 +82,12 @@ export function chatWorktreePath(home: string, project: string, chatId: number):
  * What a task's branch is cut from: the default branch of the remote `origin` (as `origin/<name>`),
  * or, without that remote, the repository's own default branch.
  */
-export async function baseRef(repoPath: string): Promise<string> {
+export async function baseRef(repoPath: string, safe: string[] = []): Promise<string> {
   if (await hasOrigin(repoPath)) {
     const head = await tryGit(repoPath, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD']);
     if (head && (await refExists(repoPath, `refs/remotes/${head}`))) return head;
     // No origin/HEAD here (the remote was added by hand): the remote says which one it is.
-    const said = await tryGit(repoPath, ['ls-remote', '--symref', 'origin', 'HEAD']);
+    const said = await tryGit(repoPath, [...safe, 'ls-remote', '--symref', 'origin', 'HEAD']);
     const named = said?.match(/^ref: refs\/heads\/(\S+)\s+HEAD/m)?.[1];
     for (const name of [named, 'main', 'master']) {
       if (name && (await refExists(repoPath, `refs/remotes/origin/${name}`))) return `origin/${name}`;
@@ -258,10 +258,10 @@ export async function ensureChatWorktree(req: ChatWorktreeRequest): Promise<{ pa
     const safe = await safeGitArgs(repoPath);
     await git(repoPath, [...safe, 'worktree', 'prune']);
     const there = existsSync(path) && (await worktrees(repoPath)).some((t) => t.path === real(path));
-    if (there && req.branch) return { path, branch: req.branch, base: await baseRef(repoPath), created: false };
+    if (there && req.branch) return { path, branch: req.branch, base: await baseRef(repoPath, safe), created: false };
     mkdirSync(dirname(path), { recursive: true });
     if (await hasOrigin(repoPath)) await git(repoPath, [...safe, 'fetch', '--quiet', 'origin'], { timeoutMs: FETCH_TIMEOUT_MS });
-    const base = await baseRef(repoPath);
+    const base = await baseRef(repoPath, safe);
     let branch = req.branch;
     if (branch && (await refExists(repoPath, `refs/heads/${branch}`))) {
       await git(repoPath, [...safe, 'worktree', 'add', '--quiet', '--no-checkout', path, branch]);
