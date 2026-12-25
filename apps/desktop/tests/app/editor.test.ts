@@ -137,6 +137,7 @@ test('a plan is read, its question answered, and accepted; the agent then works,
 
 test('a chat asks before a command, and what it changes is kept by the owner', async () => {
   await menu('New chat');
+  await page.getByRole('heading', { name: 'New chat' }).waitFor();
   await say('say The cookie is the problem.\nwrite src/session.ts export const sameSite = "lax";\nwrite notes.md Try it on an iPhone\nrun git status --short\nsay Ready.');
   await page.getByText('may it run this?').waitFor();
   assert.ok(await button('Keep all').isDisabled(), 'nothing is kept while it works');
@@ -271,6 +272,7 @@ test('what is typed outlives a key, a link and a look at something else', async 
   await page.getByText('Which project?').waitFor();
   await go('#/c/1');
   await until('the file again', async () => /and more/.test(await typed()));
+  await menu('Files');
   await page.keyboard.type(' at the end');
   await menu('Save');
   await until('it is saved', () => /^.*and more .* at the end$/m.test(readFileSync(join(copy(), 'src/login.ts'), 'utf8')));
@@ -366,7 +368,8 @@ test('the conversation stays at its end while the agent writes, and where the ow
 
 test('the project is searched', async () => {
   await menu('Search the project');
-  await page.getByRole('textbox', { name: 'Search the project' }).fill('sameSite');
+  await until('its field has the keyboard', () => page.evaluate(() => document.activeElement?.getAttribute('aria-label') === 'Search the project'));
+  await page.keyboard.type('sameSite');
   await page.getByText(/ in 1 file/).waitFor();
 });
 
@@ -386,13 +389,64 @@ test('a terminal that is shown again types nothing by itself', async () => {
   await go('#/c/1');
   await until('its text is back', async () => /^asked/m.test(await screen()));
   await new Promise((r) => setTimeout(r, 400));
+  await menu('Terminal');
   await page.keyboard.type('echo clean\n');
   await until('it answers', async () => /^clean/m.test(await screen()));
   assert.doesNotMatch(await screen(), /not found|\dR/);
 });
 
+test('what the owner types stays in the message box while a terminal or a file comes up beside it', async () => {
+  const writing = () => page.evaluate(() => document.activeElement?.getAttribute('aria-label') === 'Message');
+  const box = page.getByLabel('Message', { exact: true });
+  const beside = (what: string) => page.evaluate((w) => !!document.activeElement?.closest(w), what);
+  await go('#/c/1');
+  await menu('Terminal');
+  await until('the terminal has the keyboard', () => beside('.shell'));
+  await menu('New chat');
+  await page.getByRole('heading', { name: 'New chat' }).waitFor();
+  await until('a terminal in the other folder', async () => /ready>/.test(await screen()));
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(await writing(), 'the terminal did not take it');
+
+  // Turning to it does.
+  await menu('Terminal');
+  await until('it has the keyboard now', () => beside('.shell'));
+  await box.click();
+
+  await menu('Open file…');
+  await page.getByLabel('Name of the file').fill('session');
+  await page.locator('dialog[open]').getByRole('option').first().waitFor();
+  await page.keyboard.press('Enter');
+  await until('the editor has the keyboard', () => beside('.code'));
+  await go('#/c/1');
+  await page.getByRole('heading', { name: 'New chat' }).waitFor({ state: 'detached' });
+  await menu('New chat');
+  await page.getByRole('heading', { name: 'New chat' }).waitFor();
+  await editor().waitFor();
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(await writing(), 'the editor did not take it');
+  await page.keyboard.type('mine');
+  assert.equal(await box.inputValue(), 'mine');
+  await box.fill('');
+
+  // The search as well: it is still the left part of Files here.
+  await menu('Search the project');
+  await until('its field has it', () => beside('.search'));
+  await go('#/c/1');
+  await page.getByRole('heading', { name: 'New chat' }).waitFor({ state: 'detached' });
+  await menu('New chat');
+  await page.getByRole('heading', { name: 'New chat' }).waitFor();
+  await page.getByRole('textbox', { name: 'Search the project' }).waitFor();
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(await writing(), 'the search did not take it');
+  // And a file on top takes it from the search when it is asked for.
+  await page.locator('#right [role=tab][title="src/session.ts"]').click();
+  await until('the editor has it', () => beside('.code'));
+});
+
 test('closing a chat: not while it works, not without a word about what is typed, and without moving the owner', async () => {
   await menu('New chat');
+  await page.getByRole('heading', { name: 'New chat' }).waitFor();
   await say('write a.txt one\nhang');
   await until('it works', () => existsSync(join(copy(2), 'a.txt')));
   await menu('Terminal');
@@ -434,6 +488,15 @@ test('the preview runs the project’s own command, and its picture goes into th
   await button('Start the app').click();
   await page.getByLabel('Address').waitFor();
   await until('the page is shown beside', () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].contentView.children.some((v) => (v as Electron.WebContentsView).webContents?.getURL().startsWith('http://127.0.0.1:'))));
+  // Its page loads whenever the project's code changes, and the owner writes meanwhile.
+  const withKeyboard = () => app.evaluate(({ webContents }) => webContents.getFocusedWebContents()?.getURL() ?? '');
+  assert.doesNotMatch(await withKeyboard(), /127\.0\.0\.1/);
+  await page.getByLabel('Message', { exact: true }).click();
+  await app.evaluate(({ BrowserWindow }) => {
+    const { webContents } = BrowserWindow.getAllWindows()[0].contentView.children.find((v) => (v as Electron.WebContentsView).webContents?.getURL().startsWith('http://127.0.0.1:')) as Electron.WebContentsView;
+    return new Promise<void>((r) => (webContents.once('did-finish-load', () => r()), webContents.reload()));
+  });
+  assert.doesNotMatch(await withKeyboard(), /127\.0\.0\.1/);
   await button('Picture to the chat').click();
   await page.getByAltText('Picture 1').waitFor();
   await button('Stop').last().click();

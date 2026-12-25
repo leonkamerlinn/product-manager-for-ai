@@ -4,6 +4,7 @@ import { AGENT_MODELS, EFFORT_LEVELS } from '../../../../server/domain/types.ts'
 import type { Image, Setup } from '../shared/bridge.ts';
 import { remember, remembered, runner, store, tell } from './desk.ts';
 import { clock, Icon } from './parts.tsx';
+import { elsewhere } from './view.ts';
 
 const TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 const IMAGES_MAX = 10;
@@ -103,7 +104,9 @@ export function Composer(p: {
 
   useEffect(() => remember(`draft.${p.name}`, text || null), [p.name, text]);
   useEffect(() => {
-    if (p.autoFocus) box.current?.focus();
+    if (!p.autoFocus) return;
+    elsewhere();
+    box.current?.focus();
   }, [p.autoFocus]);
   const mine = given.use()[p.name];
   useEffect(() => {

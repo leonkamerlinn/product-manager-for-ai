@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Found, FoundLine, Place, SearchOptions } from '../shared/bridge.ts';
 import { desk } from './desk.ts';
+import { takesKeyboard, turns } from './view.ts';
 
 /** Kept while the window shows something else. */
 let last: { words: string; options: SearchOptions } = { words: '', options: {} };
@@ -27,7 +28,10 @@ export function SearchPane({ place, onOpen }: { place: Place; onOpen: (path: str
   const [found, setFound] = useState<Found | null>(null);
   const [wrong, setWrong] = useState<string | null>(null);
   const box = useRef<HTMLInputElement>(null);
-  useEffect(() => box.current?.select(), []);
+  const turn = turns.use();
+  useEffect(() => {
+    if (takesKeyboard('search')) box.current?.select();
+  }, [turn]);
   useEffect(() => {
     last = { words, options };
     if (!words) {

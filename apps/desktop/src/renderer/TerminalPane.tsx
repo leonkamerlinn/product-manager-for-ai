@@ -7,6 +7,7 @@ import '@xterm/xterm/css/xterm.css';
 import type { Place } from '../shared/bridge.ts';
 import { attempt, desk, keyOf, onDesk, useDesk } from './desk.ts';
 import { Icon } from './parts.tsx';
+import { takesKeyboard, toPart, turns } from './view.ts';
 
 const colours = (dark: boolean) =>
   dark
@@ -70,11 +71,13 @@ function Shell({ id, visible }: { id: number; visible: boolean }) {
       term.dispose();
     };
   }, [id]);
+  const turn = turns.use();
   useEffect(() => {
     if (!visible) return;
     kept.current?.fit.fit();
-    kept.current?.term.focus();
-  }, [visible]);
+    // A shell comes up late, and beside every new chat: what is typed there must not land in it.
+    if (takesKeyboard('terminal')) kept.current?.term.focus();
+  }, [visible, turn]);
   return <div ref={host} className="shell" hidden={!visible} aria-label={`Terminal ${id}`} />;
 }
 
@@ -117,7 +120,7 @@ export function TerminalPane({ place, visible }: { place: Place; visible: boolea
         <div className="otabs" role="tablist" aria-label="Terminals">
           {mine.map((id, i) => (
             <span key={id} data-on={id === current}>
-              <button type="button" role="tab" aria-selected={id === current} onClick={() => setCurrent(id)}>
+              <button type="button" role="tab" aria-selected={id === current} onClick={() => (toPart('terminal'), setCurrent(id))}>
                 Terminal {i + 1}
               </button>
               <button
@@ -134,7 +137,7 @@ export function TerminalPane({ place, visible }: { place: Place; visible: boolea
             </span>
           ))}
         </div>
-        <button type="button" className="icon" aria-label="New terminal" title="New terminal" onClick={() => void open()}>
+        <button type="button" className="icon" aria-label="New terminal" title="New terminal" onClick={() => (toPart('terminal'), void open())}>
           <Icon name="plus" />
         </button>
       </div>
@@ -144,7 +147,7 @@ export function TerminalPane({ place, visible }: { place: Place; visible: boolea
       {ids.key === key && !mine.length && (
         <div className="empty">
           <p>No terminal is open.</p>
-          <button type="button" className="btn" onClick={() => void open()}>
+          <button type="button" className="btn" onClick={() => (toPart('terminal'), void open())}>
             Open one
           </button>
         </div>

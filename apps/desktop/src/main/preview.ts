@@ -56,7 +56,8 @@ export function previews(window: () => BrowserWindow | null, onChange: (place: P
 
   function viewOf(r: Running): WebContentsView {
     if (r.view) return r.view;
-    const view = new WebContentsView({ webPreferences: { partition: 'persist:preview', sandbox: true, contextIsolation: true, nodeIntegration: false } });
+    // It loads by itself while the owner writes a message: the keyboard stays with them.
+    const view = new WebContentsView({ webPreferences: { partition: 'persist:preview', sandbox: true, contextIsolation: true, nodeIntegration: false, focusOnNavigation: false } });
     const page = view.webContents;
     page.session.setPermissionRequestHandler((_page, _permission, answer) => answer(false));
     page.setWindowOpenHandler(({ url }) => {

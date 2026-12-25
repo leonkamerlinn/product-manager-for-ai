@@ -15,7 +15,7 @@ import { placeOf, to, useRoute, type Route } from './route.ts';
 import { Settings } from './Settings.tsx';
 import { Sidebar } from './Sidebar.tsx';
 import { RunsPane, TaskPane, WebPane } from './TaskPane.tsx';
-import { drawer, look, quickOpen, root, searching, setShare, share, tab, wide } from './view.ts';
+import { drawer, elsewhere, look, quickOpen, root, searching, setShare, share, tab, turnTo, wide } from './view.ts';
 
 /** Pages that take the whole room beside the list. */
 const alone = (route: Route) => ['settings', 'runs', 'new-project'].includes(route.page);
@@ -137,6 +137,17 @@ export function App() {
     return () => document.removeEventListener('click', follow);
   }, []);
 
+  // A click, or typing into a field: whatever comes up beside it later leaves the keyboard there.
+  useEffect(() => {
+    const typing = (e: KeyboardEvent) => e.target instanceof Element && e.target.closest('input, textarea') && !e.target.closest('.code, .shell') && elsewhere();
+    document.addEventListener('pointerdown', elsewhere, true);
+    document.addEventListener('keydown', typing, true);
+    return () => {
+      document.removeEventListener('pointerdown', elsewhere, true);
+      document.removeEventListener('keydown', typing, true);
+    };
+  }, []);
+
   const count = (waiting?.length ?? 0) + (view?.chats.filter((c) => c.state === 'asking').length ?? 0);
   useEffect(() => void desk.badge(count), [count]);
   useEffect(() => drawer.set(false), [route]);
@@ -157,7 +168,7 @@ export function App() {
     const show = (name: 'changes' | 'files' | 'terminal' | 'preview') => {
       if (alone(route)) window.location.hash = to.newChat(usual ?? undefined);
       if (matchMedia('(max-width: 1080px)').matches) wide.set(true);
-      tab.set(name);
+      turnTo(name);
     };
     switch (e.action) {
       case 'new-chat':

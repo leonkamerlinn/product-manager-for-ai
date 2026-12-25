@@ -8,7 +8,7 @@ import { DiffView } from './DiffView.tsx';
 import { Editor, forgetView } from './Editor.tsx';
 import { Dialog, Empty, Icon } from './parts.tsx';
 import { SearchPane } from './SearchPane.tsx';
-import { searching, wanted } from './view.ts';
+import { searching, toPart, wanted } from './view.ts';
 
 /** The folders that are open, by place: they stay so while the window shows something else. */
 const opened = new Map<string, Set<string>>();
@@ -105,6 +105,7 @@ export function FilesPane({ place, path: folderPath, branch, changes, visible }:
 
   const open = useCallback(
     async (path: string, at?: number) => {
+      toPart('editor');
       await attempt(() => code.open(place, path));
       folders.show(path);
       if (at) setLine({ n: at, key: Date.now() });
@@ -205,7 +206,7 @@ export function FilesPane({ place, path: folderPath, branch, changes, visible }:
             <button type="button" role="tab" aria-selected={!search} onClick={() => searching.set(false)}>
               Files
             </button>
-            <button type="button" role="tab" aria-selected={search} onClick={() => searching.set(true)}>
+            <button type="button" role="tab" aria-selected={search} onClick={() => (searching.set(true), toPart('search'))}>
               Search
             </button>
           </div>
@@ -241,7 +242,7 @@ export function FilesPane({ place, path: folderPath, branch, changes, visible }:
               const name = f.path.slice(f.path.lastIndexOf('/') + 1);
               return (
                 <span key={f.path} data-on={f.path === current}>
-                  <button type="button" role="tab" aria-selected={f.path === current} title={f.path} onClick={() => code.show(place, f.path)} onAuxClick={(e) => e.button === 1 && close(f.path)}>
+                  <button type="button" role="tab" aria-selected={f.path === current} title={f.path} onClick={() => (toPart('editor'), code.show(place, f.path))} onAuxClick={(e) => e.button === 1 && close(f.path)}>
                     {name}
                     {f.dirty && <i> not saved</i>}
                   </button>

@@ -8,7 +8,7 @@ import { FilesPane } from './FilesPane.tsx';
 import { Empty, Guarded, Icon } from './parts.tsx';
 import { PreviewPane } from './PreviewPane.tsx';
 import { TerminalPane } from './TerminalPane.tsx';
-import { root, searching, tab, wide, type Tab } from './view.ts';
+import { root, searching, tab, turnTo, wide, type Tab } from './view.ts';
 
 interface Folder {
   place: Place;
@@ -90,7 +90,7 @@ function Tabs({ now, full, count }: { now: Tab; full: boolean; count: number }) 
     <div className="tabs">
       <div role="tablist" className="row" aria-label="Code">
         {TABS.map(([name, label]) => (
-          <button key={name} type="button" role="tab" aria-selected={now === name} onClick={() => tab.set(name)}>
+          <button key={name} type="button" role="tab" aria-selected={now === name} onClick={() => turnTo(name)}>
             {label}
             {name === 'changes' && count > 0 && ` ${count}`}
           </button>
@@ -104,7 +104,7 @@ function Tabs({ now, full, count }: { now: Tab; full: boolean; count: number }) 
         title="Search the project"
         onClick={() => {
           searching.set(true);
-          tab.set('files');
+          turnTo('files');
         }}
       >
         <Icon name="find" />

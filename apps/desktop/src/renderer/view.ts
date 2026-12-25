@@ -30,3 +30,27 @@ export function look(path: string, at: Tab, line?: number): void {
 /** The left part of Files: the folders, or a search. */
 export const searching = store(false);
 export const quickOpen = store(false);
+
+/** What the owner can turn to that takes the keyboard. */
+type Part = 'editor' | 'terminal' | 'search';
+let turned: Part | null = null;
+/** Counts it, for a part that is up already. */
+export const turns = store(0);
+/** The owner turns to this part: it has the keyboard as soon as it is up. */
+export function toPart(part: Part): void {
+  turned = part;
+  turns.set((n) => n + 1);
+}
+export function turnTo(name: Tab): void {
+  tab.set(name);
+  if (name === 'files') toPart(searching.get() ? 'search' : 'editor');
+  if (name === 'terminal') toPart(name);
+}
+/** The owner went on writing somewhere else before it was up. */
+export const elsewhere = () => void (turned = null);
+/** Whether this part may take the keyboard, once for each time the owner turned to it. */
+export function takesKeyboard(part: Part): boolean {
+  if (turned !== part) return false;
+  turned = null;
+  return true;
+}
