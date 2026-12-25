@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Made into icon.icns by scripts/icon.sh. A page with a marked line and the agent's pencil line. -->
+  <defs>
+    <linearGradient id="page" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e9ecef"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#page)"/>
+  <rect x="101.500" y="101.500" width="821" height="821" rx="184.500" fill="none" stroke="#17191c" stroke-opacity="0.140" stroke-width="3"/>
+  <rect x="236" y="296" width="430" height="124" rx="20" fill="#ffe04f"/>
+  <path d="M276 358h470" stroke="#17191c" stroke-width="44" stroke-linecap="round"/>
+  <path d="M276 512h350" stroke="#17191c" stroke-width="44" stroke-linecap="round"/>
+  <path d="M276 682c38-84 82-84 120 0s82 84 120 0 82-84 120 0 82 84 112 0" fill="none" stroke="#2f8fcb" stroke-width="44" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
