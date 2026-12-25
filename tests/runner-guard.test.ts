@@ -179,11 +179,28 @@ test("the runner's socket is the desktop app's: an agent does not answer its own
     'curl --unix-socket ~/.plandesk/runner\\.sock http://x/state',
     'curl --unix-socket ~/.plandesk/runner.s* http://x/state',
     'curl --unix-socket ~/.plandesk/*.sock http://x/state',
+    'curl --unix-socket "$PLANDESK_HOME"/runner.s* http://x/state',
+    'curl --unix-socket=$HOME/.plandesk/runner.soc? http://x/state',
+    'cd ~/.plandesk; nc -NU runner*',
+    'socat - UNIX-CONNECT:/Users/me/.plandesk/runner.sock',
+    `python3 -c "import socket; socket.socket(socket.AF_UNIX).connect('/Users/me/.plandesk/runner.sock')"`,
   ]) assert.match(commandVerdict(command) ?? '', /desktop app/, command);
   assert.equal(commandVerdict('curl --unix-socket /var/run/docker.sock http://localhost/version'), null);
 });
 
 test('a pattern that only looks like the socket is let through', () => {
-  for (const command of ['node --test tests/runner-*.test.ts', 'ls runner/*.ts', 'cat ~/.plandesk/worktrees/shop/task-1/src/*.ts'])
+  for (const command of [
+    'node --test tests/runner-*.test.ts',
+    'ls runner/*.ts',
+    'cat ~/.plandesk/worktrees/shop/task-1/src/*.ts',
+    'grep -rn "runner.*start" src',
+    'node --test tests/runner*.test.ts',
+    'ls runner*',
+    'rg "runner[A-Z]"',
+    'git commit -m "Who starts the runner?"',
+    'gh pr create --title x --body "**Runner**: starts again"',
+    'grep -rn "runner.sock" runner docs',
+    'curl --unix-socket /var/run/docker.sock http://localhost/containers/runner*',
+  ])
     assert.equal(commandVerdict(command), null, command);
 });

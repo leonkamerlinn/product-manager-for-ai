@@ -102,9 +102,12 @@ const SOCKET = `The runner's socket (runner.sock) is for the owner's desktop app
 export function commandVerdict(command: string): string | null {
   // The guard's own variables only: PLANDESK_HOME and the like are a project's to set (Plan desk's own tests do).
   if (/\b(?:PLANDESK_TASK_BRANCH|PLANDESK_TASK_ORIGIN|PLANDESK_HOOKS)=|\bunset\b[^;&|\n]*\b(?:PLANDESK_TASK_BRANCH|PLANDESK_TASK_ORIGIN|PLANDESK_HOOKS)\b/.test(command)) return GUARDED;
-  // Without the quotes and backslashes the shell drops, and with the patterns it fills in. This
+  // Without the quotes and backslashes the shell drops, and with the patterns it fills in. The name
+  // alone is only a word: it takes the runner's folder, or a program that opens a socket. This
   // stops a mistake, as the rest of the guard does; it is no wall around the agent.
-  if (/runner\.sock\b|\brunner\.?[\w.]*[*?[]|\.plandesk\/[^\s/]*[*?[][^\s/]*/i.test(command.replace(/["'\\]/g, ''))) return SOCKET;
+  const said = command.replace(/["'\\]/g, '');
+  if (/\.plandesk\/(?:runner\.sock\b|[^\s/]*[*?[])/i.test(said)) return SOCKET;
+  for (const [, to] of said.matchAll(/(?:--unix-socket[= ]\s*|\b(?:nc|ncat|netcat)\b[^;&|\n]*\s-\w*U\w*\s+|\bUNIX-CONNECT:)(\S+)/gi)) if (/(?:^|\/)(?:runner\.sock$|r[\w.]*[*?[])/i.test(to)) return SOCKET;
   // Over the whole command: a setting exported in one part is in force for a push in the next.
   const pushes = /\bgit\b[^;&|\n]*\bpush\b/.test(command);
   // Git's setting names ignore letter case, and --config-env sets one from the environment.
