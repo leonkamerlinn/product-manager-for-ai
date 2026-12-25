@@ -193,3 +193,35 @@ test('a merge starts no program the branch and the settings name', async () => {
   await assert.rejects(git.mergeIntoMain(folder, 'x'), /README\.md/);
   assert.ok(!existsSync(trace));
 });
+
+test('an address that git would write anew on the way is refused', async () => {
+  const { path, folder, git, repo } = await onGitHub();
+  commit(path, 'keep.txt', 'two\n');
+  const elsewhere = `${tmp('elsewhere')}/shop.git`;
+  sh(repo, 'init', '-q', '--bare', elsewhere);
+  // The first look says GitHub, and the push itself goes by the rule after it.
+  sh(repo, 'remote', 'set-url', 'origin', 'x:ana/shop.git');
+  sh(repo, 'config', 'url.git@github.com:.insteadOf', 'x:');
+  sh(repo, 'config', `url.${elsewhere.replace(/shop\.git$/, '')}.pushInsteadOf`, 'git@github.com:ana/');
+  await assert.rejects(git.openPullRequest(folder, { title: 'x', body: '' }), /another address/);
+  sh(repo, 'config', '--remove-section', `url.${elsewhere.replace(/shop\.git$/, '')}`);
+  // Or by a remote that has the address for its name.
+  sh(repo, 'config', 'remote.git@github.com:ana/shop.git.pushurl', elsewhere);
+  await assert.rejects(git.openPullRequest(folder, { title: 'x', body: '' }), /another address/);
+  assert.equal(sh(elsewhere, 'branch', '--list'), '');
+  sh(repo, 'config', '--remove-section', 'remote.git@github.com:ana/shop.git');
+  await git.openPullRequest(folder, { title: 'x', body: '' });
+});
+
+test('looking at a folder starts no program its settings name', async () => {
+  const repo = makeRepo();
+  const mark = join(tmp('mark'), 'ran');
+  const head = sh(repo, 'rev-parse', 'HEAD');
+  const source = tmp('source') + '/all.git';
+  sh(repo, 'clone', '-q', '--bare', repo, source);
+  rmSync(join(repo, '.git/objects', head.slice(0, 2), head.slice(2)));
+  // A commit that is missing is fetched, when the settings say so, by a program they name.
+  for (const [name, value] of [['extensions.partialClone', 'o'], ['remote.o.promisor', 'true'], ['remote.o.url', source], ['remote.o.uploadpack', `touch ${mark}; git-upload-pack`]]) sh(repo, 'config', name, value);
+  await ownersGit({}).changes({ place: { project: 'x' }, path: repo, repo }).catch(() => null);
+  assert.equal(existsSync(mark), false);
+});

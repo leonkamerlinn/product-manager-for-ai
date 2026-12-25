@@ -67,7 +67,7 @@ function git(cwd: string, args: string[], more: string[] = []): Promise<string> 
         cwd,
         timeout: TIMEOUT_MS,
         maxBuffer: 32 * 1024 * 1024,
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1', GIT_PAGER: 'cat', GIT_ATTR_SOURCE: EMPTY_TREE, LC_ALL: 'C' },
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1', GIT_PAGER: 'cat', GIT_ATTR_SOURCE: EMPTY_TREE, LC_ALL: 'C' },
       },
       (error, stdout) => (error ? fail(error) : done(stdout)),
     );
@@ -101,6 +101,8 @@ export async function gitSnapshot(o: {
   branch: string;
   base: string;
   now?: () => number;
+  /** False: which files, and how many lines of each, without the diffs themselves. */
+  diffs?: boolean;
   /** A diff longer than this, in bytes, is left out (1 000 000). */
   perFile?: number;
   /** Diffs in all, in bytes (8 000 000): past it, files are listed only. */
@@ -192,8 +194,10 @@ export async function gitSnapshot(o: {
         const lines = h.text.replace(/\n$/, '').split('\n');
         diff = `--- /dev/null\n+++ b/${f.path}\n@@ -0,0 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join('\n')}\n`;
       } else {
+        if (o.diffs === false) continue;
         diff = await g([...DIFF, mergeBase, '--', f.path]);
       }
+      if (o.diffs === false) continue;
       const bytes = Buffer.byteLength(diff);
       if (bytes > perFile || spent + bytes > total) {
         f.cut = true;

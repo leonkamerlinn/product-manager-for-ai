@@ -24,7 +24,8 @@ export interface OwnersGit {
 
 function run(program: string, args: string[], cwd: string, timeout = 60_000): Promise<string> {
   return new Promise((done, fail) => {
-    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1', GH_PROMPT_DISABLED: '1', NO_COLOR: '1', LC_ALL: 'C' };
+    // Nothing that is missing is fetched on the way: that starts a program the repository names.
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1', GIT_NO_LAZY_FETCH: '1', GH_PROMPT_DISABLED: '1', NO_COLOR: '1', LC_ALL: 'C' };
     execFile(program, args, { cwd, timeout, env, maxBuffer: 32 * 1024 * 1024 }, (error, stdout, stderr) => {
       if (!error) return done(stdout);
       if (error.code === 'ENOENT') return fail(new Error(`${program} is not installed, or not on the PATH this app was built with.`));
@@ -43,7 +44,7 @@ export function ownersGit(o: { gh?: string }): OwnersGit {
   const bases = new Map<string, Promise<string>>();
 
   const git = async (cwd: string, ...args: string[]) => run('git', [...(await safeGitArgs(cwd)), ...args], cwd);
-  const isRepo = (path: string) => run('git', ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], path).then(() => true, () => false);
+  const isRepo = (path: string) => git(path, 'rev-parse', '--verify', '--quiet', 'HEAD^{commit}').then(() => true, () => false);
   const branchOf = async (path: string) => (await git(path, 'symbolic-ref', '--quiet', '--short', 'HEAD').catch(() => '')).trim();
 
   function baseOf(folder: Folder): Promise<string> {
@@ -73,6 +74,20 @@ export function ownersGit(o: { gh?: string }): OwnersGit {
     return nameOnGitHub((await git(folder.repo, 'remote', 'get-url', 'origin').catch(() => '')).trim());
   }
 
+  /** An address is used as it is only when no rule rewrites it and no remote has it for its name. */
+  async function sentElsewhere(path: string, address: string): Promise<string | null> {
+    const settings = await git(path, 'config', '-z', '--get-regexp', '^(url|remote)\\.').catch((e: { code?: unknown }) => {
+      if (e.code === 1) return '';
+      throw e;
+    });
+    for (const setting of settings.split('\0').filter(Boolean)) {
+      const cut = setting.indexOf('\n');
+      const [name, value] = cut < 0 ? [setting, ''] : [setting.slice(0, cut), setting.slice(cut + 1)];
+      if (/^url\..*\.(?:insteadof|pushinsteadof)$/is.test(name) ? address.startsWith(value) : name.startsWith(`remote.${address}.`)) return name;
+    }
+    return null;
+  }
+
   // gh runs git where it is started: it is started outside the copy, and told what it needs.
   async function pullRequest(repo: string, branch: string): Promise<PullRequest | null> {
     const found = JSON.parse(await run(gh, ['pr', 'list', '--repo', repo, '--head', branch, '--state', 'all', '--limit', '10', '--json', 'url,number,state,headRefOid'], homedir())) as (Omit<PullRequest, 'head'> & { headRefOid: string })[];
@@ -83,7 +98,7 @@ export function ownersGit(o: { gh?: string }): OwnersGit {
   return {
     async changes(folder) {
       if (!(await isRepo(folder.path))) return null;
-      return gitSnapshot({ worktree: folder.path, branch: (await branchOf(folder.path)) || 'no branch', base: await baseOf(folder) });
+      return gitSnapshot({ worktree: folder.path, branch: (await branchOf(folder.path)) || 'no branch', base: await baseOf(folder), diffs: false });
     },
     async pair(folder, path) {
       const there = files(folder.path);
@@ -117,6 +132,8 @@ export function ownersGit(o: { gh?: string }): OwnersGit {
       // To the address the pull request is on, not to whatever the copy's settings call "origin".
       const to = (await git(folder.path, 'remote', 'get-url', '--push', '--all', 'origin')).trim();
       if (nameOnGitHub(to)?.toLowerCase() !== repo.toLowerCase()) throw new Error(`The project is ${repo} on GitHub, and its remote pushes to ${to.replace(/\s+/g, ', ')}. Push the branch in the terminal.`);
+      const rule = await sentElsewhere(folder.path, to);
+      if (rule) throw new Error(`The repository's git settings send ${to} to another address (${rule}). Remove the setting, or push the branch in the terminal.`);
       await git(folder.path, 'push', '--quiet', '--no-signed', '--receive-pack=git-receive-pack', to, `refs/heads/${branch}:refs/heads/${branch}`);
       const open = await pullRequest(repo, branch);
       const head = (await git(folder.path, 'rev-parse', 'HEAD')).trim();
