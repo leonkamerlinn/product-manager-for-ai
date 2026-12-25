@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plan desk for Mac: clickable mockup</title>
+<meta name="claude:search" content="A clickable mockup of a Mac app for working with coding agents: tasks and chats on the left, the conversation or plan in the middle, and changes, files, terminal and preview on the right. A person clicks through a chat, a plan to accept, work to review and the full-width code editor, in light and dark. Similar to an AI code editor or agent workspace.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Spline+Sans:wght@400;500;600&family=Spline+Sans+Mono:wght@400;500&display=swap">
+<style>
+:root{color-scheme:light dark;
+  --ink:light-dark(#17191c,#eceef0);--ground:light-dark(#ffffff,#1e2022);--side:light-dark(#eff1f3,#17191b);--raised:light-dark(#f6f7f8,#272a2d);
+  --line:light-dark(#dce0e4,#363a3e);--muted:light-dark(#59616a,#a1a9b1);--desk:light-dark(#c3d0d7,#0c0d0e);
+  /* blue pencil: an agent's draft. highlighter: it waits for you. */
+  --pencil:light-dark(#1b6ca5,#8fcaf0);--pencil-soft:light-dark(#e2f1fb,#1c3342);--pencil-line:light-dark(#6fbbe8,#4a96c4);
+  --mark:#ffe45e;--mark-ink:#17191c;
+  --add:light-dark(#e3f4e6,#18331f);--add-ink:light-dark(#1b6b2d,#8fd79c);--del:light-dark(#fbe8e6,#40201e);--del-ink:light-dark(#a5281b,#f3a89f);
+  --k:light-dark(#8a2f8f,#dba0e2);--s:light-dark(#2c6e3a,#9ad3a4);--c:light-dark(#69727b,#8d969e);--f:light-dark(#1b5e96,#93c7ef);
+  --sans:'Spline Sans',system-ui,-apple-system,sans-serif;--mono:'Spline Sans Mono',ui-monospace,Menlo,monospace}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--desk);color:var(--ink);font:14px/1.5 var(--sans);display:flex;flex-direction:column;overflow:hidden}
+button,textarea,select,input{font:inherit;color:inherit}
+button{cursor:pointer;background:none;border:0;padding:0;text-align:start}
+:focus-visible{outline:2px solid var(--pencil);outline-offset:2px;border-radius:4px}
+h1,h2,h3,p,ul,ol{margin:0}h1{font-size:17px;line-height:1.3;font-weight:600}h2{font-size:14px;font-weight:600}
+code,pre,.mono{font-family:var(--mono);font-size:12.5px}
+.muted{color:var(--muted)}.grow{flex:1}.row{display:flex;align-items:center;gap:8px}
+.btn{min-height:32px;padding:5px 13px;border-radius:7px;border:1px solid var(--line);background:var(--ground);font-weight:500;white-space:nowrap}
+.btn:hover{background:var(--raised)}.btn.ink{background:var(--ink);border-color:var(--ink);color:var(--ground)}.btn.ink:hover{opacity:.86}
+.btn:disabled{opacity:.42;cursor:default}.btn.sel{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}
+.icon{width:32px;height:32px;display:grid;place-items:center;border-radius:7px;color:var(--muted)}.icon:hover{background:var(--raised);color:var(--ink)}
+.icon svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.mark{background:var(--mark);color:var(--mark-ink);border-radius:3px;padding:1px 6px;font-weight:500}
+
+/* outside the app: what to look at */
+#guide{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;padding:10px 18px;font-size:14px}
+#guide nav{display:flex;flex-wrap:wrap;gap:4px}#guide nav button{padding:6px 12px;border-radius:7px;font-weight:500}
+#guide nav button[aria-current=true]{background:var(--ink);color:var(--ground)}
+
+#app{flex:1;min-height:0;margin:0 14px 14px;border-radius:11px;overflow:hidden;background:var(--ground);display:grid;grid-template-columns:252px minmax(0,1fr) minmax(0,1.12fr);box-shadow:0 12px 32px light-dark(#0002,#0006)}
+#app.wide{grid-template-columns:252px 0 minmax(0,1fr)}#app.wide #mid{visibility:hidden}
+#app>*{min-height:0;display:flex;flex-direction:column}
+
+/* left */
+#left{background:var(--side);border-inline-end:1px solid var(--line);overflow:auto;padding:0 10px 10px}
+.lights{display:flex;gap:8px;padding:15px 6px 13px}.lights i{width:12px;height:12px;border-radius:50%;background:#ff5f57}.lights i+i{background:#febc2e}.lights i+i+i{background:#28c840}
+#left h2{padding:18px 8px 5px;display:flex;gap:8px;align-items:center;color:var(--muted);font-weight:500}
+#left .btn{width:100%;display:flex;justify-content:space-between}
+.item{display:block;width:100%;padding:7px 8px;border-radius:7px;line-height:1.35}.item:hover{background:light-dark(#e3e7ea,#232628)}
+.item[aria-current=true]{background:var(--ground);box-shadow:0 0 0 1px var(--line)}
+.item b{display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.item small{font-size:12.5px;color:var(--muted);display:flex;gap:6px;align-items:center;margin-top:2px}
+.item small.busy{color:var(--pencil)}
+.draw{width:16px;height:8px;flex:none}.draw path{fill:none;stroke:var(--pencil-line);stroke-width:1.8;stroke-linecap:round;stroke-dasharray:26;stroke-dashoffset:0;animation:draw 1.8s ease-in-out infinite alternate}
+@keyframes draw{from{stroke-dashoffset:15}to{stroke-dashoffset:0}}
+.foot{margin-top:auto;padding:14px 8px 4px;font-size:12.5px;color:var(--muted);line-height:1.6}
+
+/* middle */
+#mid{border-inline-end:1px solid var(--line)}
+.head{padding:12px 18px;border-bottom:1px solid var(--line);display:flex;gap:12px;align-items:start}
+.head p{font-size:12.5px;color:var(--muted);margin-top:2px;overflow-wrap:anywhere}
+.scroll{flex:1;min-height:0;overflow:auto;padding:20px 18px 26px}
+.col{width:100%;max-width:700px;margin:0 auto;display:grid;gap:16px}
+.you{position:relative;background:var(--raised);border-radius:10px;padding:10px 14px;justify-self:end;max-width:88%}
+.undo{display:block;font-size:12.5px;color:var(--muted);margin-top:4px;text-decoration:underline;text-underline-offset:3px}.undo:hover{color:var(--ink)}
+.steps{display:grid;gap:1px}
+.step{display:flex;gap:9px;align-items:center;width:100%;padding:4px 8px;margin-inline:-8px;border-radius:6px;color:var(--muted);width:calc(100% + 16px)}
+button.step:hover{background:var(--raised);color:var(--ink)}.step svg{width:15px;height:15px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.step>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.step .plus,.step .minus{margin-inline-start:6px}.plus{color:var(--add-ink)}.minus{color:var(--del-ink)}
+pre.out{margin:4px 0 6px 24px;padding:10px 12px;border-radius:7px;background:var(--raised);overflow:auto;line-height:1.55}
+.ask{border-radius:10px;border:1px solid light-dark(#d9bd2f,#8d7a24);overflow:hidden}.ask>p{background:var(--mark);color:var(--mark-ink);padding:8px 14px;font-weight:500}.ask>div{padding:12px 14px;display:grid;gap:12px}
+.write{border-top:1px solid var(--line);padding:12px 18px 14px}
+.box{max-width:700px;margin:0 auto;border:1px solid var(--line);border-radius:11px;padding:10px 10px 8px 13px;background:var(--ground)}.box:focus-within{border-color:var(--muted)}
+.box textarea{width:100%;border:0;resize:none;background:none;outline:0;min-height:44px;display:block}
+.box select{border:0;background:none;color:var(--muted);min-height:32px;border-radius:6px;padding:0 4px}
+.doc{gap:14px}.doc h2{margin-top:10px;font-size:15px}.doc ol,.doc ul{padding-inline-start:20px;display:grid;gap:5px}
+.opt{display:flex;gap:10px;padding:9px 12px;border:1px solid var(--line);border-radius:8px;cursor:pointer}.opt:has(:checked){border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}.opt input{margin:3px 0 0;accent-color:var(--ink)}
+.opt small{display:block;color:var(--muted);font-size:13px}
+.new{background:var(--add);border-radius:3px;padding:0 3px}
+.test{display:grid;grid-template-columns:1fr auto;gap:4px 12px;padding:11px 0;border-bottom:1px solid var(--line);align-items:start}.test small{color:var(--muted);font-size:13px;display:block}
+
+/* right */
+.tabs{display:flex;align-items:center;gap:2px;padding:9px 10px 0 12px;border-bottom:1px solid var(--line)}
+.tabs button[role=tab]{padding:6px 11px 10px;color:var(--muted);font-weight:500;border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap}.tabs button[aria-selected=true]{color:var(--ink);border-color:var(--ink)}
+#body{flex:1;min-height:0;display:flex;flex-direction:column}
+.files{padding:8px 10px;border-bottom:1px solid var(--line);display:grid;gap:1px}
+.file{display:flex;gap:10px;align-items:center;padding:3px 4px 3px 8px;border-radius:7px}.file[data-on=true]{background:var(--raised)}
+.file>button:first-child{flex:1;display:flex;gap:10px;align-items:center;min-height:30px}.file .mono{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dot{width:9px;height:9px;flex:none;border-radius:50%;border:2px dashed var(--pencil-line)}.kept .dot{border:0;background:var(--ink)}
+.link{color:var(--muted);font-size:13px;padding:4px 7px;border-radius:6px}.link:hover{background:var(--ground);color:var(--ink)}
+.code{flex:1;min-height:0;overflow:auto;margin:0;padding:10px 0 20px;font:12.5px/1.65 var(--mono);outline:0;tab-size:2}
+.ln{display:grid;grid-template-columns:52px 20px minmax(max-content,1fr);min-width:max-content}.ln>i{font-style:normal;color:var(--c);text-align:end;padding-inline-end:14px;user-select:none}.ln>b{font-weight:400;user-select:none}
+.ln>span{white-space:pre}
+.ln.add{background:var(--add)}.ln.add>b{color:var(--add-ink)}.ln.del{background:var(--del)}.ln.del>b{color:var(--del-ink)}
+/* the signature: drafts carry a dashed pencil rule, kept work a solid ink one */
+.draft .ln{border-inline-start:3px solid transparent}.draft .ln.add,.draft .ln.del{border-image:repeating-linear-gradient(var(--pencil-line) 0 7px,transparent 7px 11px) 3}
+.draft.kept .ln.add,.draft.kept .ln.del{border-image:none;border-inline-start-color:var(--ink);animation:inked .5s ease-out}
+@keyframes inked{from{border-inline-start-color:var(--pencil-line);background:var(--pencil-soft)}}
+.k{color:var(--k)}.s{color:var(--s)}.c{color:var(--c);font-style:italic}.f{color:var(--f)}
+.bar{border-top:1px solid var(--line);padding:10px 12px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.empty{margin:auto;max-width:320px;text-align:center;color:var(--muted);padding:24px}.empty h2{color:var(--ink);margin-bottom:4px}
+.edit{flex:1;min-height:0;display:grid;grid-template-columns:190px minmax(0,1fr)}.tree{border-inline-end:1px solid var(--line);overflow:auto;padding:8px 6px}
+.tree button{display:flex;gap:7px;width:100%;padding:3px 6px;border-radius:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px;min-height:26px;align-items:center}.tree button:hover{background:var(--raised)}.tree button[aria-current=true]{background:var(--raised);font-weight:500}.tree .draftf{color:var(--pencil)}
+.pane{min-height:0;display:flex;flex-direction:column}.otabs{display:flex;border-bottom:1px solid var(--line);background:var(--side);overflow:auto;flex:none}.otabs button{padding:7px 14px;font-size:13px;border-inline-end:1px solid var(--line);white-space:nowrap;color:var(--muted)}.otabs button[aria-current=true]{background:var(--ground);color:var(--ink)}
+.term{flex:1;overflow:auto;margin:0;padding:14px 16px;line-height:1.6;white-space:pre-wrap}
+.web{flex:1;min-height:0;display:flex;flex-direction:column}.addr{display:flex;gap:6px;align-items:center;padding:7px 10px;border-bottom:1px solid var(--line)}.addr span{flex:1;background:var(--raised);border-radius:7px;padding:5px 12px;font-size:13px}
+.site{flex:1;overflow:auto;background:#f3efe6;color:#1d3a36;display:grid;place-items:center;padding:24px}.site form{width:min(330px,100%);display:grid;gap:12px}.site h3{font-size:26px;line-height:1.1;font-weight:600}.site input{padding:10px 12px;border:1px solid #a9b8b2;border-radius:4px;background:#fff;color:#1d3a36;width:100%}.site .go{background:#1d5b52;color:#fff;padding:11px;border-radius:4px;text-align:center;font-weight:500}
+#toggle,#swap{display:none}
+@media(max-width:1080px){
+  #app,#app.wide{grid-template-columns:minmax(0,1fr)}#app>*{grid-area:1/1}#app #right,#app.wide #mid{display:none}#app.wide #right{display:flex}#app.wide #mid{visibility:visible}
+  #left{z-index:2;width:270px;translate:-101% 0;transition:translate .18s}#app.nav #left{translate:0;box-shadow:0 0 60px #0006}#toggle,#swap{display:grid}#swap{display:inline-block}
+  body{overflow:auto}#app{min-height:640px;margin:0 8px 8px}
+}
+@media(max-width:560px){.edit{grid-template-columns:minmax(0,1fr)}.tree{display:none}}
+@media(prefers-reduced-motion:reduce){*,*::before{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header id="guide">
+  <strong>Plan desk for Mac, clickable mockup</strong>
+  <nav aria-label="Screens" id="screens"></nav>
+  <span class="grow"></span>
+  <nav aria-label="Theme" id="themes"><button data-t="light">Light</button><button data-t="dark">Dark</button></nav>
+</header>
+<main id="app">
+  <aside id="left" aria-label="Tasks and chats"></aside>
+  <section id="mid" aria-label="Conversation"></section>
+  <section id="right" aria-label="Code"></section>
+</main>
+<script>
+{
+const $=s=>document.querySelector(s), esc=t=>String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const I={read:'<path d="M3 2.5h7l3 3v8H3z"/><path d="M5.5 8h5M5.5 10.5h5"/>',edit:'<path d="M10.5 3l2.5 2.5L6 12.5l-3 .5.5-3z"/>',run:'<path d="M3 4l4 4-4 4M8.500 12H13"/>',note:'<path d="M3 3h10v8H7l-3 2.500V11H3z"/>',menu:'<path d="M2.500 4.500h11M2.500 8h11M2.500 11.500h11"/>',wide:'<path d="M9.500 2.500h4v4M6.500 13.500h-4v-4M13.500 2.500L9 7M2.500 13.500L7 9"/>',find:'<circle cx="7" cy="7" r="4"/><path d="M10 10l3.500 3.500"/>',clip:'<path d="M12 7.500l-4.500 4.500a2.500 2.500 0 01-3.500-3.500L9 3.500a1.700 1.700 0 012.400 2.400L6.700 10.600"/>',again:'<path d="M13 8a5 5 0 11-1.500-3.500M13 2.500v3h-3"/>'};
+const svg=n=>`<svg viewBox="0 0 16 16" aria-hidden="true">${I[n]}</svg>`, pencil='<svg class="draw" viewBox="0 0 16 8" aria-hidden="true"><path d="M1 5c2-4 3-4 4.500-1s3 3 4.500 0 3-3 5 0"/></svg>';
+const ts=l=>esc(l).replace(/(\/\/.*$)|('[^']*'|`[^`]*`)|\b(import|from|export|async|function|const|let|if|return|await|null|type|new|throw)\b|\b([A-Za-z]\w*)(?=\()/g,(m,c,s,k,f)=>c?`<span class="c">${c}</span>`:s?`<span class="s">${s}</span>`:k?`<span class="k">${k}</span>`:`<span class="f">${f}</span>`);
+
+const session=`import { cookies } from './cookies'
+import { findSession } from './store'
+
+const MAX_AGE = 60 * 60 * 24 * 30
+
+export async function currentUser(request: Request) {
+  const id = cookies(request).get('harbor_session')
+  if (!id) return null
+
+  const session = await findSession(id)
+  if (!session || session.expired) return null
+  return session.user
+}
+
+// Safari drops a cookie with SameSite=None on plain http.
+export function sessionCookie(id: string, secure: boolean) {
+  return cookies.serialize('harbor_session', id, {
+    httpOnly: true,
+    maxAge: MAX_AGE,
+    path: '/',
+    sameSite: secure ? 'none' : 'lax',
+    secure,
+  })
+}`;
+const FILES={
+ chat:[['src/auth/session.ts',9,4,` 12 |  return session.user
+ 13 |}
+ 14 |
+-15 |export function sessionCookie(id: string) {
++15 |// Safari drops a cookie with SameSite=None on plain http.
++16 |export function sessionCookie(id: string, secure: boolean) {
+ 17 |  return cookies.serialize('harbor_session', id, {
+ 18 |    httpOnly: true,
+ 19 |    maxAge: MAX_AGE,
++20 |    path: '/',
+-19 |    sameSite: 'none',
+-20 |    secure: true,
++21 |    sameSite: secure ? 'none' : 'lax',
++22 |    secure,
+ 23 |  })
+ 24 |}`],['src/auth/session.test.ts',12,0,` 31 |
++32 |test('the cookie is kept on plain http', () => {
++33 |  const cookie = sessionCookie('abc', false)
++34 |  expect(cookie).toContain('SameSite=Lax')
++35 |  expect(cookie).not.toContain('Secure')
++36 |})
+ 37 |`]],
+ new:[],review:[['src/invoices/export.ts',38,0,`+1 |import { invoicesOf } from './store'
++2 |
++3 |export async function invoicesCsv(year: number) {
++4 |  const rows = await invoicesOf(year)
++5 |  return [HEADER, ...rows.map(toRow)].join('\\r\\n')
++6 |}`],['src/invoices/page.tsx',6,1,` 20 |  return (
+-21 |    <Toolbar />
++21 |    <Toolbar onExport={() => download(invoicesCsv(year))} />
+ 22 |  )`]],plan:[]};
+const SIDE={you:[['plan','Let guests change a booking','Read the plan','harbor-booking'],['review','Export invoices as CSV','Test 3 steps','ledger']],
+ busy:[['chat','Login page loops on Safari','Editing session.ts, 3 min'],['','Move the map tiles to the new server','Running tests, 11 min']],projects:[['harbor-booking',4],['ledger',2],['atlas-maps',1]]};
+const SCREENS=[['chat','A chat'],['plan','A plan to accept'],['review','Work to review'],['code','Writing code']];
+
+const st={view:'chat',tab:'changes',wide:false,file:0,kept:{},gone:{},allowed:null,answer:null,out:false,pr:false,tests:{},said:[],dirty:false,accepted:false,back:false};
+const step=(icon,html,act)=>act?`<button class="step" data-do="${act}">${svg(icon)}<span>${html}</span></button>`:`<div class="step">${svg(icon)}<span>${html}</span></div>`;
+const head=(title,sub,right='')=>`<div class="head"><button class="icon" id="toggle" data-do="nav" aria-label="Show tasks and chats">${svg('menu')}</button><div class="grow"><h1>${title}</h1><p>${sub}</p></div>${right}<button class="btn" id="swap" data-do="wide">Code</button></div>`;
+const files=()=>(FILES[st.view]||[]).map((f,i)=>({n:f[0],a:f[1],d:f[2],t:f[3],i,key:st.view+i})).filter(f=>!st.gone[f.key]);
+
+function left(){
+ const row=(v,t,sub,busy)=>`<button class="item" ${v?`data-view="${v}"`:''} aria-current="${v===st.view}"><b>${t}</b><small class="${busy?'busy':''}">${sub}</small></button>`;
+ $('#left').innerHTML=`<div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+ <button class="btn" data-do="new"><span>New chat</span><span class="muted">⌘N</span></button>
+ <h2>Needs you</h2>${SIDE.you.map(([v,t,w,p])=>row(v,t,(v==='plan'&&(st.accepted||st.sentback))?(st.accepted?'Accepted, starting':'Sent back, the plan is being changed'):`<span class="mark">${w}</span> ${p}`)).join('')}
+ <h2>Chats and running tasks</h2>${SIDE.busy.map(([v,t,w])=>{const kept=FILES.chat.every((f,i)=>st.kept['chat'+i]);return !v?row(v,t,pencil+w,true):st.allowed===null?row(v,t,'<span class="mark">Asks you something</span>'):kept?row(v,t,st.pr?'Pull request 62 is open':'Kept on its branch'):row(v,t,'<span class="mark">Keep or discard</span> harbor-booking')}).join('')}
+ <h2>Projects</h2>${SIDE.projects.map(([p,n])=>row('',p,`${n} open ${n>1?'tasks':'task'}`)).join('')}
+ <div class="foot">Runner connected, 2 of 4 working<br>claude2 ready<br>claude at its limit until 14:30</div>`;
+}
+const composer=(ph,busy)=>`<div class="write"><div class="box"><label for="say" style="position:absolute;clip-path:inset(50%)">Message</label><textarea id="say" rows="2" placeholder="${ph}"></textarea><div class="row"><button class="icon" aria-label="Attach a picture">${svg('clip')}</button><select id="who" aria-label="Account and model"><option>claude2, Opus, high effort</option><option>claude2, Sonnet, medium effort</option><option>claude, limit until 14:30</option></select><span class="grow"></span>${busy?'<button class="btn" data-do="stop">Stop</button>':''}<button class="btn ink" data-do="send">Send</button></div></div></div>`;
+
+const MID={
+new:()=>head('New chat','The agent works in its own copy, so your files stay as they are until you keep the result')+`<div class="scroll" style="display:grid;align-content:end"><div class="col doc"><h2>Which project?</h2>${SIDE.projects.map(([p],i)=>`<label class="opt"><input type="radio" name="p" id="p-${i}" ${i?'':'checked'}><span>${p}<small>Starts from main as it is on GitHub now</small></span></label>`).join('')}</div></div>`+composer('What should the agent do?',false),
+chat:()=>head('Login page loops on Safari','harbor-booking, its own copy on branch pm/chat-7-login-loop')+`<div class="scroll"><div class="col">
+ <div class="you">Guests on Safari say the login page keeps coming back after they sign in. Chrome is fine.<button class="undo">Undo to before this message</button></div>
+ <div class="steps">${step('read','Read <span class="mono">src/auth/session.ts</span> and 3 more files')}${step('run','Ran <span class="mono">npm test -- auth</span>, 14 passed','out')}${st.out?'<pre class="out">$ npm test -- auth\n ✓ session.test.ts (9)\n ✓ login.test.ts (5)\n 14 passed in 1.8 s</pre>':''}</div>
+ <p>Found it. The session cookie is always sent with <code>SameSite=None; Secure</code>. Safari throws that cookie away when the page is on plain http, as on your test server, so every page thinks nobody is signed in.</p>
+ <div class="steps">${step('edit','Edited <span class="mono">src/auth/session.ts</span> <span class="plus">+9</span> <span class="minus">−4</span>','file0')}${step('edit','Edited <span class="mono">src/auth/session.test.ts</span> <span class="plus">+12</span>','file1')}</div>
+ ${st.allowed===null?`<div class="ask"><p>The agent asks: may it run this?</p><div><code>npm install --save-dev playwright</code><span class="muted">It wants to test the login in a real Safari engine. This adds a package to the project.</span><div class="row"><button class="btn ink" data-do="allow">Allow</button><button class="btn" data-do="deny">Don't allow</button></div></div></div>`
+ :`<div class="steps">${st.allowed?step('run','You allowed <span class="mono">npm install --save-dev playwright</span>')+step('run','Ran <span class="mono">npx playwright test login</span>, passed in Safari'):step('note','You did not allow <span class="mono">npm install --save-dev playwright</span>')}</div><p>${st.allowed?'The login now holds in Safari, on http and https.':'Understood, no new package. I checked the cookie with a unit test instead.'} The two changed files are ready for you to keep.</p>`}
+ ${st.said.map(m=>m.you?`<div class="you">${esc(m.you)}</div>`:`<p>${m.agent}</p>`).join('')}
+ </div></div>`+composer('Correct it, or ask for something else',st.allowed===null),
+plan:()=>head('Let guests change a booking','Task 38 in harbor-booking, plan by claude2',st.accepted||st.sentback?'':'<span class="mark">Plan waits for you</span>')+`<div class="scroll"><div class="col doc">
+ <div class="row"><button class="btn ${st.cmp?'':'sel'}" data-do="cmp0">Revision 2</button><button class="btn ${st.cmp?'sel':''}" data-do="cmp1">What changed since 1</button></div>
+ <p>Guests can move a booking to another date from the link in their email, up to 48 hours before arrival. The price is worked out again and shown before they confirm.</p>
+ <h2>Steps</h2><ol><li>Add <code>changeBooking</code> beside <code>cancelBooking</code>, with the same checks.</li><li>${st.cmp?'<span class="new">Hold the old room until the new one is paid, so nobody loses both.</span>':'Hold the old room until the new one is paid, so nobody loses both.'}</li><li>A page for picking the new date, reached from the email.</li><li>${st.cmp?'<span class="new">An email to the front desk for each change.</span>':'An email to the front desk for each change.'}</li></ol>
+ <h2>Files touched</h2><p><code>src/bookings/change.ts</code>, <code>src/bookings/page.tsx</code>, <code>src/mail/templates.ts</code> and their tests</p>
+ <h2>One question for you</h2><p>What happens when the new date costs less?</p>
+ ${[['refund','Refund the difference','The agent recommends this. Uses the refund code you have.'],['credit','Give a credit for the next stay','Needs a new table for credits.']].map(([v,t,s])=>`<label class="opt"><input type="radio" name="q" id="q-${v}" value="${v}" ${st.answer===v?'checked':''}><span>${t}<small>${s}</small></span></label>`).join('')}
+ </div></div><div class="write"><div class="row" style="max-width:700px;margin:auto;flex-wrap:wrap">${st.accepted?`<span>${pencil} Accepted. claude2 starts building in its own copy.</span>`:st.sentback?`<span>${pencil} Sent back. claude2 writes revision 3.</span>`:st.back?`<div class="box" style="width:100%"><label for="why" class="muted">What should change in the plan?</label><textarea id="why" rows="2"></textarea><div class="row"><span class="grow"></span><button class="btn" data-do="back">Cancel</button><button class="btn ink" data-do="sendback">Send back</button></div></div>`:`<button class="btn ink" data-do="accept" ${st.answer?'':'disabled'}>Accept plan</button><button class="btn" data-do="back">Send back with comments</button><span class="muted">${st.answer?'Building starts right after.':'Answer the question first.'}</span>`}</div></div>`,
+review:()=>head('Export invoices as CSV','Task 35 in ledger, built by claude2 on branch pm/35-export-csv','<span class="mark">Test 3 steps</span>')+`<div class="scroll"><div class="col doc">
+ <p>The invoices page has an <strong>Export</strong> button that downloads the chosen year as a CSV file. Amounts use a comma for decimals, as your accountant's program expects.</p>
+ <div class="steps">${step('run','Tests passed on the newest main, 128 of 128')}${step('note','Pull request 61 is open, waiting for your merge')}</div>
+ <h2>Try it yourself</h2><div>${[['Open Invoices and press Export.','A file named invoices-2026.csv downloads.'],['Open the file in Numbers.','Each invoice is one row and č, š and ž read correctly.'],['Choose 2025 and export again.','Only invoices from 2025 are in it.']].map(([a,b],i)=>`<div class="test"><div>${a}<small>You should see: ${b}</small></div><div class="row"><button class="btn ${st.tests[i]===1?'sel':''}" data-test="${i}:1">Works</button><button class="btn ${st.tests[i]===0?'sel':''}" data-test="${i}:0">Doesn't</button></div></div>`).join('')}</div>
+ </div></div><div class="write"><div class="row" style="max-width:700px;margin:auto;flex-wrap:wrap"><button class="btn ink" ${[0,1,2].every(i=>st.tests[i]===1)?'':'disabled'}>Mark done</button><button class="btn">Ask for changes</button><button class="btn">Open pull request 61</button></div></div>`};
+
+const diff=(t,cls)=>`<div class="code draft ${cls}" tabindex="0" aria-label="Changed lines">${t.split('\n').map(l=>{const m=l.match(/^([ +-])(\d+) \|(.*)$/);return m?`<div class="ln ${m[1]==='+'?'add':m[1]==='-'?'del':''}"><i>${m[2]}</i><b>${m[1]==='-'?'−':m[1]}</b><span>${ts(m[3])||' '}</span></div>`:''}).join('')}</div>`;
+const BODY={
+changes:()=>{const fs=files();if(!fs.length)return st.view==='new'?`<div class="empty"><h2>No changes yet</h2><p>What the agent changes shows up here, line by line, as it works.</p></div>`:st.view==='plan'?`<div class="empty"><h2>No changes yet</h2><p>Nothing is built before you accept the plan. Open Files to look at the code it talks about.</p></div>`:`<div class="empty"><h2>Nothing left to look at</h2><p>You discarded the agent's changes. Undo in the conversation brings them back.</p></div>`;
+ const cur=fs.find(f=>f.i===st.file)||fs[0],all=fs.every(f=>st.kept[f.key]),rev=st.view==='review';
+ return `<div class="files">${fs.map(f=>`<div class="file ${rev||st.kept[f.key]?'kept':''}" data-on="${f===cur}"><button data-file="${f.i}"><span class="dot"></span><span class="mono">${f.n}</span><span class="plus mono">+${f.a}</span>${f.d?`<span class="minus mono">−${f.d}</span>`:''}</button>${rev?'':st.kept[f.key]?'<span class="link">Kept</span>':`<button class="link" data-keep="${f.key}">Keep</button><button class="link" data-gone="${f.key}">Discard</button>`}</div>`).join('')}</div>${diff(cur.t,rev||st.kept[cur.key]?'kept':'')}
+ <div class="bar">${rev?'<span class="muted">Committed on the task\'s branch, 3 commits</span>':all?`<span class="grow">Kept on branch pm/chat-7-login-loop</span><button class="btn ink" data-do="pr">${st.pr?'Pull request 62 opened':'Open pull request'}</button>`:`<span class="grow muted">Dashed blue is a draft until you keep it</span><button class="btn" data-do="goneall">Discard all</button><button class="btn ink" data-do="keepall">Keep all</button>`}</div>`},
+files:()=>`<div class="edit"><div class="tree" aria-label="Files">${[[0,'src'],[1,'auth'],[2,'cookies.ts'],[2,'session.ts',1],[2,'session.test.ts',2],[2,'store.ts'],[1,'bookings'],[1,'mail'],[0,'public'],[0,'package.json']].map(([d,n,x])=>`<button style="padding-inline-start:${6+d*14}px" class="${x?'draftf':''}" aria-current="${x===1}">${n.includes('.')?'':'<span class="muted">▸</span>'}${n}</button>`).join('')}</div>
+ <div class="pane"><div class="otabs"><button aria-current="true">session.ts${st.dirty?' (not saved)':''}</button><button>store.ts</button></div><div class="code" id="editor" contenteditable="plaintext-only" spellcheck="false" role="textbox" aria-multiline="true" aria-label="session.ts">${session.split('\n').map((l,i)=>`<div class="ln"><i contenteditable="false">${i+1}</i><b></b><span>${ts(l)||' '}</span></div>`).join('')}</div>
+ <div class="bar"><span class="muted grow">The agent's copy, branch pm/chat-7-login-loop</span><button class="btn" data-do="save" ${st.dirty?'':'disabled'}>Save</button></div></div></div>`,
+terminal:()=>`<pre class="term" tabindex="0"><span class="muted">harbor-booking, chat 7's copy</span>\n$ npm run dev\n\n  ready in 412 ms\n  Local: http://localhost:5173/\n\n$ git status --short\n<span class="minus"> M</span> src/auth/session.ts\n<span class="minus"> M</span> src/auth/session.test.ts\n$ ▏</pre>`,
+preview:()=>`<div class="web"><div class="addr"><button class="icon" aria-label="Reload">${svg('again')}</button><span>localhost:5173/login</span><button class="btn">Send a picture to the chat</button></div><div class="site"><form onsubmit="return false"><h3>Welcome back to Harbor</h3><label>Email<input id="m-mail" type="email" value="ana@example.com"></label><label>Booking number<input id="m-no" value="HB-20418"></label><button type="button" class="go">See my booking</button></form></div></div>`};
+
+function right(){const n=files().length;
+ $('#right').innerHTML=`<div class="tabs"><div role="tablist" class="row" style="gap:0">${[['changes','Changes'+(n?` ${n}`:'')],['files','Files'],['terminal','Terminal'],['preview','Preview']].map(([k,t])=>`<button role="tab" aria-selected="${st.tab===k}" data-tab="${k}">${t}</button>`).join('')}</div><span class="grow"></span><button class="icon" aria-label="Search the project">${svg('find')}</button><button class="icon" data-do="wide" aria-label="${st.wide?'Show the conversation':'Fill the window with the code'}">${svg('wide')}</button></div><div id="body">${BODY[st.tab]()}</div>`}
+function draw(){const y=$('#mid .scroll')?.scrollTop||0;$('#app').classList.toggle('wide',st.wide);left();$('#mid').innerHTML=MID[st.view]();$('#mid .scroll').scrollTop=y;right();
+ const now=st.wide&&st.tab==='files'?'code':st.view;$('#screens').innerHTML=SCREENS.map(([k,t])=>`<button data-screen="${k}" aria-current="${k===now}">${t}</button>`).join('');
+ const dark=document.documentElement.dataset.theme?document.documentElement.dataset.theme==='dark':matchMedia('(prefers-color-scheme:dark)').matches;for(const b of document.querySelectorAll('#themes button'))b.setAttribute('aria-current',(b.dataset.t==='dark')===dark)}
+function go(v){Object.assign(st,{view:v,tab:'changes',wide:false,file:0});if(v==='code')Object.assign(st,{view:'chat',tab:'files',wide:true});$('#app').classList.remove('nav');draw();$('#mid .scroll').scrollTop=0}
+const DO={nav:()=>{$('#app').classList.toggle('nav');return 1},wide:()=>st.wide=!st.wide,out:()=>st.out=!st.out,allow:()=>st.allowed=true,deny:()=>st.allowed=false,stop:()=>st.allowed=false,file0:()=>Object.assign(st,{file:0,tab:'changes'}),file1:()=>Object.assign(st,{file:1,tab:'changes'}),
+ keepall:()=>files().forEach(f=>st.kept[f.key]=1),goneall:()=>files().forEach(f=>{if(!st.kept[f.key])st.gone[f.key]=1}),pr:()=>st.pr=true,cmp0:()=>{st.cmp=0},cmp1:()=>{st.cmp=1},accept:()=>st.accepted=true,back:()=>{st.back=!st.back},sendback:()=>{st.sentback=true},save:()=>st.dirty=false,new:()=>{go('new');$('#say').focus();return 1},
+ send:()=>{const t=$('#say').value.trim();if(!t)return 1;if(st.view==='new')go('chat');st.said.push({you:t});draw();$('#mid .scroll').scrollTop=1e6;setTimeout(()=>{st.said.push({agent:'This is a mockup, so nothing runs here. In the app, the agent answers and edits live.'});draw();$('#mid .scroll').scrollTop=1e6},700);return 1}};
+document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+ if(d.screen)return go(d.screen);if(d.view)return go(d.view);if(d.t){document.documentElement.dataset.theme=d.t;return draw()}
+ if(d.tab)st.tab=d.tab;else if(d.file)st.file=+d.file;else if(d.keep)st.kept[d.keep]=1;else if(d.gone)st.gone[d.gone]=1;else if(d.test){const[i,v]=d.test.split(':');st.tests[i]=+v}else if(d.do){if(DO[d.do]()===1)return}else return;draw()});
+document.addEventListener('change',e=>{if(e.target.name==='q'){st.answer=e.target.value;draw();$('#q-'+st.answer).focus()}});
+document.addEventListener('input',e=>{if(e.target.id==='editor'&&!st.dirty){st.dirty=true;$('.otabs button').textContent='session.ts (not saved)';$('[data-do=save]').disabled=false}});
+document.addEventListener('keydown',e=>{if(e.target.id==='say'&&e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();DO.send()}});
+draw();
+}
+</script>
+</body>
+</html>
