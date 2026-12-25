@@ -35,6 +35,33 @@ jobs:
       - run: npm test
       - run: npm run build
 
+  # Beside the others: a problem in the Mac app never holds a deploy back.
+  desktop:
+    name: Desktop app
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            apps/desktop/package-lock.json
+      - run: npm ci
+      # Without the install scripts: Electron's own program and node-pty's part are for the Mac.
+      - run: npm ci --ignore-scripts
+        working-directory: apps/desktop
+      - run: npm run typecheck
+        working-directory: apps/desktop
+      - run: npm test
+        working-directory: apps/desktop
+      - run: npm run build
+        working-directory: apps/desktop
+
   deploy:
     name: Build and deploy to tv-vm
     needs: ci

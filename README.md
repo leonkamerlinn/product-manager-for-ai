@@ -183,7 +183,7 @@ A profile is one Claude Code settings folder on the Mac. Two come ready: `claude
 | `paused` | `false` | `true` starts nothing new; what runs goes on |
 | `run_timeout_minutes` | `120` | The longest one run may take |
 | `drivers` | `claude`, `claude2` | By profile name: `command` (`claude`), `config_dir` (the profile's settings folder; leave it out for the CLI's own), `permission_mode` (`auto`), `mcp_server` (`pm`, the name of the Plan desk connection in that profile), `mcp_servers` (left out: every tool server the profile has; a list: Plan desk's plus those; `[]`: Plan desk's only), `strict_mcp` (`false`) |
-| `repos` | none | By project name: `path`, `test_command` (for example `"npm test"`), `deliver` (`"pr"` or `"branch"`; left out, the remote decides) |
+| `repos` | none | By project name: `path`, `test_command` (for example `"npm test"`), `deliver` (`"pr"` or `"branch"`; left out, the remote decides), and for the desktop app `setup_command` (runs once in each new copy, for example `"npm ci"`), `dev_command` (the preview runs it, for example `"npm run dev"`) and `copy_files` (files git does not have that a new copy gets, for example `".env"`; none unless you name them) |
 
 Change a setting without opening the file:
 
@@ -223,6 +223,30 @@ For a Mac that works with nobody at it:
 - **Automatic login.** A LaunchAgent runs only while you are logged in, and Claude Code needs your login keychain. Turn on System Settings → Users & Groups → **Automatically log in as**. macOS offers it only with FileVault off.
 - **After a power cut:** `sudo pmset -a autorestart 1` makes the Mac start again by itself. You run it; the runner changes no system setting.
 - **Sleep:** while it runs, the runner keeps the Mac awake (`caffeinate`), and lets it sleep again when it stops.
+
+### The desktop app
+
+An editor for the Mac around the same tasks and the same runner: chats with agents, tasks and their plans, the code, a terminal and a preview.
+
+```sh
+npm ci && (cd apps/desktop && npm ci)
+apps/desktop/scripts/bundle.sh
+open "apps/desktop/build/Plan desk.app"
+```
+
+The first start asks for your Plan desk password in its own window. **Left:** new chat, what needs you, chats and running tasks, projects. **Middle:** a chat, or a task with its plan. **Right:** changes, files, terminal, preview; ⤢ gives them the whole window.
+
+- **A chat edits right away, in its own copy.** Each chat has a worktree (`~/.plandesk/worktrees/<project>/chat-<n>`) on a branch of its own (`pm/chat-<n>-…`), so your folder stays as it is. You can write while it works, stop it, and undo to before any of your messages. When it wants to do something its permission mode does not allow, it asks you, with everything the step would do on the card.
+- **Keep** commits a file, or all of them, to the chat's branch; **Discard** puts it back. Then **Open pull request** pushes the branch and opens the pull request, or, for a project without a remote, **Merge into main** does it on this Mac. With a remote that is not on GitHub you push the branch yourself, in the terminal. Only you can press these: the agent has no way to, and the runner refuses its `git push` and `gh pr merge`.
+- **A task is as in the web app**: nobody builds before you accept the plan. **Agent's work** beside it shows the run step by step, and **Changes** its branch.
+- **Files** shows the copy of the chat or the task that is open, or your own folder. If the agent changed a file while you were typing in it, saving asks first and shows both. ⌘P opens a file by a few letters, ⇧⌘F searches the project, ⌘S saves, ⌘W closes the file.
+- **Terminal** is your own shell in that folder. **Preview** runs the project's `dev_command` and shows the page, apart from the app; **Picture to the chat** puts what you see in your next message.
+- **Closing the window** stops nothing. The app stays in the menu bar with everything the menu bar app has: status, **Pause**, **Sign in…**, **New project…**, **Add repository…**, **Past runs…**, **Settings…**, **Tasks at once**, **Start at login**.
+- **Agents run in the runner**, not in the app: it has to be running (**Start at login**, or `npm run runner -- run`), and restarted once after an update that brings something new for the app. The app says so when the runner is older than the app needs.
+- **It is built for this Mac and this checkout**, as the menu bar app is: build it again after moving the checkout or changing Node. It is signed for this Mac only, so after a new build macOS may ask once whether it may use **Plan desk Safe Storage** in your keychain. That is the key your sign-in is encrypted with: choose **Always Allow**.
+- **Not in it yet:** suggestions while you type, "go to definition" across files, a debugger, extensions, and agents other than Claude.
+
+**How it is put together.** The runner answers the app on a socket, `~/.plandesk/runner.sock`, that only your Mac user can open: chats, stopping a run, settings. No call there accepts a plan, pushes, opens a pull request or merges. The app's main process does those, with your sign-in, which the page itself never sees. This stops mistakes; it is not a wall against a program that runs as you.
 
 ### The menu bar app
 
@@ -476,7 +500,9 @@ On the VM:
 ```sh
 npm test             # domain rules + end-to-end flow over HTTP and MCP, and the runner against a stand-in CLI
 npm run typecheck
-cd apps/macos && swift build && swift test    # the menu bar app
+(cd apps/macos && swift build && swift test)    # the menu bar app
+cd apps/desktop && npm test && npm run typecheck # the desktop app
+npm run test:app                                # in apps/desktop: drives the real app against an example Plan desk
 ```
 
 Layout:
@@ -493,6 +519,8 @@ Layout:
 - `web/src/`: the React UI. The text behind every info icon is in `components/Explanations.tsx`; `components/Info.tsx` is the icon itself.
 - `web/public/`: what makes the UI installable: the service worker (`sw.js`), the manifest and the icons.
 - `runner/`: the [runner](#runner), TypeScript that Node runs directly, with no dependency of its own. `index.ts` has the commands, `settings.ts` what a change to the settings may touch, `loop.ts` the runner itself, `scheduler.ts` decides what to start, `worktree.ts` and `lock.ts` do the git work, `drivers.ts` starts the CLI and reads its output, `gate.ts` is the check on a hand-in, `auth.ts` the sign-in, `launchd.ts` the LaunchAgent, `status.ts` the file the menu bar app reads.
+- `runner/local/`: the runner's socket for the desktop app. `runner/chat/`: chats: the CLI's two-way mode, the copies, undo, keep and discard.
+- `apps/desktop/`: the desktop app, on Electron, with its own `package.json`. `src/main` is what has the owner's rights (the sign-in, files, git, terminals, the preview), `src/shared/bridge.ts` every call the page may make, `src/renderer` the page. It shows the web app's own task pages, from `web/src`. `tests/support/desk.ts` starts an example Plan desk with a stand-in for `claude`.
 - `apps/macos/`: the menu bar app, a Swift package. `Sources/PlanDeskCore` reads the status, edits the config and starts the runner's commands, and holds the settings window's model (what it reads, what it sends and when it asks), and is what the tests cover; `Sources/PlanDesk` is the menu, the settings window and its alerts.
 - `docs/design.md`: the rules in more detail.
 
