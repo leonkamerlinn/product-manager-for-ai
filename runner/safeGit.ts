@@ -3,8 +3,9 @@
 // agent's session. So the runner's own git in a chat's copy takes programs only from the user's
 // settings (global and system), never from the repository's.
 //
-// Not covered: the address and the ssh command a fetch uses (`core.sshCommand` in a repository is an
-// ordinary way to pick a key, and a task's fetch uses it too).
+// Not covered: how a fetch connects (the address, `core.sshCommand`, a credential helper, a proxy).
+// A repository sets those in the ordinary course, to pick a key or an account, and a task's fetch
+// and the user's own git use them too.
 import { execFile } from 'node:child_process';
 
 /** Git LFS set up for one repository only (`git lfs install --local`) writes exactly these. */
@@ -46,7 +47,7 @@ function named(cwd: string): Promise<Setting[]> {
 export async function safeGitArgs(cwd: string): Promise<string[]> {
   const args = ['core.fsmonitor=false', 'core.hooksPath=/dev/null', 'core.pager=cat', 'commit.gpgSign=false', 'advice.addEmbeddedRepo=false'];
   // No tidying up in the background, and no going into a repository inside this one: it has settings of its own.
-  args.push('gc.auto=0', 'maintenance.auto=false', 'submodule.recurse=false', 'diff.ignoreSubmodules=dirty', 'status.submoduleSummary=false');
+  args.push('gc.auto=0', 'maintenance.auto=false', 'submodule.recurse=false', 'diff.ignoreSubmodules=dirty', 'status.submoduleSummary=false', 'protocol.ext.allow=never');
   const all = await named(cwd);
   const theirs = (s: Setting) => s.scope === 'global' || s.scope === 'system';
   for (const s of all) {

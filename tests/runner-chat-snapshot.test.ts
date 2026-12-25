@@ -64,6 +64,27 @@ test('undo: new files go, deleted and renamed ones return, and what git ignores 
   assert.deepEqual(await changedPaths(dir), ['mine.txt']);
 });
 
+test('a file that became a folder, a folder that became a file, and a repository without a commit', async () => {
+  const dir = copy();
+  mkdirSync(join(dir, 'lib'));
+  commit(dir, 'lib/x.txt', 'x\n');
+  const before = await takeSnapshot(dir, REF);
+  rmSync(join(dir, 'a.txt'));
+  mkdirSync(join(dir, 'a.txt'));
+  put(dir, 'a.txt/inside.txt', 'inside\n');
+  rmSync(join(dir, 'lib'), { recursive: true });
+  put(dir, 'lib', 'a file\n');
+  mkdirSync(join(dir, 'fresh'));
+  sh(join(dir, 'fresh'), 'init', '-q');
+  put(dir, 'fresh/y.txt', 'y\n');
+  const after = await takeSnapshot(dir, 'refs/plandesk/chat-7/2');
+  await restoreSnapshot(dir, before);
+  assert.deepEqual([get(dir, 'a.txt'), get(dir, 'lib/x.txt')], ['a\n', 'x\n']);
+  await restoreSnapshot(dir, after);
+  assert.deepEqual([get(dir, 'a.txt/inside.txt'), get(dir, 'lib')], ['inside\n', 'a file\n']);
+  assert.equal(get(dir, 'fresh/y.txt'), 'y\n', 'left alone');
+});
+
 test('undo goes back over a commit made since, and the commit stays on the branch', async () => {
   const dir = copy();
   const made = await takeSnapshot(dir, REF);

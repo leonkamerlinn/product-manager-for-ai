@@ -14,10 +14,13 @@ export interface Child {
   pid: number;
   /** When the process started, as `ps` prints it. */
   started: string;
+  /** The task it works on; in the chats' record, the chat. */
   task_id: number;
 }
 
-const file = (home: string) => join(home, 'children.json');
+/** The record of the chats' agents: apart from the tasks', as each is written whole. */
+export const CHAT_CHILDREN = 'chat-children.json';
+const TASK_CHILDREN = 'children.json';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** When a process started, in the words of `ps`; null when there is no such process (or no `ps`). */
@@ -30,9 +33,9 @@ export function startOf(pid: number): Promise<string | null> {
   });
 }
 
-export function readChildren(home: string): Child[] {
+export function readChildren(home: string, record = TASK_CHILDREN): Child[] {
   try {
-    const parsed: unknown = JSON.parse(readFileSync(file(home), 'utf8'));
+    const parsed: unknown = JSON.parse(readFileSync(join(home, record), 'utf8'));
     if (!Array.isArray(parsed)) return [];
     return parsed.filter((c): c is Child => Number.isInteger(c?.pid) && c.pid > 1 && typeof c.started === 'string' && typeof c.task_id === 'number');
   } catch {
@@ -40,11 +43,11 @@ export function readChildren(home: string): Child[] {
   }
 }
 
-export function writeChildren(home: string, children: Child[]): void {
+export function writeChildren(home: string, children: Child[], record = TASK_CHILDREN): void {
   mkdirSync(home, { recursive: true });
-  const tmp = join(home, `.children.json.${process.pid}.tmp`);
+  const tmp = join(home, `.${record}.${process.pid}.tmp`);
   writeFileSync(tmp, JSON.stringify(children) + '\n');
-  renameSync(tmp, file(home));
+  renameSync(tmp, join(home, record));
 }
 
 const alive = (pid: number) => {
@@ -57,7 +60,7 @@ const alive = (pid: number) => {
 };
 
 /** An agent is started as the head of its own process group: the signal goes to it and what it started. */
-function signal(pid: number, name: NodeJS.Signals): void {
+export function signal(pid: number, name: NodeJS.Signals): void {
   try {
     process.kill(-pid, name);
   } catch {
@@ -70,9 +73,9 @@ function signal(pid: number, name: NodeJS.Signals): void {
 }
 
 /** Stops the agents on record that still run, and clears the record. Gives the tasks whose agents were stopped. */
-export async function stopLeftovers(home: string, waitMs = 5000): Promise<number[]> {
+export async function stopLeftovers(home: string, waitMs = 5000, record = TASK_CHILDREN): Promise<number[]> {
   const stopped: Child[] = [];
-  for (const child of readChildren(home)) {
+  for (const child of readChildren(home, record)) {
     if (child.pid === process.pid || (await startOf(child.pid)) !== child.started) continue;
     signal(child.pid, 'SIGTERM');
     stopped.push(child);
@@ -80,6 +83,6 @@ export async function stopLeftovers(home: string, waitMs = 5000): Promise<number
   const end = Date.now() + waitMs;
   while (stopped.some((c) => alive(c.pid)) && Date.now() < end) await sleep(100);
   for (const child of stopped) if (alive(child.pid)) signal(child.pid, 'SIGKILL');
-  writeChildren(home, []);
+  writeChildren(home, [], record);
   return stopped.map((c) => c.task_id);
 }

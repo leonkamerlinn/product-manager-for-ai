@@ -1,0 +1,401 @@
+// Chats with an agent, through a stand-in for its CLI that talks the real one's two-way format.
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createChats, type Chats, type ChatEvent, type Limits } from '../runner/chat/chats.ts';
+import { defaultConfig, type RepoConfig, type RunnerConfig } from '../runner/config.ts';
+import type { FeedEntry } from '../runner/feed.ts';
+import { isolateGit, makeRepoWithRemote, sh, tmp } from './support/git.ts';
+import { alive, fakeClaudeCommand, until } from './support/runner.ts';
+
+isolateGit();
+
+interface Start {
+  args: string[];
+  cwd: string;
+  pid: number;
+  session: string;
+  resumed: boolean;
+  configDir: string | null;
+  branch: string | null;
+}
+
+function desk(t: TestContext, o: { repo?: Partial<RepoConfig>; fake?: object; quietMs?: number; interruptMs?: number; startMs?: number } = {}) {
+  const { repo, remote } = makeRepoWithRemote();
+  const home = tmp('home');
+  const dir = tmp('fake');
+  const command = fakeClaudeCommand(dir, 'fake-chat.ts');
+  const base = defaultConfig();
+  const config: RunnerConfig = {
+    ...base,
+    default_profile: 'claude2',
+    drivers: { claude: { ...base.drivers.claude, command }, claude2: { ...base.drivers.claude, command, config_dir: join(home, 'two') } },
+    repos: { alpha: { path: repo, ...o.repo } },
+  };
+  const events: ChatEvent[] = [];
+  const limited = new Map<string, number>();
+  const limits: Limits = { until: (p) => limited.get(p) ?? 0, note: (p, until) => void limited.set(p, until) };
+  const all: Chats[] = [];
+  const make = () => {
+    const chats = createChats({ home, config: () => config, limits, onEvent: (e) => events.push(e), env: { FAKE_CHAT: JSON.stringify({ dir, ...o.fake }) }, quietMs: o.quietMs ?? 60_000, interruptMs: o.interruptMs ?? 5000, startMs: o.startMs ?? 10_000 });
+    all.push(chats);
+    return chats;
+  };
+  t.after(async () => {
+    for (const c of all) await c.stop();
+  });
+  const chats = make();
+  const starts = (): Start[] => (existsSync(join(dir, 'starts.jsonl')) ? readFileSync(join(dir, 'starts.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+  const state = (id: number, want: string, c = chats) =>
+    until(() => {
+      const chat = c.list().find((x) => x.id === id);
+      return chat?.state === want ? chat : null;
+    }, `chat ${id} to be ${want} (it is ${c.list().find((x) => x.id === id)?.state}: ${c.list().find((x) => x.id === id)?.detail})`);
+  /** Sends a message and waits until the agent is done with it. */
+  const say = async (id: number, text: string, c = chats) => {
+    c.send(id, { text });
+    return state(id, 'idle', c);
+  };
+  const begin = async (text: string) => {
+    const chat = chats.create({ project: 'alpha', text });
+    return state(chat.id, 'idle');
+  };
+  return { repo, remote, home, dir, config, events, limited, make, chats, starts, state, say, begin };
+}
+const kinds = (feed: FeedEntry[]) => feed.map((e) => e.kind);
+const texts = (feed: FeedEntry[], kind: string) => feed.filter((e) => e.kind === kind).map((e) => String(e.data.text));
+const last = <T>(list: T[]) => list[list.length - 1];
+
+test('a chat edits its own copy right away, and a second message goes on in the same process', async (t) => {
+  const d = desk(t);
+  const made = d.chats.create({ project: 'alpha', text: 'write a.txt hello\nsay Made it.', model: 'opus', effort: 'high' });
+  assert.equal(made.state, 'starting');
+  assert.equal(made.title, 'write a.txt hello');
+  assert.equal(made.account, 'claude2', 'the default account');
+  const chat = await d.state(made.id, 'idle');
+  assert.equal(chat.worktree, join(d.home, 'worktrees', 'alpha', `chat-${chat.id}`));
+  assert.equal(chat.branch, `pm/chat-${chat.id}-write-a-txt-hello`);
+  assert.equal(readFileSync(join(chat.worktree!, 'a.txt'), 'utf8'), 'hello\n');
+  assert.equal(existsSync(join(d.repo, 'a.txt')), false);
+
+  let view = d.chats.view(chat.id);
+  assert.deepEqual(kinds(view.feed), ['you', 'edit', 'result', 'text', 'turn']);
+  assert.deepEqual(view.feed.map((e) => e.seq), [1, 2, 3, 4, 5]);
+  assert.equal(view.feed[0].data.text, 'write a.txt hello\nsay Made it.');
+  assert.equal(last(view.feed).data.outcome, 'ok');
+  assert.deepEqual([view.question, view.writing, view.chat.queued], [null, null, []]);
+  assert.match(view.told, /chat with the owner/);
+
+  await d.say(chat.id, 'recall');
+  view = d.chats.view(chat.id);
+  assert.equal(last(texts(view.feed, 'text')), 'write a.txt hello\nsay Made it. | recall');
+  assert.equal(d.starts().length, 1);
+  const [start] = d.starts();
+  assert.equal(start.cwd.endsWith(`chat-${chat.id}`), true);
+  assert.equal(start.configDir, join(d.home, 'two'));
+  assert.equal(start.branch, chat.branch);
+  assert.equal(start.args[start.args.indexOf('--model') + 1], 'opus');
+  assert.equal(start.args[start.args.indexOf('--append-system-prompt') + 1], view.told);
+  const settings = JSON.parse(readFileSync(start.args[start.args.indexOf('--settings') + 1], 'utf8'));
+  assert.deepEqual(settings.allowedMcpServers, [{ serverName: 'pm' }], 'no other tool server unless the account lists it');
+  assert.equal(settings.hooks.PreToolUse.length, 1, 'the guard, and no hand-in gate');
+
+  // What a window that is open gets, as it comes.
+  const deltas = d.events.filter((e) => e.type === 'delta').map((e) => e.text).join('');
+  assert.ok(deltas.startsWith('Made it.'));
+  assert.ok(d.events.some((e) => e.type === 'entry' && e.entry.kind === 'edit'));
+  assert.ok(d.events.some((e) => e.type === 'chat'));
+});
+
+test('what the agent may not do by itself waits for the owner, who allows or refuses it', async (t) => {
+  const d = desk(t);
+  const { id } = d.chats.create({ project: 'alpha', text: 'run echo hi > drink.txt' });
+  await d.state(id, 'asking');
+  const { question, chat } = d.chats.view(id);
+  assert.deepEqual({ tool: question!.tool, input: question!.input }, { tool: 'Bash', input: { command: 'echo hi > drink.txt' } });
+  assert.throws(() => d.chats.answer(id, { question: 'another', allow: true }), /no longer waits/);
+  d.chats.answer(id, { question: question!.id, allow: true });
+  await d.state(id, 'idle');
+  assert.equal(readFileSync(join(chat.worktree!, 'drink.txt'), 'utf8'), 'hi\n');
+
+  d.chats.send(id, { text: 'run rm drink.txt' });
+  await d.state(id, 'asking');
+  d.chats.answer(id, { question: d.chats.view(id).question!.id, allow: false, message: 'Leave it' });
+  await d.state(id, 'idle');
+  assert.ok(existsSync(join(chat.worktree!, 'drink.txt')));
+
+  d.chats.send(id, { text: 'choose' });
+  await d.state(id, 'asking');
+  d.chats.answer(id, { question: d.chats.view(id).question!.id, allow: true, answers: { 'Tea or coffee?': 'Coffee' } });
+  await d.state(id, 'idle');
+  const { feed } = d.chats.view(id);
+  assert.equal(last(texts(feed, 'text')), 'You chose Coffee');
+  assert.deepEqual(feed.filter((e) => e.kind === 'ask').map((e) => [e.data.tool, e.data.summary, e.data.allowed, e.data.message]), [
+    ['Bash', 'echo hi > drink.txt', true, ''],
+    ['Bash', 'rm drink.txt', false, 'Leave it'],
+    ['AskUserQuestion', 'Tea or coffee?', true, 'Coffee'],
+  ]);
+});
+
+test('a message sent while the agent works is read at its next step; "now" stops what it does first', async (t) => {
+  const d = desk(t);
+  const { id } = d.chats.create({ project: 'alpha', text: 'say One\nhang' });
+  await until(() => texts(d.chats.view(id).feed, 'text').includes('One'), 'its first words');
+  d.chats.send(id, { text: 'say Two\nhang' });
+  await until(() => texts(d.chats.view(id).feed, 'text').includes('Two'), 'the message to be read');
+  assert.deepEqual(kinds(d.chats.view(id).feed), ['you', 'text', 'you', 'text'], 'in the same turn');
+
+  d.chats.send(id, { text: 'say Three', now: true });
+  await d.state(id, 'idle');
+  const { feed, chat } = d.chats.view(id);
+  assert.deepEqual(kinds(feed), ['you', 'text', 'you', 'text', 'turn', 'you', 'text', 'turn']);
+  assert.deepEqual(feed.filter((e) => e.kind === 'turn').map((e) => e.data.outcome), ['stopped', 'ok']);
+  assert.deepEqual(chat.queued, []);
+  assert.equal(d.starts().length, 1);
+});
+
+test('stop stops: a message not read yet comes back to the owner, and the next one goes on', async (t) => {
+  const d = desk(t);
+  const { id } = d.chats.create({ project: 'alpha', text: 'run sleep 1' });
+  await d.state(id, 'asking');
+  d.chats.send(id, { text: 'say Not yet' });
+  await until(() => d.chats.view(id).chat.queued.length === 1);
+  assert.deepEqual(await d.chats.halt(id), { text: 'say Not yet', images: [] });
+  await d.state(id, 'stopped');
+  const { feed, question, chat } = d.chats.view(id);
+  assert.deepEqual([question, chat.queued], [null, []]);
+  assert.deepEqual(texts(feed, 'you'), ['run sleep 1']);
+  await d.say(id, 'recall');
+  assert.equal(last(texts(d.chats.view(id).feed, 'text')), 'run sleep 1 | recall');
+  // Nothing to stop: nothing happens.
+  assert.equal(await d.chats.halt(id), null);
+  assert.equal(d.chats.view(id).chat.state, 'idle');
+});
+
+test('an agent that takes no notice of stop is ended, and its session goes on in a new process', async (t) => {
+  const d = desk(t, { fake: { deaf: true }, interruptMs: 100 });
+  const { id } = d.chats.create({ project: 'alpha', text: 'say One\nhang' });
+  await until(() => texts(d.chats.view(id).feed, 'text').length === 1);
+  await d.chats.halt(id);
+  await d.state(id, 'stopped');
+  await until(() => !alive(d.starts()[0].pid), 'the process to end');
+  await d.say(id, 'recall');
+  assert.equal(d.starts()[1].resumed, true);
+  assert.equal(last(texts(d.chats.view(id).feed, 'text')), 'say One\nhang | recall');
+});
+
+test('undo puts the files back to before a message, the agent hears of it, and the undo can be undone', async (t) => {
+  const d = desk(t);
+  const { id, worktree } = await d.begin('write a.txt one');
+  await d.say(id, 'write a.txt two\nwrite b.txt new');
+  const a = join(worktree!, 'a.txt');
+  const [, second] = d.chats.view(id).feed.filter((e) => e.kind === 'you').map((e) => Number(e.data.n));
+  await d.chats.undo(id, second);
+  assert.equal(readFileSync(a, 'utf8'), 'one\n');
+  assert.equal(existsSync(join(worktree!, 'b.txt')), false);
+  const note = last(d.chats.view(id).feed);
+  assert.equal(note.kind, 'note');
+  assert.match(String(note.data.text), /before "write a\.txt two/);
+
+  await d.say(id, 'recall');
+  assert.match(last(texts(d.chats.view(id).feed, 'text')), /files are back to how they were before "write a\.txt two.*recall$/s);
+  assert.equal(last(texts(d.chats.view(id).feed, 'you')), 'recall', "the owner's words are shown as they wrote them");
+
+  await d.chats.undo(id, Number(note.data.n));
+  assert.equal(readFileSync(a, 'utf8'), 'two\n');
+  await assert.rejects(d.chats.undo(id, 99), /nothing to go back to/);
+});
+
+test('keep commits to the chat branch, discard puts back, and the agent hears of both', async (t) => {
+  const d = desk(t);
+  const { id, worktree, branch } = await d.begin('write a.txt one\nwrite b.txt two\nwrite c.txt three');
+  await d.chats.keep(id, ['a.txt'], null);
+  assert.equal(sh(worktree!, 'log', '-1', '--format=%s', branch!), 'write a.txt one');
+  await d.chats.discard(id, ['b.txt']);
+  await d.chats.keep(id, null, 'The rest');
+  assert.equal(sh(worktree!, 'log', '-1', '--format=%s', branch!), 'The rest');
+  assert.equal(existsSync(join(worktree!, 'b.txt')), false);
+  assert.equal(sh(worktree!, 'status', '--porcelain'), '');
+  assert.deepEqual(texts(d.chats.view(id).feed, 'note'), ['You kept a.txt.', 'You discarded the changes to b.txt.', 'You kept c.txt.']);
+  await d.say(id, 'recall');
+  assert.match(last(texts(d.chats.view(id).feed, 'text')), /kept \(committed\) a\.txt.*discarded the changes to b\.txt/s);
+  await assert.rejects(d.chats.keep(id, null, null), /nothing to keep/i);
+});
+
+test('while the agent works, its files are its own: no undo, keep, discard or close', async (t) => {
+  const d = desk(t);
+  const { id } = d.chats.create({ project: 'alpha', text: 'write a.txt x\nhang' });
+  await until(() => kinds(d.chats.view(id).feed).includes('edit'));
+  for (const refused of [d.chats.undo(id, 1), d.chats.keep(id, null, null), d.chats.discard(id, null), d.chats.close(id)]) await assert.rejects(refused, /agent is working/);
+  assert.throws(() => d.chats.send(id, { text: 'x', model: 'haiku' }), /agent is working/, 'nor another model in the middle of an answer');
+});
+
+test('a quiet chat gives its memory back, and the next message goes on where it was, with the model asked for', async (t) => {
+  const d = desk(t, { quietMs: 50 });
+  const { id } = await d.begin('say One');
+  await until(() => !alive(d.starts()[0].pid), 'the process to end');
+  assert.equal(d.chats.view(id).chat.state, 'idle');
+  d.chats.send(id, { text: 'recall', model: 'haiku', effort: null });
+  await until(() => last(texts(d.chats.view(id).feed, 'text')) === 'say One | recall');
+  const start = d.starts()[1];
+  assert.equal(start.resumed, true);
+  assert.equal(start.args[start.args.indexOf('--model') + 1], 'haiku');
+});
+
+test('a runner that starts again stops what the last one left, and the chat goes on from there', async (t) => {
+  const d = desk(t);
+  const host = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(import.meta.dirname, 'support/chat-host.ts'), JSON.stringify({ home: d.home, config: d.config, env: { FAKE_CHAT: JSON.stringify({ dir: d.dir }) }, text: 'say One\nhang' })], { stdio: 'inherit' });
+  t.after(() => host.kill('SIGKILL'));
+  const id = 1;
+  const written = join(d.home, 'chats', '1', 'feed.jsonl');
+  await until(() => existsSync(written) && /"kind":"text"/.test(readFileSync(written, 'utf8')), 'its first words');
+  await until(() => existsSync(join(d.home, 'chat-children.json')) && readFileSync(join(d.home, 'chat-children.json'), 'utf8').includes('pid'), 'its process on record');
+  const { pid } = d.starts()[0];
+  // Killed without a word; the agent it had started goes on.
+  host.kill('SIGKILL');
+  await once(host, 'exit');
+  assert.equal(alive(pid), true);
+  const again = d.make();
+  await again.start();
+  assert.equal(alive(pid), false);
+  const { chat } = again.view(id);
+  assert.equal(chat.state, 'stopped');
+  assert.match(chat.detail, /runner started again/i);
+  await d.say(id, 'recall', again);
+  assert.equal(last(texts(again.view(id).feed, 'text')), 'say One\nhang | recall');
+  assert.deepEqual(again.view(id).feed.map((e) => e.seq), again.view(id).feed.map((_, i) => i + 1));
+});
+
+test('a usage limit is said and shared with the tasks; another account goes on with what was asked before', async (t) => {
+  const resetsAt = Math.floor(Date.now() / 1000) + 3600;
+  const d = desk(t, { fake: { resetsAt } });
+  const { id, session_id } = await d.begin('write a.txt one');
+  d.chats.send(id, { text: 'limit' });
+  const chat = await d.state(id, 'limit');
+  assert.equal(chat.limited_until, new Date(resetsAt * 1000).toISOString());
+  assert.equal(d.limited.get('claude2'), resetsAt * 1000);
+  assert.equal(last(d.chats.view(id).feed).data.outcome, 'limit');
+  assert.throws(() => d.chats.send(id, { text: 'again' }), /claude2 .*usage limit/);
+  assert.throws(() => d.chats.create({ project: 'alpha', text: 'x' }), /claude2 .*usage limit/);
+
+  d.chats.send(id, { text: 'recall', account: 'claude' });
+  const on = await d.state(id, 'idle');
+  assert.equal(on.account, 'claude');
+  assert.notEqual(on.session_id, session_id);
+  const said = last(texts(d.chats.view(id).feed, 'text'));
+  assert.match(said, /files hold the work so far.*write a\.txt one.*limit.*recall$/s);
+  assert.equal(last(d.starts()).configDir, null);
+});
+
+test('a session the account no longer has is started anew, with what was asked before', async (t) => {
+  const d = desk(t, { quietMs: 50 });
+  const { id } = await d.begin('say One');
+  await until(() => !alive(d.starts()[0].pid));
+  rmSync(join(d.dir, `session-${join(d.home, 'two').replace(/\W/g, '_')}-${d.starts()[0].session}`));
+  await d.say(id, 'recall');
+  assert.match(last(texts(d.chats.view(id).feed, 'text')), /say One.*recall$/s);
+  assert.equal(last(d.starts()).resumed, false);
+});
+
+test('a CLI that does not answer, ends early or is signed out: the chat says so, and no message is lost', async (t) => {
+  const mute = desk(t, { fake: { mute: true }, startMs: 300 });
+  const { id } = mute.chats.create({ project: 'alpha', text: 'say One' });
+  const failed = await mute.state(id, 'failed');
+  assert.match(failed.detail, /did not answer/);
+  assert.deepEqual(failed.queued.map((q) => q.text), ['say One']);
+
+  const d = desk(t);
+  const chat = await d.begin('say One');
+  d.chats.send(chat.id, { text: 'die' });
+  assert.match((await d.state(chat.id, 'failed')).detail, /Something broke inside/);
+  await d.say(chat.id, 'say Back');
+  assert.equal(last(texts(d.chats.view(chat.id).feed, 'text')), 'Back');
+  d.chats.send(chat.id, { text: 'auth' });
+  assert.match((await d.state(chat.id, 'failed')).detail, /claude2 account is signed out/);
+
+  d.config.drivers.claude2.command = '/nowhere/claude';
+  const none = d.chats.create({ project: 'alpha', text: 'say One' });
+  assert.match((await d.state(none.id, 'failed')).detail, /not installed/);
+});
+
+test("the guard holds in a chat: no push to main and no merge, whatever the owner allowed", async (t) => {
+  const d = desk(t);
+  const before = sh(d.remote, 'rev-parse', 'main');
+  const { id } = await d.begin('write a.txt one');
+  await d.chats.keep(id, null, null);
+  d.chats.send(id, { text: 'run git push origin HEAD:main' });
+  await d.state(id, 'asking');
+  d.chats.answer(id, { question: d.chats.view(id).question!.id, allow: true });
+  await d.state(id, 'idle');
+  assert.equal(sh(d.remote, 'rev-parse', 'main'), before);
+  assert.match(last(texts(d.chats.view(id).feed, 'result')), /push only its own branch.*owner/s);
+  await d.say(id, 'run gh pr merge 3');
+  const said = last(texts(d.chats.view(id).feed, 'result'));
+  assert.match(said, /Merging is the owner's/);
+  assert.doesNotMatch(said, /submit_for_review/, 'a chat has nothing to hand in');
+});
+
+test('a new copy is set up first: the listed files, then the setup command, whose failure is told', async (t) => {
+  const d = desk(t, { repo: { setup_command: 'cat .env > made.txt', copy_files: ['.env', 'missing'] } });
+  writeFileSync(join(d.repo, '.env'), 'KEY=1\n');
+  const { id, worktree } = await d.begin('say One');
+  assert.equal(readFileSync(join(worktree!, 'made.txt'), 'utf8'), 'KEY=1\n');
+  assert.deepEqual(texts(d.chats.view(id).feed, 'note'), ['Copied .env.', 'Ran the setup command: cat .env > made.txt']);
+  await d.say(id, 'say Two');
+  assert.equal(texts(d.chats.view(id).feed, 'note').length, 2, 'once');
+
+  d.config.repos.alpha.setup_command = 'echo no such package; exit 1';
+  const bad = await d.begin('recall');
+  assert.match(last(texts(d.chats.view(bad.id).feed, 'note')), /setup command failed.*no such package/s);
+  assert.match(last(texts(d.chats.view(bad.id).feed, 'text')), /setup command.*failed.*no such package.*recall$/s);
+
+  d.config.repos.alpha.setup_command = 'sleep 30';
+  const slow = d.chats.create({ project: 'alpha', text: 'say One' });
+  await until(() => /sleep 30/.test(d.chats.view(slow.id).chat.detail));
+  assert.deepEqual(await d.chats.halt(slow.id), { text: 'say One', images: [] });
+  await d.state(slow.id, 'stopped');
+});
+
+test('closing removes the copy and the chat; its branch stays and its number is not used again', async (t) => {
+  const d = desk(t);
+  const { id, worktree, branch } = await d.begin('write a.txt one');
+  await d.chats.close(id);
+  assert.equal(existsSync(worktree!), false);
+  assert.deepEqual(d.chats.list(), []);
+  assert.throws(() => d.chats.view(id), /no chat/i);
+  assert.equal(sh(d.repo, 'rev-parse', '--verify', `refs/heads/${branch}`).length, 40);
+  assert.equal(sh(d.repo, 'for-each-ref', 'refs/plandesk'), '');
+  await until(() => !alive(d.starts()[0].pid), 'its process to end');
+  const again = d.make();
+  await again.start();
+  assert.equal(again.create({ project: 'alpha', text: 'say One' }).id, id + 1);
+});
+
+test('pictures go to the agent and stay with the message', async (t) => {
+  const d = desk(t);
+  const png = Buffer.from('not really a picture').toString('base64');
+  const { id } = d.chats.create({ project: 'alpha', text: 'recall', images: [{ media_type: 'image/png', data: png }] });
+  await d.state(id, 'idle');
+  const { feed } = d.chats.view(id);
+  assert.equal(last(texts(feed, 'text')), `recall\n[image/png ${png.length}]`);
+  const [name] = feed[0].data.images as string[];
+  assert.equal(String(d.chats.image(id, name)), 'not really a picture');
+  for (const wrong of ['../chat.json', 'x.png', '']) assert.equal(d.chats.image(id, wrong), null);
+  assert.throws(() => d.chats.send(id, { text: 'x', images: [{ media_type: 'image/svg+xml' as 'image/png', data: png }] }), /PNG, JPEG, GIF or WebP/);
+  assert.throws(() => d.chats.send(id, { text: 'x', images: [{ media_type: 'image/png', data: 'not base64!' }] }), /picture/);
+});
+
+test('what cannot be started is refused at once', (t) => {
+  const d = desk(t);
+  assert.throws(() => d.chats.create({ project: 'beta', text: 'x' }), /No repository for project "beta"/);
+  assert.throws(() => d.chats.create({ project: 'alpha', text: '  ' }), /Write a message/);
+  assert.throws(() => d.chats.create({ project: 'alpha', text: 'x', account: 'gpt' }), /No account "gpt"/);
+  assert.throws(() => d.chats.send(9, { text: 'x' }), /no chat 9/i);
+  mkdirSync(join(d.home, 'chats', '77'), { recursive: true });
+  writeFileSync(join(d.home, 'chats', '77', 'chat.json'), '{broken');
+  assert.doesNotThrow(() => d.make().list());
+  assert.deepEqual(d.starts(), []);
+});

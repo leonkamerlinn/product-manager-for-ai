@@ -4,7 +4,8 @@
 // never written. Nothing here leaves the Mac.
 import { mentionsSecretFile, namesSecretFile } from './secretFiles.ts';
 
-export type FeedKind = 'run' | 'thinking' | 'text' | 'tool' | 'edit' | 'result' | 'gate';
+/** The last four are a chat's: the owner's message, their answer to a question, what Plan desk says, a turn's end. */
+export type FeedKind = 'run' | 'thinking' | 'text' | 'tool' | 'edit' | 'result' | 'gate' | 'you' | 'ask' | 'note' | 'turn';
 
 /** One line of a feed file. `seq` counts from 1 within a run. */
 export interface FeedEntry {
@@ -64,6 +65,19 @@ function summaryOf(name: string, input: Record<string, unknown>): string {
   }
 }
 
+/** What a feed shows of a tool call, and whether the call names a secret file. */
+export function shownSummary(name: string, input: Record<string, unknown>): { summary: string; secret: boolean } {
+  // The whole command and every field that names a path or a pattern: a cut summary could hide the file.
+  const summary = summaryOf(name, input);
+  const named = [summary, ...['file_path', 'path', 'notebook_path', 'glob', 'pattern'].map((k) => str(input[k]))];
+  const secret = named.some((t) => t && namesSecretFile(t));
+  // A call that names a secret file may carry what it writes there (a heredoc, an echo, a tool's
+  // `content`): only its program, or the path it names, is shown. A read's or a search's summary
+  // is its path or pattern, and stays.
+  const path = ['file_path', 'path', 'notebook_path'].map((k) => str(input[k])).find(Boolean) ?? '';
+  return { summary: !secret || PATH_ONLY.has(name) ? summary : `${name === 'Bash' ? summary.trim().split(/\s+/)[0] : path} … (names a secret file: the rest is not shown)`, secret };
+}
+
 /** An edit as a unified diff: what went as `-` lines and what came as `+` lines, within ENTRY_MAX. */
 function editOf(id: string, name: string, input: Record<string, unknown>): Entry {
   const hunks: { old: string[]; new: string[] }[] = [];
@@ -107,17 +121,9 @@ export function entriesOf(event: Record<string, unknown>, state: FeedState): Ent
         const name = str(block.name);
         const input = (typeof block.input === 'object' && block.input !== null ? block.input : {}) as Record<string, unknown>;
         state.tools.set(id, name);
-        // The whole command and every field that names a path or a pattern: a cut summary could hide the file.
-        const summary = summaryOf(name, input);
-        const named = [summary, ...['file_path', 'path', 'notebook_path', 'glob', 'pattern'].map((k) => str(input[k]))];
-        const secret = named.some((t) => t && namesSecretFile(t));
+        const { summary, secret } = shownSummary(name, input);
         if (secret) (state.secret ??= new Set()).add(id);
-        // A call that names a secret file may carry what it writes there (a heredoc, an echo, a tool's
-        // `content`): only its program, or the path it names, is shown. A read's or a search's summary
-        // is its path or pattern, and stays.
-        const path = ['file_path', 'path', 'notebook_path'].map((k) => str(input[k])).find(Boolean) ?? '';
-        const shown = !secret || PATH_ONLY.has(name) ? summary : `${name === 'Bash' ? summary.trim().split(/\s+/)[0] : path} … (names a secret file: the rest is not shown)`;
-        out.push(EDITS.has(name) ? editOf(id, name, input) : { kind: 'tool', data: bounded({ id, name }, 'summary', shown) });
+        out.push(EDITS.has(name) ? editOf(id, name, input) : { kind: 'tool', data: bounded({ id, name }, 'summary', summary) });
       }
     }
   } else if (event.type === 'user') {

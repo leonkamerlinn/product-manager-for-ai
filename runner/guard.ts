@@ -17,7 +17,8 @@ import { fileURLToPath } from 'node:url';
 const GUARD_PATH = fileURLToPath(import.meta.url);
 const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 const ZERO = /^0+$/;
-const HAND_IN = 'Hand the work in with submit_for_review; the owner merges.';
+/** What to do instead. In a chat there is nothing to hand in: the owner has buttons. */
+const HAND_IN = process.env.PLANDESK_CHAT ? 'In a chat, the owner pushes, opens the pull request and merges, with buttons in Plan desk.' : 'Hand the work in with submit_for_review; the owner merges.';
 
 /** A remote's address with the ways of writing it taken out: one repository, one string. A local path is kept as given. */
 export function tidyRemote(url: string): string {

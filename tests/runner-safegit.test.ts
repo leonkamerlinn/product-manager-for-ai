@@ -63,6 +63,17 @@ test('settings that come into force only in the new copy, and those of a reposit
   writeFileSync(join(c.path, 'b.txt'), 'b\n');
   await keepFiles(c.path, ['b.txt'], 'keep');
   await restoreSnapshot(c.path, made);
+  // On record in the copy itself, git would look whether the inner one's files changed: with the inner one's settings.
+  assert.ok((await changedPaths(c.path)).includes('inner/'));
+  await keepFiles(c.path, ['inner/'], 'keep the inner one');
+  // As long as before: only then does git read the file, through the filter, to see whether it changed.
+  writeFileSync(join(inner, 'x.txt'), 'y\n');
+  await changedPaths(c.path);
+  writeFileSync(join(c.path, 'b.txt'), 'c\n');
+  await keepFiles(c.path, ['b.txt'], 'keep');
+  writeFileSync(join(c.path, 'b.txt'), 'd\n');
+  await discardFiles(c.path, ['b.txt']);
+  await restoreSnapshot(c.path, await takeSnapshot(c.path, 'refs/plandesk/chat-1/3'));
   assert.equal(existsSync(mark), false, existsSync(mark) ? readFileSync(mark, 'utf8') : '');
 });
 
