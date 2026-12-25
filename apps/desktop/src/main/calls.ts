@@ -1,0 +1,273 @@
+// What stands behind each call of the bridge.
+import { dialog, shell, type BrowserWindow } from 'electron';
+import { execFile } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir, userInfo } from 'node:os';
+import { basename, dirname, join } from 'node:path';
+import { expandHome, type RunnerConfig } from '../../../../runner/config.ts';
+import { changedPaths } from '../../../../runner/chat/snapshot.ts';
+import { readStatus, isFresh } from '../../../../runner/status.ts';
+import { PROJECT_NAME } from '../../../../runner/projects.ts';
+import type { Chat, ChatView, DeskCalls, Place, RunnerView, Settings } from '../shared/bridge.ts';
+import { files } from './files.ts';
+import { folderOf, type Folder } from './folders.ts';
+import { ownersGit } from './git.ts';
+import type { Previews } from './preview.ts';
+import type { RunnerLink } from './runner.ts';
+import { runFeed, runs } from './runs.ts';
+import { searcher } from './search.ts';
+import type { Terminals } from './terminals.ts';
+import { watchFolder } from './watchFolder.ts';
+
+/** Every call of the bridge; most take their time. */
+type Calls = { [K in keyof DeskCalls]: (...args: Parameters<DeskCalls[K]>) => ReturnType<DeskCalls[K]> | Promise<ReturnType<DeskCalls[K]>> };
+
+/** The runner's LaunchAgent, as in runner/launchd.ts. */
+const LABEL = 'com.plandesk.runner';
+
+const keyOf = (p: Place) => `${p.project}/${p.chat !== undefined ? `chat-${p.chat}` : p.task !== undefined ? `task-${p.task}` : ''}`;
+
+/** A number that goes into an address of the runner's. */
+function id(n: number): number {
+  if (!Number.isInteger(n) || n <= 0) throw new Error('There is no such number.');
+  return n;
+}
+
+/** The folder most of the projects are in, for the next one. */
+function usualFolder(config: RunnerConfig): string {
+  const counts = new Map<string, number>();
+  for (const { path } of Object.values(config.repos)) {
+    const parent = dirname(expandHome(path));
+    counts.set(parent, (counts.get(parent) ?? 0) + 1);
+  }
+  return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? homedir();
+}
+
+export function makeCalls(o: {
+  home: string;
+  rg: string;
+  version: string;
+  canCommand: boolean;
+  /** Throws, in words, when the config file cannot be read. */
+  config: () => RunnerConfig;
+  server: () => string;
+  link: RunnerLink;
+  shells: Terminals;
+  apps: Previews;
+  window: () => BrowserWindow | null;
+  onFiles: (place: Place) => void;
+  openOutside: (url: string) => void;
+  signIn: () => void;
+  signOut: () => Promise<void>;
+  unsaved: (names: string[]) => void;
+}): Calls {
+  const { home, link, shells, apps } = o;
+  const git = ownersGit({});
+  const find = searcher(o.rg);
+  let searching: AbortController | null = null;
+  let watched: { key: string; stop: () => void } | null = null;
+
+  function folder(place: Place): Folder {
+    const found = folderOf(home, o.config(), place);
+    if (!found) throw new Error(`The runner on this Mac does not serve ${place.project}.`);
+    if (!existsSync(found.path)) throw new Error(`${found.path} is not there. Put the folder back, or remove the project in Settings.`);
+    return found;
+  }
+  const here = (place: Place) => files(folder(place).path);
+  /** The place whose folder it really is: a chat without a copy shares the project's own. */
+  const key = (place: Place) => keyOf(folder(place).place);
+  const last = (lines: string[]) => lines.at(-1) ?? 'Done.';
+  const first = (lines: string[]) => lines[0] ?? 'Done.';
+
+  async function chooseFolder(title: string, message: string, button: string): Promise<string | null> {
+    const options = { title, message, buttonLabel: button, properties: ['openDirectory' as const, 'createDirectory' as const] };
+    const win = o.window();
+    const { canceled, filePaths } = await (win?.isVisible() ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options));
+    return canceled ? null : (filePaths[0] ?? null);
+  }
+
+  /** The description goes to the runner in a file: any length, any characters, never on a command line. */
+  async function withFile<T>(text: string, use: (path: string) => Promise<T>): Promise<T> {
+    const dir = mkdtempSync(join(tmpdir(), 'plandesk-'));
+    try {
+      const path = join(dir, 'description.txt');
+      writeFileSync(path, text, { mode: 0o600 });
+      return await use(path);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  return {
+    about: () => ({ server: o.server(), home, version: o.version, canCommand: o.canCommand }),
+    openLink: o.openOutside,
+    signIn: o.signIn,
+    signOut: o.signOut,
+    badge: async (count) => {
+      const { app } = await import('electron');
+      app.dock?.setBadge(count > 0 ? String(count) : '');
+    },
+    unsaved: o.unsaved,
+    freeSpace: () => {
+      const disk = statfsSync(existsSync(home) ? home : homedir());
+      return disk.bavail * disk.bsize;
+    },
+
+    async runner(): Promise<RunnerView> {
+      const state = link.state();
+      const { repos, drivers, default_profile } = o.config();
+      const ours = { projects: Object.keys(repos), accounts: Object.keys(drivers), usual_account: default_profile };
+      if (state === 'up') {
+        const { runner, chats, stopped } = await link.call<{ runner: RunnerView['status']; chats: Chat[]; stopped: number[] }>('GET', '/state');
+        return { link: 'up', status: runner, chats, stopped, ...ours };
+      }
+      const status = readStatus(home);
+      return { link: state, status: isFresh(status, Date.now()) ? status : null, chats: [], stopped: [], ...ours };
+    },
+    sync: () => void link.call('POST', '/sync').catch(() => {}),
+    stopRun: (task) => link.call('POST', `/runs/${id(task)}/stop`),
+    startRun: (task) => link.call('POST', `/runs/${id(task)}/start`),
+    runs: () => runs(home, new Set(readStatus(home)?.running.map((r) => r.task_id) ?? [])),
+    runFeed: (task, name, after) => runFeed(home, task, name, after),
+
+    chat: (n) => link.call<ChatView>('GET', `/chats/${id(n)}`),
+    createChat: (what) => link.call<Chat>('POST', '/chats', what),
+    sendMessage: (n, what) => link.call<Chat>('POST', `/chats/${id(n)}/messages`, what),
+    haltChat: async (n) => (await link.call<{ back: ReturnType<DeskCalls['haltChat']> }>('POST', `/chats/${id(n)}/stop`)).back,
+    answerChat: (n, what) => link.call('POST', `/chats/${id(n)}/answer`, what),
+    undoChat: (n, message) => link.call('POST', `/chats/${id(n)}/undo`, { n: message }),
+    async drafts(ids) {
+      const found: Record<number, number> = {};
+      const { chats } = await link.call<{ chats: Chat[] }>('GET', '/state');
+      for (const chat of chats) {
+        if (!ids.includes(chat.id) || !chat.worktree) continue;
+        found[chat.id] = await changedPaths(folder({ project: chat.project, chat: chat.id }).path).then((p) => p.length, () => 0);
+      }
+      return found;
+    },
+    keepChanges: (n, paths) => link.call('POST', `/chats/${id(n)}/keep`, { paths }),
+    discardChanges: (n, paths) => link.call('POST', `/chats/${id(n)}/discard`, { paths }),
+    async closeChat(n) {
+      const chat = (await link.call<ChatView>('GET', `/chats/${id(n)}`)).chat;
+      const place = keyOf({ project: chat.project, chat: n });
+      // What runs in the copy goes before the copy does.
+      for (const t of shells.of(place)) shells.close(t);
+      await apps.stop(place);
+      if (watched?.key === place) {
+        watched.stop();
+        watched = null;
+      }
+      await link.call('POST', `/chats/${n}/close`);
+    },
+    async chatImage(n, name) {
+      if (!/^[A-Za-z0-9.-]+$/.test(name)) throw new Error('There is no such picture.');
+      const { type, data } = await link.bytes(`/chats/${id(n)}/images/${name}`);
+      return `data:${type};base64,${data.toString('base64')}`;
+    },
+
+    settings: () => link.call<Settings>('GET', '/settings').catch(async (e: Error) => {
+      // Without the runner the settings are still there to read and to put right.
+      if (!o.canCommand) throw e;
+      return JSON.parse((await link.command(['config'])).join('\n')) as Settings;
+    }),
+    async changeSettings(patch) {
+      if (link.state() === 'up') return link.call<Settings>('PATCH', '/settings', patch);
+      await link.command(['set', '--json', JSON.stringify(patch)]);
+      return JSON.parse((await link.command(['config'])).join('\n')) as Settings;
+    },
+    startsAtLogin: () => new Promise((done) => execFile('/bin/launchctl', ['print', `gui/${userInfo().uid}/${LABEL}`], (error) => done(!error))),
+    setStartsAtLogin: async (on) => {
+      await link.command([on ? 'install' : 'uninstall']);
+      return on ? 'The runner starts at login, and runs now.' : 'The runner no longer starts at login.';
+    },
+    signInRunner: async () => last(await link.command(['login'])),
+    async addRepository() {
+      const path = await chooseFolder('Add repository', 'Choose a git repository. The runner then does the tasks of its Plan desk project on this Mac.', 'Add');
+      return path === null ? null : first(await link.command(['add', path]));
+    },
+    removeRepository: async (project) => {
+      if (!Object.hasOwn(o.config().repos, project)) throw new Error(`The runner does not serve ${project}.`);
+      return first(await link.command(['remove', project]));
+    },
+    projectsFolder: () => usualFolder(o.config()),
+    async chooseFolder() {
+      const path = await chooseFolder('Where the project goes', 'Choose the folder that the new project’s folder goes in.', 'Choose');
+      // A folder that is a project itself has the new one beside it, not inside.
+      return path && existsSync(join(path, '.git')) ? dirname(path) : path;
+    },
+    suggestNames: (description) =>
+      withFile(description, async (file) => {
+        const said = (await link.command(['names', '--description', file])).reverse().find((l) => l.startsWith('{'));
+        const names = said ? (JSON.parse(said) as { names: string[] }).names : [];
+        if (!names.length) throw new Error('Claude suggested no names. Try again, or type one.');
+        return names;
+      }),
+    async newProject({ folder: parent, name, description }) {
+      if (!PROJECT_NAME.test(name) || basename(name) !== name) throw new Error('A name has letters, digits, dots, dashes or underscores (100 at most), and starts with a letter or digit.');
+      const path = join(expandHome(parent), name);
+      if (!description.trim()) return first(await link.command(['new', path]));
+      return withFile(description, async (file) => first(await link.command(['new', path, '--description', file])));
+    },
+
+    async folder(place) {
+      const found = folderOf(home, o.config(), place);
+      if (!found || !existsSync(found.path)) return null;
+      const branch = await new Promise<string | null>((done) => execFile('git', ['symbolic-ref', '--quiet', '--short', 'HEAD'], { cwd: found.path }, (error, out) => done(error ? null : out.trim())));
+      return { place: found.place, path: found.path, branch };
+    },
+    watch(place) {
+      const next = place ? key(place) : null;
+      if (next === (watched?.key ?? null)) return;
+      watched?.stop();
+      watched = null;
+      if (place && next) {
+        const at = folder(place);
+        watched = { key: next, stop: watchFolder(at.path, () => o.onFiles(at.place)) };
+      }
+    },
+    list: (place, dir) => here(place).list(dir),
+    read: (place, path) => here(place).read(path),
+    write: (place, path, text, stamp) => here(place).write(path, text, stamp),
+    rename: (place, from, to) => here(place).rename(from, to),
+    trash: (place, path) => shell.trashItem(here(place).itself(path)),
+    showInFinder: (place, path) => shell.showItemInFolder(path ? here(place).itself(path) : folder(place).path),
+    allFiles: (place) => find.files(folder(place).path),
+    async search(place, words, options) {
+      searching?.abort();
+      const mine = (searching = new AbortController());
+      try {
+        return await find.search(folder(place).path, words, options, mine.signal);
+      } catch (e) {
+        if (mine.signal.aborted) return null;
+        throw e;
+      }
+    },
+
+    changes: (place) => git.changes(folder(place)),
+    pair: (place, path) => git.pair(folder(place), path),
+    delivery: (place) => git.delivery(folder(place)),
+    pullRequest: (place) => git.pullRequestOf(folder(place)),
+    openPullRequest: (place, what) => git.openPullRequest(folder(place), what),
+    mergeIntoMain: (place, title) => git.mergeIntoMain(folder(place), title),
+
+    terminals: (place) => shells.of(key(place)),
+    openTerminal: (place, columns, rows) => shells.open(key(place), folder(place).path, columns, rows),
+    terminalOutput: (n) => shells.output(n),
+    typeTerminal: (n, text) => shells.type(n, text),
+    sizeTerminal: (n, columns, rows) => shells.size(n, columns, rows),
+    closeTerminal: (n) => shells.close(n),
+
+    preview: (place) => apps.state(key(place), o.config().repos[place.project]?.dev_command ?? null),
+    startPreview(place) {
+      const command = o.config().repos[place.project]?.dev_command;
+      if (!command) throw new Error(`Set the command that starts ${place.project} in Settings first.`);
+      const at = folder(place);
+      apps.start(key(place), at.place, command, at.path);
+    },
+    stopPreview: (place) => apps.stop(key(place)),
+    showPreview: (place, at) => apps.show(key(place), at),
+    reloadPreview: (place) => apps.reload(key(place)),
+    goPreview: (place, address) => apps.go(key(place), address),
+    previewPicture: (place) => apps.picture(key(place)),
+  };
+}

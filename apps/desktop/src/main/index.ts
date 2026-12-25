@@ -1,0 +1,251 @@
+// The desktop app's main process. It signs in to Plan desk, talks to the runner, and does with the
+// owner's rights what the page asks for by name (shared/bridge.ts).
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, protocol } from 'electron';
+import { join } from 'node:path';
+import { loadConfig, watchConfig, type RunnerConfig } from '../../../../runner/config.ts';
+import type { DeskEvent, MenuAction, RunnerView } from '../shared/bridge.ts';
+import { makeCalls } from './calls.ts';
+import { appMenu, menuBar } from './menus.ts';
+import { previews } from './preview.ts';
+import { runnerLink } from './runner.ts';
+import { newsOf } from './summary.ts';
+import { terminals } from './terminals.ts';
+import { where } from './where.ts';
+import { isPage, mainWindow, openOutside, servePage, serverSession, signInWindow } from './window.ts';
+
+app.setName('Plan desk');
+// The tests' app keeps its own things.
+if (process.env.PLANDESK_DESKTOP_DATA) app.setPath('userData', process.env.PLANDESK_DESKTOP_DATA);
+protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
+
+if (app.requestSingleInstanceLock()) void app.whenReady().then(start);
+else app.quit();
+
+function start(): void {
+  const { home, program, rg } = where({ packaged: app.isPackaged, resources: process.resourcesPath, app: app.getAppPath() });
+  const here = import.meta.dirname;
+
+  let config: RunnerConfig;
+  let wrong: string | null = null;
+  try {
+    config = loadConfig(home);
+  } catch (e) {
+    wrong = (e as Error).message;
+    config = { ...loadConfig(join(home, 'nothing')), repos: {} };
+  }
+  watchConfig(
+    home,
+    (good) => {
+      config = good;
+      wrong = null;
+      void look();
+      send({ type: 'state' });
+    },
+    (message) => (wrong = message),
+    wrong ? undefined : config,
+  );
+
+  let win: BrowserWindow | null = null;
+  let signIn: BrowserWindow | null = null;
+  /** The owner closed the sign-in window: it comes back when they ask for it. */
+  let declined = false;
+  let quitting = false;
+  let unsaved: string[] = [];
+  let view: RunnerView = { link: 'down', status: null, chats: [], stopped: [], projects: [], accounts: [], usual_account: '' };
+  let seen: RunnerView | null = null;
+
+  const send = (event: DeskEvent) => {
+    if (win && !win.isDestroyed()) win.webContents.send('desk', event);
+  };
+
+  function open(to?: string): void {
+    void app.dock?.show();
+    if (!win) {
+      win = mainWindow({ preload: join(here, '../preload/index.cjs'), boundsFile: join(app.getPath('userData'), 'window.json'), server: () => config.server });
+      win.on('close', (event) => {
+        if (quitting) return;
+        // The agents go on, and so does what is typed here. The icon in the menu bar opens it again.
+        event.preventDefault();
+        win?.hide();
+        app.dock?.hide();
+      });
+      win.on('closed', () => (win = null));
+      const page = win.webContents;
+      if (to) page.once('did-finish-load', () => send({ type: 'go', to }));
+      return;
+    }
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    if (to) send({ type: 'go', to });
+  }
+
+  function askToSignIn(asked: boolean): void {
+    if (asked) declined = false;
+    if (signIn) return signIn.focus();
+    if (declined) return;
+    let inside = false;
+    signIn = signInWindow(config.server, win, () => {
+      inside = true;
+      send({ type: 'signed-in' });
+    });
+    signIn.on('closed', () => {
+      signIn = null;
+      declined = !inside;
+    });
+  }
+
+  servePage(join(here, '../renderer'), {
+    server: () => config.server,
+    fetch: (url, init) => serverSession().fetch(url, { ...init, credentials: 'include', bypassCustomProtocolHandlers: true }),
+    onSignedOut: () => {
+      send({ type: 'signed-out' });
+      askToSignIn(false);
+    },
+  });
+
+  const link = runnerLink({
+    home,
+    program,
+    onLink: (l) => {
+      void look();
+      send({ type: 'link', link: l });
+    },
+    onEvent: (e) => {
+      if (e.type !== 'delta' && e.type !== 'entry') void look();
+      send(e);
+    },
+  });
+  const shells = terminals({ onText: (id, text) => send({ type: 'terminal', id, text }), onEnd: (id) => send({ type: 'terminal-end', id }) });
+  const apps = previews(() => win, (place, preview) => send({ type: 'preview', place, preview }));
+
+  const calls = makeCalls({
+    home,
+    rg,
+    version: app.getVersion(),
+    canCommand: program !== null,
+    config: () => {
+      if (wrong) throw new Error(wrong);
+      return config;
+    },
+    server: () => config.server,
+    link,
+    shells,
+    apps,
+    window: () => win,
+    onFiles: (place) => send({ type: 'files', place }),
+    openOutside,
+    signIn: () => askToSignIn(true),
+    signOut: async () => {
+      await serverSession().fetch(new URL('/logout', config.server).href, { method: 'POST', credentials: 'include' }).catch(() => {});
+      await serverSession().clearStorageData();
+      send({ type: 'signed-out' });
+    },
+    unsaved: (names) => (unsaved = names),
+  });
+
+  ipcMain.handle('desk', async (event, name: string, args: unknown[]) => {
+    // Only the window's own page, and only a call that has a name here.
+    if (!isPage(win, event.sender, event.senderFrame?.url) || !Object.hasOwn(calls, name)) return { ok: false, message: 'Refused.' };
+    try {
+      return { ok: true, value: await (calls as unknown as Record<string, (...a: unknown[]) => unknown>)[name](...args) };
+    } catch (e) {
+      return { ok: false, message: (e as Error).message };
+    }
+  });
+
+  const act = (action: MenuAction) => {
+    if (action === 'close-tab' && signIn?.isFocused()) return signIn.close();
+    open();
+    send({ type: 'menu', action });
+  };
+  const openDesk = () => openOutside(config.server);
+  const quit = () => app.quit();
+  appMenu({ act, openDesk, quit });
+
+  let atLogin = false;
+  const command = async (saying: string, what: () => unknown) => {
+    bar.say(saying);
+    try {
+      bar.say(String((await what()) ?? '') || null);
+    } catch (e) {
+      bar.say((e as Error).message);
+    }
+    void look();
+  };
+  const bar = menuBar({
+    icon: join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'resources'), 'trayTemplate.png'),
+    view: () => view,
+    settings: () => (wrong ? null : { paused: config.paused, most: config.max_active_tasks }),
+    startsAtLogin: () => atLogin,
+    canCommand: () => program !== null,
+    open,
+    openDesk,
+    signIn: () => void command('Signing in: finish it in the browser that opens.', () => calls.signInRunner()),
+    addRepository: () => void command('Adding a repository…', () => calls.addRepository()),
+    change: (patch) => void command('Saving…', async () => void (await calls.changeSettings(patch))),
+    setStartsAtLogin: (on) => void command(on ? 'Starting the runner…' : 'Stopping the runner…', () => calls.setStartsAtLogin(on)),
+    quit,
+  });
+
+  /** Looks at the runner, for the menu bar and the notifications. Changes that come together are one look. */
+  let looking: Promise<void> | null = null;
+  let again = false;
+  async function look(): Promise<void> {
+    again = true;
+    looking ??= (async () => {
+      while (again) {
+        again = false;
+        view = await Promise.resolve(calls.runner()).catch(() => view);
+        atLogin = await Promise.resolve(calls.startsAtLogin()).catch(() => false);
+        // While its line is down nothing is known of the chats.
+        if (view.link === 'up') {
+          for (const n of newsOf(seen, view)) tell(n.title, n.body, n.to);
+          seen = view;
+        }
+        bar.update();
+      }
+      looking = null;
+    })();
+    return looking;
+  }
+  function tell(title: string, body: string, to: string): void {
+    // It is in front of them.
+    if (win?.isFocused() || !Notification.isSupported()) return;
+    const note = new Notification({ title, body });
+    note.on('click', () => open(to));
+    note.show();
+  }
+
+  link.follow();
+  void look();
+  // How long a task has been running, and a runner that went without a word.
+  setInterval(() => void look(), 30_000);
+  nativeTheme.on('updated', () => win?.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#17191b' : '#eff1f3'));
+
+  app.on('second-instance', () => open());
+  app.on('activate', () => open());
+  app.on('window-all-closed', () => {
+    // It stays in the menu bar.
+  });
+  let ended = false;
+  app.on('before-quit', (event) => {
+    if (ended) return;
+    event.preventDefault();
+    if (quitting) return;
+    if (unsaved.length) {
+      const list = unsaved.slice(0, 5).join(', ');
+      const choice = dialog.showMessageBoxSync({ type: 'warning', message: `Not saved: ${list}`, detail: 'Quitting now loses what you typed there.', buttons: ['Go back', 'Quit without saving'], defaultId: 0, cancelId: 0 });
+      if (choice === 0) return open();
+    }
+    quitting = true;
+    link.close();
+    shells.closeAll();
+    void apps.closeAll().then(() => {
+      ended = true;
+      app.quit();
+    });
+  });
+
+  open();
+}
