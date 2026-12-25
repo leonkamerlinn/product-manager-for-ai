@@ -168,3 +168,12 @@ test('the tool servers of an account: a list from the command line, empty for Pl
   assert.equal('mcp_servers' in back.config.drivers.claude, false);
   assert.deepEqual(keys(back), ['drivers.claude.mcp_servers']);
 });
+
+test('how a new copy is set up, from the command line and back', () => {
+  assert.equal(set('repos.shop.setup_command', 'npm ci').config.repos.shop.setup_command, 'npm ci');
+  assert.equal(set('repos.my.shop.dev_command', 'npm run dev').config.repos['my.shop'].dev_command, 'npm run dev');
+  const listed = set('repos.shop.copy_files', '.env, config/local.json');
+  assert.deepEqual(listed.config.repos.shop.copy_files, ['.env', 'config/local.json']);
+  assert.equal('copy_files' in set('repos.shop.copy_files', null, listed.config).config.repos.shop, false);
+  assert.throws(() => set('repos.shop.copy_files', '../secrets'), /inside the repository/);
+});

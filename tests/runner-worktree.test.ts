@@ -1,9 +1,9 @@
 // One worktree per task, on the task's own branch, cut from the newest default branch.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { baseRef, branchFor, deliveryOf, ensureWorktree, slug, worktreePath, worktreeTaskIds } from '../runner/worktree.ts';
+import { baseRef, branchFor, copyInto, deliveryOf, ensureChatWorktree, ensureWorktree, removeChatWorktree, slug, worktreePath, worktreeTaskIds } from '../runner/worktree.ts';
 import { commit, isolateGit, makeRepo, makeRepoWithRemote, pushFromElsewhere, sh, tmp } from './support/git.ts';
 
 isolateGit();
@@ -178,4 +178,61 @@ test('a worktree with nothing on record (made by an earlier runner): its own bra
   sh(made.path, 'switch', '-q', 'main');
   sh(repo, 'branch', '-q', '-D', 'pm/12-add-csv-export');
   await assert.rejects(ask(home, repo), /is on "main", and the runner has no record of the branch it made it for/);
+});
+
+const chat = (home: string, repoPath: string, more: Partial<Parameters<typeof ensureChatWorktree>[0]> = {}) =>
+  ensureChatWorktree({ home, project: 'alpha', repoPath, chatId: 7, title: 'Login page loops', branch: null, ...more });
+
+test("a chat has a copy of its own, cut from the remote's newest default branch, that no tidying up of tasks touches", async () => {
+  const { repo, remote } = makeRepoWithRemote();
+  const home = tmp('home');
+  const newest = pushFromElsewhere(remote, 'main', 'newer.txt');
+  const c = await chat(home, repo);
+  assert.deepEqual(c, { path: join(home, 'worktrees', 'alpha', 'chat-7'), branch: 'pm/chat-7-login-page-loops', base: 'origin/main', created: true });
+  assert.equal(sh(c.path, 'rev-parse', 'HEAD'), newest);
+  assert.throws(() => sh(c.path, 'rev-parse', '--abbrev-ref', '@{upstream}'));
+  assert.deepEqual(worktreeTaskIds(home, 'alpha'), []);
+
+  // The same folder again, whatever the title is by now.
+  assert.deepEqual(await chat(home, repo, { branch: c.branch, title: 'Another title' }), { ...c, created: false });
+  // Its folder removed by hand: made again, on the branch with the work.
+  const mine = commit(c.path, 'work.txt', 'work\n');
+  rmSync(c.path, { recursive: true });
+  const again = await chat(home, repo, { branch: c.branch });
+  assert.equal(again.created, true);
+  assert.equal(sh(again.path, 'rev-parse', 'HEAD'), mine);
+
+  // A branch of that name from an earlier life of the runner's folder is not taken over.
+  const other = await chat(tmp('home'), repo);
+  assert.equal(other.branch, 'pm/chat-7-login-page-loops-2');
+});
+
+test("a chat's copy goes, with whatever is in it, and its branch stays", async () => {
+  const { repo } = makeRepoWithRemote();
+  const home = tmp('home');
+  const c = await chat(home, repo);
+  writeFileSync(join(c.path, 'not-committed.txt'), 'x');
+  await removeChatWorktree({ home, project: 'alpha', repoPath: repo, chatId: 7 });
+  assert.equal(existsSync(c.path), false);
+  assert.equal(sh(repo, 'rev-parse', '--verify', '--quiet', `refs/heads/${c.branch}`).length, 40);
+  // Nothing there: nothing to do.
+  await removeChatWorktree({ home, project: 'alpha', repoPath: repo, chatId: 7 });
+});
+
+test('the files a copy gets: those that are there and in the repository, never over one that is there already', () => {
+  const from = tmp('from');
+  const to = tmp('to');
+  const outside = join(tmp('outside'), 'secret');
+  writeFileSync(outside, 'secret');
+  writeFileSync(join(from, '.env'), 'A=1');
+  mkdirSync(join(from, 'config'));
+  writeFileSync(join(from, 'config', 'local.json'), '{}');
+  writeFileSync(join(from, 'there.txt'), 'theirs');
+  writeFileSync(join(to, 'there.txt'), 'mine');
+  symlinkSync(outside, join(from, 'link'));
+  symlinkSync(join(outside, '..'), join(from, 'dir'));
+  assert.deepEqual(copyInto({ from, to, files: ['.env', 'config/local.json', 'missing', 'link', 'dir/secret', 'there.txt', 'config'] }), ['.env', 'config/local.json']);
+  assert.equal(readFileSync(join(to, '.env'), 'utf8'), 'A=1');
+  assert.equal(readFileSync(join(to, 'there.txt'), 'utf8'), 'mine');
+  assert.equal(existsSync(join(to, 'link')), false);
 });

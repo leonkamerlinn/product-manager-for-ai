@@ -31,6 +31,12 @@ export interface RepoConfig {
   test_command?: string;
   /** `pr`: push and open a pull request. `branch`: nothing is pushed. Left out: by the repository's remote. */
   deliver?: 'pr' | 'branch';
+  /** Run once in a chat's new copy of the repository, such as `npm ci`. */
+  setup_command?: string;
+  /** Starts the project's app, for the desktop editor's preview. */
+  dev_command?: string;
+  /** Files git ignores (such as `.env`) that a chat's new copy gets too. None unless listed: an agent can read them there. */
+  copy_files?: string[];
 }
 
 export interface RunnerConfig {
@@ -69,10 +75,20 @@ const driver = z.looseObject({
     .optional(),
 });
 
+/** A file of the repository, by its path in it. Never git's own folder: what is in it decides what git runs. */
+const inside = (path: string) => {
+  const parts = path.split('/');
+  return !path.startsWith('/') && !path.startsWith('~') && !path.includes('\\') && !path.includes('\0') && parts.every((p) => p !== '' && p !== '.' && p !== '..') && parts[0].toLowerCase() !== '.git';
+};
+const FILES = 'must be a list of files, each by its path inside the repository.';
+
 const repo = z.looseObject({
   path: text('must be the folder of a git repository.'),
   test_command: text('must be a command, or left out.').optional(),
   deliver: z.enum(['pr', 'branch'], 'must be pr or branch.').optional(),
+  setup_command: text('must be a command, or left out.').optional(),
+  dev_command: text('must be a command, or left out.').optional(),
+  copy_files: z.array(z.string(FILES).trim().refine(inside, FILES), FILES).max(50, 'must name 50 files at most.').optional(),
 });
 
 const MAX = 'must be a whole number from 1 to 64.';

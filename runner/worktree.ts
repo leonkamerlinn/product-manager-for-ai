@@ -1,8 +1,8 @@
 // A git worktree for each task: its own folder under the runner's home and its own branch, so an
 // agent never works in the user's checkout, and two agents never work in one folder.
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
 import { withRepoLock } from './lock.ts';
 
 /** Well under the ten minutes after which a repository's lock is taken over. */
@@ -65,9 +65,16 @@ export function branchFor(taskId: number, title: string): string {
   return s ? `pm/${taskId}-${s}` : `pm/${taskId}`;
 }
 
+/** Where the copies of a project's repository are. */
+const copiesOf = (home: string, project: string) => join(home, 'worktrees', project.replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '_') || '_');
+
 export function worktreePath(home: string, project: string, taskId: number): string {
-  const folder = project.replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '_') || '_';
-  return join(home, 'worktrees', folder, `task-${taskId}`);
+  return join(copiesOf(home, project), `task-${taskId}`);
+}
+
+/** A chat's copy. Named unlike a task's, so tidying up after tasks never touches it. */
+export function chatWorktreePath(home: string, project: string, chatId: number): string {
+  return join(copiesOf(home, project), `chat-${chatId}`);
 }
 
 /**
@@ -225,6 +232,75 @@ export function worktreeTaskIds(home: string, project: string): number[] {
   } catch {
     return [];
   }
+}
+
+export interface ChatWorktreeRequest {
+  home: string;
+  project: string;
+  repoPath: string;
+  chatId: number;
+  title: string;
+  /** The branch the chat already has; null for a new chat. */
+  branch: string | null;
+}
+
+/**
+ * A chat's own copy of the repository: made from the default branch as the remote has it now, on a
+ * branch of its own (`pm/chat-<id>-<slug>`) with no upstream. A copy whose folder is gone is made
+ * again on the chat's branch.
+ */
+export async function ensureChatWorktree(req: ChatWorktreeRequest): Promise<{ path: string; branch: string; base: string; created: boolean }> {
+  const { home, repoPath, chatId } = req;
+  const path = chatWorktreePath(home, req.project, chatId);
+  return withRepoLock(home, repoPath, async () => {
+    await git(repoPath, ['worktree', 'prune']);
+    const there = existsSync(path) && (await worktrees(repoPath)).some((t) => t.path === real(path));
+    if (there && req.branch) return { path, branch: req.branch, base: await baseRef(repoPath), created: false };
+    mkdirSync(dirname(path), { recursive: true });
+    if (await hasOrigin(repoPath)) await git(repoPath, ['fetch', '--quiet', 'origin'], { timeoutMs: FETCH_TIMEOUT_MS });
+    const base = await baseRef(repoPath);
+    if (req.branch && (await refExists(repoPath, `refs/heads/${req.branch}`))) {
+      await git(repoPath, ['worktree', 'add', '--quiet', path, req.branch]);
+      return { path, branch: req.branch, base, created: true };
+    }
+    const s = slug(req.title);
+    const wanted = s ? `pm/chat-${chatId}-${s}` : `pm/chat-${chatId}`;
+    let branch = wanted;
+    for (let n = 2; await refExists(repoPath, `refs/heads/${branch}`); n++) branch = `${wanted}-${n}`;
+    await git(repoPath, ['worktree', 'add', '--quiet', '--no-track', '-b', branch, path, base]);
+    return { path, branch, base, created: true };
+  });
+}
+
+/** Removes a chat's copy, whatever is in it: the caller has asked the owner. The branch, with all that was kept, stays. */
+export async function removeChatWorktree(req: Pick<ChatWorktreeRequest, 'home' | 'project' | 'repoPath' | 'chatId'>): Promise<void> {
+  const path = chatWorktreePath(req.home, req.project, req.chatId);
+  await withRepoLock(req.home, req.repoPath, async () => {
+    if (existsSync(path)) await git(req.repoPath, ['worktree', 'remove', '--force', path]);
+    await git(req.repoPath, ['worktree', 'prune']);
+  });
+}
+
+/**
+ * Copies files that git ignores into a new copy: the listed ones that are plain files of the
+ * repository itself (a link may lead anywhere) and are not in the copy already. Gives those copied.
+ */
+export function copyInto(o: { from: string; to: string; files: string[] }): string[] {
+  const root = real(o.from);
+  return o.files.filter((file) => {
+    const source = join(o.from, file);
+    try {
+      if (real(source) !== join(root, file) || !statSync(source).isFile()) return false;
+      const target = join(o.to, file);
+      mkdirSync(dirname(target), { recursive: true });
+      if (!`${real(dirname(target))}${sep}`.startsWith(`${real(o.to)}${sep}`)) return false;
+      copyFileSync(source, target, constants.COPYFILE_EXCL);
+      return true;
+    } catch {
+      // not there, or in the copy already
+      return false;
+    }
+  });
 }
 
 export type PrState = 'merged' | 'closed' | 'open' | 'unknown';

@@ -215,3 +215,15 @@ test('an account may list the tool servers its runs load', () => {
     assert.throws(() => loadConfig(bad), /drivers\.claude\.mcp_servers/, JSON.stringify(wrong).slice(0, 40));
   }
 });
+
+test('a repository may say how a new copy is set up, how its app is started, and which ignored files a copy gets', () => {
+  const repo = (more: object) => checkConfig({ repos: { shop: { path: '/code/shop', ...more } } }).repos.shop;
+  const full = { setup_command: 'npm ci', dev_command: 'npm run dev', copy_files: ['.env', 'config/local.json'] };
+  assert.deepEqual(repo(full), { path: '/code/shop', ...full });
+  assert.deepEqual(repo({}), { path: '/code/shop' }, 'none of them unless asked for');
+  // Only files of the repository itself: a copy must not become a way to hand an agent something else.
+  for (const wrong of ['../other/.env', '/etc/passwd', 'a/../../b', '~/x', '.', '.git/config', '']) {
+    assert.throws(() => repo({ copy_files: [wrong] }), /copy_files.*(inside the repository|must)/, JSON.stringify(wrong));
+  }
+  assert.throws(() => repo({ copy_files: Array.from({ length: 51 }, (_, i) => `f${i}`) }), /50/);
+});

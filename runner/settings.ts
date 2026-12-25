@@ -19,7 +19,7 @@ const TOP = ['server', 'max_active_tasks', 'default_profile', 'paused', 'run_tim
 /** The settings of one account and of one repository. A repository's `path` is not among them. */
 const FIELDS = {
   drivers: ['command', 'config_dir', 'permission_mode', 'mcp_server', 'strict_mcp', 'mcp_servers'],
-  repos: ['test_command', 'deliver'],
+  repos: ['test_command', 'deliver', 'setup_command', 'dev_command', 'copy_files'],
 };
 type Group = keyof typeof FIELDS;
 const KIND: Record<Group, string> = { drivers: 'account', repos: 'repository' };
@@ -49,7 +49,7 @@ function read(field: string, value: string | null): unknown {
   if (NUMBERS.includes(field) && /^-?\d+$/.test(value)) return Number(value);
   if (SWITCHES.includes(field) && (value === 'true' || value === 'false')) return value === 'true';
   // A list of names, separated by commas; nothing for Plan desk's own server only.
-  if (field === 'mcp_servers') return value.split(',').map((name) => name.trim()).filter(Boolean);
+  if (field === 'mcp_servers' || field === 'copy_files') return value.split(',').map((name) => name.trim()).filter(Boolean);
   return value;
 }
 
