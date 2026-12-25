@@ -144,6 +144,8 @@ Both apps can run side by side. `apps/macos` is removed only when the owner says
 **The window**
 - ⌘W closes the file on top, or else hides the window. ⌘R reloads the preview; the window's own page is never reloaded, except after it broke down. Cost: habits from other editors.
 - Buttons under a list that moved, or in a new question, do nothing for 0.6 s. Cost: a very quick owner clicks twice.
+- The terminal, the editor, the search field and the preview take the keyboard only when the owner turns to them, not when they come up beside a chat. Cost: coming back to a chat, one click or ⌘3 before typing in its terminal again.
+- A conversation stays at its end until the owner scrolls up or opens an output to read. Cost: after reading, scroll down to follow again; the list on the left says when an agent asks.
 - While the runner is down, chats are read from its folder and shown as stopped. Cost: their last state shows once it is back.
 - A task without a copy shows the owner's own folder in Files. The owner's own folder lists uncommitted changes, which are committed in the terminal. Cost: no commit button there.
 - TypeScript's type errors are off in the editor: a file is checked alone there and would show false ones. Cost: syntax errors only.
@@ -168,3 +170,4 @@ Both apps can run side by side. `apps/macos` is removed only when the owner says
 - A file with mixed line endings gets one kind of them when it is saved.
 - A save writes the file in place: a full disk or a power failure in that instant can cut it short. A chat's line cut that way swallows the next.
 - In a narrow window a note can be hidden under the preview.
+- Once in about a hundred runs of the whole-app tests, the preview still showed "Stop" after it was pressed. It did not come back in 400 rounds aimed at it, and its cause is not known. The test now says whether the app or only the page was wrong.

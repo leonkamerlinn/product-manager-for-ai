@@ -41,6 +41,8 @@ const say = async (text: string) => {
 };
 const copy = (chat = 1) => join(desk.home, `worktrees/shop/chat-${chat}`);
 const go = (hash: string) => page.evaluate((h) => void (location.hash = h), hash);
+/** Git takes a file away for a moment while it puts another in its place. */
+const text = (path: string) => (existsSync(path) ? readFileSync(path, 'utf8') : '');
 /** Something only this load of the page knows. */
 const mark = () => page.evaluate(() => void ((window as unknown as { mark: boolean }).mark = true));
 const marked = () => page.evaluate(() => (window as unknown as { mark?: boolean }).mark === true && location.pathname === '/');
@@ -186,11 +188,11 @@ test('what is typed as a message goes out is the next one; what the agent had no
 
 test('a stopped message can be undone', async () => {
   await say('write src/login.ts broken\nhang');
-  await until('it wrote the file', () => readFileSync(join(copy(), 'src/login.ts'), 'utf8') === 'broken\n');
+  await until('it wrote the file', () => text(join(copy(), 'src/login.ts')) === 'broken\n');
   await button('Stop').click();
   await page.getByText('You stopped the agent.').nth(1).waitFor();
   await button('Undo to before this message').last().click();
-  await until('the file is back', () => /startSession/.test(readFileSync(join(copy(), 'src/login.ts'), 'utf8')));
+  await until('the file is back', () => /startSession/.test(text(join(copy(), 'src/login.ts'))));
 });
 
 test('a file is opened by a few letters, edited and saved; one that changed meanwhile asks first', async () => {
@@ -206,7 +208,7 @@ test('a file is opened by a few letters, edited and saved; one that changed mean
   await menu('Save');
   // Enter opened the file, and pressed nothing else: the button used last was "Undo".
   assert.equal(await page.getByText('The files are back to how they were').count(), 1);
-  await until('it is saved', () => readFileSync(file, 'utf8').startsWith('// mine import'));
+  await until('it is saved', () => text(file).startsWith('// mine import'));
 
   await page.keyboard.type('too ');
   writeFileSync(file, 'the agent was here\n');
@@ -222,7 +224,7 @@ test('what is typed outlives a key, a link and a look at something else', async 
   await editor().click();
   await page.keyboard.type('saved ');
   await menu('Save');
-  await until('it is saved', () => readFileSync(join(copy(), 'src/login.ts'), 'utf8').includes('saved '));
+  await until('it is saved', () => text(join(copy(), 'src/login.ts')).includes('saved '));
   await page.keyboard.type('and more ');
   await page.getByText('not saved').first().waitFor();
   await mark();
@@ -275,7 +277,7 @@ test('what is typed outlives a key, a link and a look at something else', async 
   await menu('Files');
   await page.keyboard.type(' at the end');
   await menu('Save');
-  await until('it is saved', () => /^.*and more .* at the end$/m.test(readFileSync(join(copy(), 'src/login.ts'), 'utf8')));
+  await until('it is saved', () => /^.*and more .* at the end$/m.test(text(join(copy(), 'src/login.ts'))));
   await until('nothing is unsaved', async () => (await page.getByText('not saved').count()) === 0);
 });
 
@@ -296,7 +298,7 @@ test('a second click hits nothing the owner has not seen, and a discard can be u
   await button('Discard all').click();
   await until('all of it is gone', () => sh(copy(), 'status', '--porcelain') === '');
   await button('Undo this').last().click();
-  await until('it is back', () => existsSync(join(copy(), 'two.txt')) && /and more/.test(readFileSync(join(copy(), 'src/login.ts'), 'utf8')));
+  await until('it is back', () => existsSync(join(copy(), 'two.txt')) && /and more/.test(text(join(copy(), 'src/login.ts'))));
 
   await say('both echo 1 > first.txt | echo 2 > second.txt');
   await page.getByText('echo 1 > first.txt').last().waitFor();
@@ -520,6 +522,9 @@ process.on('SIGTERM', () => setTimeout(() => process.exit(0), 700));
     await page.getByLabel('Address').waitFor();
     await until('it answers', () => fetch(`http://127.0.0.1:${port}`).then((r) => r.ok, () => false));
     await button('Stop').last().click();
+    // Once in some hundred runs "Start the app" did not come back. This says whose fault it is.
+    await until('it is stopped, whatever the page shows', () => page.evaluate(() => window.desk.preview({ project: 'shop', chat: 1 }).then((p) => p.state === 'off')));
+    await button('Start the app').waitFor();
   }
 });
 
@@ -562,7 +567,7 @@ test('without the runner the code beside a chat stays, and can be saved', async 
   await editor().click();
   await page.keyboard.type('alone ');
   await menu('Save');
-  await until('it is saved', () => readFileSync(join(copy(), 'src/login.ts'), 'utf8').includes('alone '));
+  await until('it is saved', () => text(join(copy(), 'src/login.ts')).includes('alone '));
 });
 
 test('without Plan desk the window says so, and a page that broke down is shown again', async () => {
