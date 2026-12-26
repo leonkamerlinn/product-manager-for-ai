@@ -2,6 +2,7 @@
 // is signed in to it, and a stand-in for `claude`. Each test goes on where the one before it ended.
 import { after, afterEach, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer, type AddressInfo } from 'node:net';
@@ -666,3 +667,16 @@ test('without Plan desk the window says so, and a page that broke down is shown 
 });
 
 test('nothing went wrong in the page meanwhile', () => assert.deepEqual(wrong, []));
+
+test('macOS asks it to quit while its window is hidden: it ends, and does not stay behind without a window', async () => {
+  const ended = new Promise<boolean>((r) => app.process().once('exit', () => r(true)));
+  const pid = await app.evaluate(({ BrowserWindow, dialog }) => {
+    // What the tests before this one typed and did not save.
+    dialog.showMessageBoxSync = () => 1;
+    BrowserWindow.getAllWindows()[0].hide();
+    return process.pid;
+  });
+  // As the Dock and a logout ask. The app's own menu takes another way, which never had this fault.
+  execFileSync('osascript', ['-l', 'JavaScript', '-e', `ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier(${pid}).terminate`]);
+  assert.ok(await Promise.race([ended, new Promise<boolean>((r) => setTimeout(() => r(false), 8000))]), 'it still runs');
+});

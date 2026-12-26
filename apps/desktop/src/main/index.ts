@@ -245,7 +245,9 @@ function start(): void {
     shells.closeAll();
     void apps.closeAll().then(() => {
       ended = true;
-      app.quit();
+      // Once this request is over: asked inside it, as when no preview runs, the "no" above would
+      // count for the second one too, and the app would stay behind without a window.
+      setImmediate(() => app.quit());
     });
   });
 
