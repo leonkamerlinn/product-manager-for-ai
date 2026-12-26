@@ -3,8 +3,11 @@
 import { readFileSync, statSync, watch, type FSWatcher } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-/** Of git's own: what is staged, and the branch. */
-const OF_GIT = ['index', 'HEAD', 'ORIG_HEAD'];
+/**
+ * Of git's own: what is staged, and the branch. A commit that changes no file, or only the words of
+ * the last one, may leave all three as they are (git on Linux does), but it always locks HEAD.
+ */
+const OF_GIT = ['index', 'HEAD', 'ORIG_HEAD', 'HEAD.lock'];
 
 /** A copy's git folder is not in it: a file there says where. */
 function gitFolder(root: string): string | null {
