@@ -791,6 +791,49 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
       FROM projects p ORDER BY p.name`);
   }
 
+  /** What deleting a project would take, and the connected Mac that serves it: it would be back at that one's next hello. */
+  function projectDeletion(name: string): { exists: boolean; tasks: number; unfinished: number; served_by: string | null } {
+    const p = one<Project>('SELECT * FROM projects WHERE name = ?', name);
+    const count = p && one<{ tasks: number; unfinished: number }>("SELECT COUNT(*) AS tasks, COUNT(CASE WHEN status NOT IN ('done', 'closed') THEN 1 END) AS unfinished FROM tasks WHERE project_id = ?", p.id);
+    return { exists: !!p, tasks: count?.tasks ?? 0, unfinished: count?.unfinished ?? 0, served_by: activeRunner(name)?.host ?? null };
+  }
+
+  /** Deletes a project with everything in it, for good. `tasks`: how many the user was told of; with another number there now, nothing goes. */
+  function deleteProject(name: string, tasks: number): { deleted: number } {
+    const project = getProject(name);
+    const files = tx(() => {
+      const there = projectDeletion(name);
+      if (there.served_by) throw new DomainError('invalid_state', `The runner on ${there.served_by} works on ${name}. Remove the project there first.`);
+      if (there.tasks !== tasks) throw new DomainError('invalid_state', `${name} has ${there.tasks} ${there.tasks === 1 ? 'task' : 'tasks'} now. Look again before you delete it.`);
+      const stored = all<{ stored_name: string }>(
+        `SELECT stored_name FROM attachments WHERE task_id IN (SELECT id FROM tasks WHERE project_id = ?)
+         UNION ALL SELECT stored_name FROM reply_images WHERE task_id IN (SELECT id FROM tasks WHERE project_id = ?)`,
+        project.id,
+        project.id,
+      );
+      keepNewestTaskId();
+      run('DELETE FROM tasks WHERE project_id = ?', project.id);
+      run('DELETE FROM projects WHERE id = ?', project.id);
+      return stored;
+    });
+    for (const f of files) removeFile(f.stored_name);
+    emit(null, project.id);
+    return { deleted: tasks };
+  }
+
+  /**
+   * The highest number a task was ever given. The number of a deleted task is not given out again:
+   * a runner may still have that task's past runs and its copy of the code, and an agent may still
+   * work on it.
+   */
+  function newestTaskId(): number {
+    return one<{ id: number }>("SELECT MAX(COALESCE((SELECT MAX(id) FROM tasks), 0), COALESCE((SELECT CAST(value AS INTEGER) FROM app_meta WHERE key = 'last_task_id'), 0)) AS id")!.id;
+  }
+  /** Before a task is deleted: afterwards nothing would say that its number was given out. */
+  function keepNewestTaskId(): void {
+    run("INSERT INTO app_meta (key, value) VALUES ('last_task_id', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", String(newestTaskId()));
+  }
+
   // ---------- user actions ----------
   function createTask(input: {
     project: string;
@@ -810,8 +853,10 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     const tags = input.tags === undefined ? [] : normalizeTags(input.tags);
     const priority = input.priority == null ? 'normal' : normalizePriority(input.priority);
     const t = now();
-    const id = insert(
-      'INSERT INTO tasks (project_id, kind, title, body, status, released, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    const id = newestTaskId() + 1;
+    run(
+      'INSERT INTO tasks (id, project_id, kind, title, body, status, released, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      id,
       project.id,
       input.kind,
       title,
@@ -1087,7 +1132,10 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     const task = getTask(id);
     requireStatus(task, ['draft'], 'Only drafts can be deleted');
     const files = all<Attachment>('SELECT * FROM attachments WHERE task_id = ?', id);
-    run('DELETE FROM tasks WHERE id = ?', id);
+    tx(() => {
+      keepNewestTaskId();
+      run('DELETE FROM tasks WHERE id = ?', id);
+    });
     for (const f of files) {
       try {
         unlinkSync(attachmentPath(f));
@@ -2305,6 +2353,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     // projects
     registerProject,
     listProjects,
+    projectDeletion,
+    deleteProject,
     projectNameOfTask,
     // user
     createTask,

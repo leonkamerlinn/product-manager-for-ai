@@ -156,6 +156,18 @@ export function apiRouter(domain: Domain, helper: HelperRunner, problems: Proble
     res.json(domain.listTasks(String(req.params.name)));
   });
 
+  /** What deleting a project would take. A page or an app asks this first: a server without the call answers 404. */
+  r.get('/projects/:name/deletion', (req, res) => {
+    res.json(domain.projectDeletion(String(req.params.name)));
+  });
+
+  // For good, with all its tasks. `tasks`: how many the user was told of.
+  r.delete('/projects/:name', (req, res) => {
+    const tasks = String(req.query.tasks ?? '');
+    if (!/^\d{1,9}$/.test(tasks)) throw new DomainError('invalid_input', 'Say how many tasks the project has: ?tasks=<number>.');
+    res.json(domain.deleteProject(String(req.params.name), Number(tasks)));
+  });
+
   r.post('/tasks', (req, res) => {
     const { project, kind, title, body, released, tags, priority } = req.body ?? {};
     res.status(201).json(domain.createTask({ project, kind, title, body, released: !!released, tags, priority }));
