@@ -172,6 +172,8 @@ export interface PreviewState {
   inTheWay: string | null;
   /** The error that its page answers with. */
   status: number | null;
+  /** Its page answered without an error since it was started. */
+  answered: boolean;
 }
 
 export interface Rect {

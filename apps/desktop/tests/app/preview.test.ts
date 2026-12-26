@@ -30,7 +30,7 @@ const freePort = async () => {
 };
 
 before(async () => {
-  desk = await startDesk({ password: PASSWORD, bare: { site: { 'serve.mjs': SERVE }, notes: { 'PROMPT.md': 'Notes.\n' }, far: { 'serve.mjs': SERVE }, broken: { 'serve.mjs': SERVE } } });
+  desk = await startDesk({ password: PASSWORD, bare: { site: { 'serve.mjs': SERVE }, notes: { 'PROMPT.md': 'Notes.\n' }, far: { 'serve.mjs': SERVE }, broken: { 'serve.mjs': SERVE }, taken: {}, helper: {}, proxy: {} } });
   d = await drive(desk, PASSWORD);
   port = await freePort();
 });
@@ -195,6 +195,52 @@ test('a database that is not on this Mac is said by name before a start, once', 
   writeFileSync(env, 'DATABASE_URL=postgres://u:hunter2@db.example.com/far\nPORT=1\n');
   await button('Start anyway').waitFor();
   assert.equal(desk.asked().length, 0);
+});
+
+/** Types a command for a project that has none, and starts it. */
+async function type(project: string, command: string, address = ''): Promise<void> {
+  await open(project);
+  await right().getByLabel('Command', { exact: true }).fill(command);
+  await right().getByLabel('Its page').fill(address);
+  await button('Start').click();
+}
+
+test('an address in the output is no page: a command that ends then is not saved', async () => {
+  // What Django says when somebody has its port.
+  await type('taken', `echo Starting at http://127.0.0.1:1/; sleep 1; echo That port is in use.; exit 1`);
+  await text('It ended with exit code 1 before its page was there.').waitFor();
+  assert.equal(settings().taken.dev_command, undefined);
+});
+
+test('what a command leaves in the background ends with it', async () => {
+  const pid = join(desk.code, 'helper-pid');
+  // It does not mind losing its terminal.
+  await type('helper', `node -e "process.on('SIGHUP', () => {}); require('fs').writeFileSync('${pid}', String(process.pid)); setInterval(() => {}, 1000)" & sleep 1.5; exit 3`);
+  await right().locator('.ended').waitFor();
+  const helper = Number(readFileSync(pid, 'utf8'));
+  const alive = () => {
+    try {
+      return process.kill(helper, 0);
+    } catch {
+      return false;
+    }
+  };
+  try {
+    await until('the helper ended with it', () => !alive(), 5000);
+  } finally {
+    if (alive()) process.kill(helper, 'SIGKILL');
+  }
+});
+
+test('a page that answers with an error for long, and then does not, is there', async () => {
+  // A proxy that is up long before what it stands for.
+  const late = await freePort();
+  await type('proxy', `node -e "const at = Date.now(); require('http').createServer((q, r) => r.writeHead(Date.now() - at < 13000 ? 502 : 200, { 'content-type': 'text/html' }).end('<title>Late</title>')).listen(${late}, '127.0.0.1')"`, `http://localhost:${late}/`);
+  await text('The page answers with an error (502).').waitFor({ timeout: 20_000 });
+  assert.equal(settings().proxy.dev_command, undefined);
+  await until('it is saved when it answers', () => /13000/.test(settings().proxy.dev_command ?? ''), 10_000);
+  await right().getByText('The page answers with an error').waitFor({ state: 'hidden' });
+  await button('Stop').click();
 });
 
 test('a port that another preview has is said, and that one can be stopped for this', async () => {

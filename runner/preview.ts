@@ -124,12 +124,12 @@ async function promptFor(o: { project: string; folder: string; tried: Tried | nu
   if (lead.length) parts.push(`The project's env files set these to a database that is not on this Mac: ${lead.join(', ')}. The command must set each of them with \`export\` to a local value itself (or to an empty one, when the app then does without), so that what the files say is not used: ${lead.join(', ')}.`);
   parts.push(FORM);
   if (tried) {
-    const output = withoutSecrets(tried.output.slice(-4 * OUTPUT_MAX), folder).slice(-OUTPUT_MAX);
+    const output = withoutSecrets(tried.output.slice(-4 * OUTPUT_MAX), folder, tried.command).slice(-OUTPUT_MAX);
     parts.push(
       (tried.last
         ? 'Commands of yours were tried three times and did not work. Give no other one: answer `found: false`, and say in `reason`, in one or two sentences for the owner of this Mac, what is wrong and what they can do.'
         : 'This command was tried and did not work. Give one that does. Say in `summary`, in at most two short sentences, what was wrong and what you changed.') +
-        `\nThe command:\n${withoutSecrets(tried.command, folder)}\nThe address: ${tried.address ?? 'the first one it prints'}\nWhat happened: ${tried.happened}\nThe end of its output:\n${output}`,
+        `\nThe command:\n${withoutSecrets(tried.command, folder, tried.command)}\nThe address: ${tried.address ?? 'the first one it prints'}\nWhat happened: ${tried.happened}\nThe end of its output:\n${output}`,
     );
   }
   return parts.join('\n\n');
@@ -137,8 +137,8 @@ async function promptFor(o: { project: string; folder: string; tried: Tried | nu
 
 /** What Claude is refused. Names of files that keep secrets anywhere, and those that are in this folder by their paths. */
 function refused(folder: string): string[] {
-  const anywhere = ['.env', '.env.local', '.env.*.local', '.env.development', '.env.production', '.env.staging', '.env.test', '.envrc', '.dev.vars', '*.pem', '*.key', '*.p8', '*.p12', '*.pfx', 'id_rsa*', 'id_ed25519*', '.npmrc', '.netrc', '.pgpass', '.git-credentials', 'credentials.json', '*service-account*.json', '*service_account*.json', '*.tfstate', '*.tfvars', '.git/**'];
-  const here = secretPaths(filesOf(folder)).slice(0, 1000).map((path) => path.replace(/[\\*?[\]{}!]/g, '\\$&'));
+  const anywhere = ['.env', '*.env', '.env.local', '.env.dev', '.env.prod', '.env.*.local', '.env.development', '.env.production', '.env.staging', '.env.test', '.envrc', '.dev.vars', '*.pem', '*.key', '*.p8', '*.p12', '*.pfx', 'id_rsa*', 'id_ed25519*', '.npmrc', '.netrc', '.pgpass', '.git-credentials', 'credentials.json', 'secrets.json', 'secrets.yml', 'secrets.yaml', 'secrets.toml', '*service-account*.json', '*service_account*.json', '*.tfstate', '*.tfvars', '.git/**'];
+  const here = secretPaths(filesOf(folder, true)).slice(0, 1000).map((path) => path.replace(/[\\*?[\]{}!]/g, '\\$&'));
   return [...new Set([...anywhere, ...here])].map((path) => `Read(**/${path})`);
 }
 

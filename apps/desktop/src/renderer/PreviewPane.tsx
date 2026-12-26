@@ -137,13 +137,13 @@ export function PreviewPane({ place, chat, visible }: { place: Place; chat: numb
           Stop
         </button>
       </div>
-      {preview.suggested && (preview.status !== null || preview.said) && (
+      {preview.suggested && (!preview.answered || preview.said) && (
         <div className="row sub wrap">
-          <span className="grow">{preview.said ?? `The page answers with an error (${preview.status}).`}</span>
+          <span className="grow">{preview.said ?? (preview.status === null ? 'Its page has not answered yet. The command is saved when it does.' : `The page answers with an error (${preview.status}).`)}</span>
           <button type="button" className="btn" onClick={() => void attempt(() => desk.keepPreview(place))}>
             Keep this command
           </button>
-          {preview.status !== null && <SetUp place={place}>Let Claude fix it</SetUp>}
+          {!preview.answered && <SetUp place={place}>Let Claude fix it</SetUp>}
         </div>
       )}
       <div ref={site} className="site" />

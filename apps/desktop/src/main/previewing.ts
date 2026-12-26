@@ -139,6 +139,7 @@ export function previewing(o: {
       elsewhere: what && (now === 'off' || now === 'found' || now === 'ended') ? elsewhereOf(at, what.command) : [],
       inTheWay: s?.inTheWay ?? null,
       status: app?.status ?? null,
+      answered: app?.answered ?? false,
     };
   }
   const tell = (at: At) => o.onChange(at.place, state(at));
@@ -177,7 +178,7 @@ export function previewing(o: {
   const triedOf = (what: Starts, app: AppState, last: boolean): Tried => ({
     command: what.command,
     address: what.address,
-    happened: app.failed ?? (app.status ? `Its page answers with an error (${app.status}).` : 'It ended by itself after its page was there.'),
+    happened: app.failed ?? (app.status ? `Its page answers with an error (${app.status}).` : app.state === 'running' ? 'It runs, and nothing answers at the address it printed.' : 'It ended by itself after its page was there.'),
     output: app.output,
     last,
   });
@@ -199,7 +200,7 @@ export function previewing(o: {
   function changed(key: string, app: AppState | null): void {
     const s = sessions.get(key);
     if (!s) return;
-    if (s.trial && app?.state === 'running' && app.status === null) void save(s);
+    if (s.trial && app?.state === 'running' && app.answered) void save(s);
     else if (s.trial && app?.state === 'ended' && app.failed) {
       s.trial = false;
       if (s.byClaude && s.runs) return ask(s, triedOf(s.runs, app, ++s.tries >= TRIES));
@@ -248,11 +249,11 @@ export function previewing(o: {
     setUp(at) {
       const s = sessionOf(at);
       const app = apps.state(at.key);
-      if (s.reading || s.begins || app?.state === 'starting' || (app?.state === 'running' && !app.status && !s.suggested)) return;
+      if (s.reading || s.begins || app?.state === 'starting' || (app?.state === 'running' && app.status === null && !s.suggested)) return;
       const what = s.runs ?? s.suggested ?? o.saved(at.place.project);
       const tried = app && what ? triedOf(what, app, false) : null;
-      // An error on the page is a try that nobody counted yet.
-      if (s.byClaude && s.suggested && app?.status) tried!.last = ++s.tries >= TRIES;
+      // One that runs without its page is a try that nobody counted yet.
+      if (s.byClaude && s.suggested && app?.state === 'running' && !app.answered) tried!.last = ++s.tries >= TRIES;
       else Object.assign(s, { byClaude: true, tries: 0 });
       ask(s, tried);
       if (app?.state === 'running') void apps.stop(at.key);
@@ -298,7 +299,7 @@ export function previewing(o: {
         // Stopped meanwhile.
         if (s.begins !== mine) return;
         Object.assign(s, { runs: { command: what.command, address: what.address }, trial: s.suggested !== null });
-        await apps.start(at.key, s.runs!, at.folder);
+        await apps.start(at.key, { ...s.runs!, trial: s.trial }, at.folder);
         if (s.begins !== mine) return await apps.stop(at.key);
         off();
       } catch (e) {
@@ -316,7 +317,7 @@ export function previewing(o: {
     gone: () => [...new Set([...apps.gone(), ...[...sessions].filter(([, s]) => !existsSync(s.at.folder)).map(([key]) => key)])],
     async closeAll() {
       const reading = [...sessions.values()].flatMap((s) => (s.reading ? [s.reading] : []));
-      for (const s of sessions.values()) s.reading = null;
+      for (const s of sessions.values()) Object.assign(s, { reading: null, begins: null });
       for (const r of reading) r.stop.abort();
       await Promise.all([apps.closeAll(), ...reading.map((r) => r.over)]);
     },

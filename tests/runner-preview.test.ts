@@ -66,10 +66,10 @@ test('Claude is asked in the project’s folder, with the account given, and can
 });
 
 test('files that say they hold secrets are refused to it by name, and the examples are not', async () => {
-  const p = project([GOOD], { '.env': 'A=1', 'apps/api/.env.staging': 'A=1', 'apps/api/.env.example': 'A=', 'config/secrets.yml': 'a: 1', 'app/[slug]/server.key': 'x', 'src/index.ts': '' });
+  const p = project([GOOD], { '.env': 'A=1', 'apps/api/.env.staging': 'A=1', 'apps/api/.env.example': 'A=', 'config/secrets.yml': 'a: 1', 'app/[slug]/server.key': 'x', 'dist/.env.prod': 'A=1', 'build/secrets.yml': 'a: 1', 'src/index.ts': '' });
   await p.ask();
   const { deny } = (JSON.parse(after(p.asked()[0].args, '--settings')) as { permissions: { deny: string[] } }).permissions;
-  for (const file of ['.env', '.env.local', '*.pem', '.git/**', 'apps/api/.env.staging', 'config/secrets.yml', 'app/\\[slug\\]/server.key']) assert.ok(deny.includes(`Read(**/${file})`), file);
+  for (const file of ['.env', '.env.local', '*.pem', '.git/**', 'apps/api/.env.staging', 'config/secrets.yml', 'app/\\[slug\\]/server.key', 'dist/.env.prod', 'build/secrets.yml', '*.env', '.env.prod']) assert.ok(deny.includes(`Read(**/${file})`), file);
   assert.ok(!deny.some((d) => /example|index\.ts/.test(d)));
 });
 

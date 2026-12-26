@@ -25,6 +25,7 @@ function desk(o: { answers?: (PreviewAnswer | Error | null)[]; saved?: Starts; t
   const asked: { project: string; folder: string; tried: Tried | null; signal: AbortSignal }[] = [];
   const answers = [...(o.answers ?? [])];
   const told: PreviewState[] = [];
+  const trials: boolean[] = [];
   let saveFails: string | null = null;
   let port: (() => void) | null = null;
   const put = (key: string, more: Partial<AppState>) => {
@@ -37,7 +38,8 @@ function desk(o: { answers?: (PreviewAnswer | Error | null)[]; saved?: Starts; t
       state: (key) => running.get(key) ?? null,
       async start(key, what, cwd) {
         log.push(`start ${key} ${what.command} ${what.address} ${cwd === folders[key] ? 'there' : cwd}`);
-        running.set(key, { state: 'starting', url: null, output: '', status: null, failed: null });
+        trials.push(!!what.trial);
+        running.set(key, { state: 'starting', url: null, output: '', status: null, answered: false, failed: null });
         starts.changed(key, running.get(key)!);
       },
       async stop(key) {
@@ -78,7 +80,7 @@ function desk(o: { answers?: (PreviewAnswer | Error | null)[]; saved?: Starts; t
     for (const [name, text] of Object.entries(files)) writeFileSync(join(folders[key], name), text);
     return { key, place, folder: folders[key] };
   };
-  return { starts, log, asked, answers, told, saved, at, folders, portIsKnown: () => port?.(), failSaving: (why: string | null) => (saveFails = why), there: (key: string, status: number | null = null) => put(key, { state: 'running', url: 'http://localhost:4200/', status }), fail: (key: string, why = 'It ended with exit code 1 before its page was there.', output = 'boom') => put(key, { state: 'ended', failed: why, output }) };
+  return { starts, log, trials, asked, answers, told, saved, at, folders, portIsKnown: () => port?.(), failSaving: (why: string | null) => (saveFails = why), there: (key: string, status: number | null = null) => put(key, { state: 'running', url: 'http://localhost:4200/', status, answered: status === null }), printed: (key: string) => put(key, { state: 'running', url: 'http://localhost:4200/' }), fail: (key: string, why = 'It ended with exit code 1 before its page was there.', output = 'boom') => put(key, { state: 'ended', failed: why, output }) };
 }
 const KEY = 'shop/';
 
@@ -228,6 +230,48 @@ test('a page with an error counts as a try', async () => {
   assert.deepEqual([d.starts.state(at).said, d.starts.state(at).command], ['The key is missing.', 'three']);
 });
 
+test('an address that was only printed is no page yet', async () => {
+  const d = desk({ answers: [answer('better')] });
+  const at = d.at();
+  d.starts.change(at, { command: 'mine', address: null });
+  await d.starts.start(at, { command: 'mine' });
+  d.printed(KEY);
+  await tick();
+  assert.deepEqual([d.starts.state(at).state, d.starts.state(at).answered, d.saved.shop], ['running', false, undefined]);
+  // It says why when Claude is asked, and one that ends is not saved either.
+  d.starts.setUp(at);
+  await tick();
+  assert.equal(d.asked[0].tried?.happened, 'It runs, and nothing answers at the address it printed.');
+  const e = desk();
+  e.starts.change(e.at(), { command: 'mine', address: null });
+  await e.starts.start(e.at(), { command: 'mine' });
+  e.printed(KEY);
+  e.fail(KEY);
+  await tick();
+  assert.deepEqual([e.starts.state(e.at()).state, Object.keys(e.saved)], ['ended', []]);
+  await e.starts.start(e.at(), { command: 'mine' });
+  e.printed(KEY);
+  e.there(KEY);
+  await tick();
+  assert.deepEqual([Object.keys(e.saved), e.starts.state(e.at()).answered], [['shop'], true]);
+  await e.starts.start(e.at(), { command: 'mine' });
+  assert.deepEqual(e.trials, [true, true, false], 'a saved one is not looked at again and again');
+});
+
+test('a page that mends itself is saved', async () => {
+  const d = desk({ answers: [answer('one')] });
+  const at = d.at();
+  d.starts.setUp(at);
+  await tick();
+  await d.starts.start(at, { command: 'one' });
+  d.there(KEY, 502);
+  await tick();
+  assert.equal(Object.keys(d.saved).length, 0);
+  d.there(KEY);
+  await tick();
+  assert.deepEqual([d.saved['shop']?.command, d.starts.state(at).status, d.starts.state(at).suggested], ['one', null, null]);
+});
+
 test('a page that is there and a command that could not be saved: it is said, and can be kept again', async () => {
   const d = desk({ answers: [answer('one')] });
   const at = d.at();
@@ -375,6 +419,15 @@ test('a folder that is gone, and the end of the app, end what is read', async ()
   await d.starts.closeAll();
   assert.equal(d.asked[0].signal.aborted, true);
   assert.deepEqual(d.log, ['close all']);
+
+  // The app ends while a start looks at the port.
+  const slow = desk({ saved: { command: 'dev', address: 'http://localhost:4200' }, slowPort: true });
+  const started = slow.starts.start(slow.at(), { command: 'dev' });
+  await tick();
+  await slow.starts.closeAll();
+  slow.portIsKnown();
+  await started;
+  assert.deepEqual(slow.log, ['close all']);
 });
 
 test('what the owner should look at in a command', () => {

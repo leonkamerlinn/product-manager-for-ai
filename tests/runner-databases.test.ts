@@ -2,6 +2,7 @@
 // values go nowhere.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { databasesElsewhere, filesOf, namesLocalDatabase, withoutSecrets } from '../runner/databases.ts';
@@ -38,8 +39,15 @@ test('a variable of an env file that holds the address of a database elsewhere i
     'postgres://u:p@db:5432/shop',
     'postgres://localhost:pass@db.example.com/shop',
     'postgres://u:p@localhost.example.com/shop',
+    'mysql2://u:p@db.example.com/shop',
+    'postgis://u:p@db.example.com/shop',
+    'sqlserver://db.example.com:1433;database=shop;user=u',
+    'host=db.example.com port=5432 dbname=shop user=u',
+    'Server=tcp:db.example.com,1433;Database=shop;User Id=u',
+    'u:p@tcp(db.example.com:3306)/shop?parseTime=true',
   ])
     assert.deepEqual(env(`A=${far}`), ['A'], far);
+  assert.deepEqual(named({}, 'export DSN="host=db.example.com user=u"; npm run dev'), ['command:DSN']);
 });
 
 test('one on this Mac is not', () => {
@@ -55,6 +63,14 @@ test('one on this Mac is not', () => {
     'mongodb://db.localhost/shop',
     'redis://localhost',
     'https://db.example.com',
+    'mysql2://u:p@127.0.0.1/shop',
+    'sqlserver://localhost:1433;database=shop;user=u',
+    'host=localhost port=5432 dbname=shop user=u',
+    'host=/var/run/postgresql dbname=shop',
+    'Server=tcp:localhost,1433;Database=shop;User Id=u',
+    'u:p@tcp(127.0.0.1:3306)/shop',
+    'u:p@unix(/tmp/mysql.sock)/shop',
+    'host=smtp.example.com port=25',
     'file:./dev.db',
     '',
   ])
@@ -70,7 +86,7 @@ test('lines are read as env files have them', () => {
 });
 
 test('a host alone counts under the usual names', () => {
-  assert.deepEqual(env('DB_HOST=db.example.com\nPGHOST=10.1.2.3\nAPP_REDIS_HOST=cache.example.com:6379\nMYSQL_HOST=127.0.0.1\nPOSTGRES_HOST=\nMAIL_HOST=smtp.example.com\nHOST=0.0.0.0'), ['DB_HOST', 'PGHOST', 'APP_REDIS_HOST']);
+  assert.deepEqual(env('DB_HOST=db.example.com\nPGHOST=10.1.2.3\nAPP_REDIS_HOST=cache.example.com:6379\nMYSQL_HOST=127.0.0.1\nPOSTGRES_HOST=\nMAIL_HOST=smtp.example.com\nHOST=0.0.0.0\nPOSTGRES_SERVER=db.example.com\nDB_SERVER=localhost\nPGHOSTADDR=10.1.2.3\nMAIL_SERVER=smtp.example.com'), ['DB_HOST', 'PGHOST', 'APP_REDIS_HOST', 'POSTGRES_SERVER', 'PGHOSTADDR']);
 });
 
 test('every env file of the project is looked at, and not the examples or the packages', () => {
@@ -112,6 +128,8 @@ test('the command settles a variable for the whole of it, or not at all', () => 
     `PORT=1 DATABASE_URL="${NEAR}" exec ./node_modules/.bin/concurrently "npm run api" "npm run web" 2>&1`,
     `env DATABASE_URL=${NEAR} \\\n  npm run dev`,
     `cd app && DATABASE_URL=${NEAR} npm run dev`,
+    `cd app || exit 1\n# It's the local one.\nPORT=1\nexport DATABASE_URL=${NEAR} # only here\n\nif [ ! -d node_modules ]; then npm ci; fi\nnpm run dev`,
+    `set -e && export PORT=1 && export DATABASE_URL=${NEAR} && npm run migrate && npm run dev`,
   ])
     assert.ok(settled(command), command);
   for (const command of [
@@ -128,6 +146,20 @@ test('the command settles a variable for the whole of it, or not at all', () => 
     `export DATABASE_URL=${NEAR}\ndocker run --env-file .env shop`,
     `export NOT_DATABASE_URL=${NEAR}\nnpm run dev`,
     `echo "export DATABASE_URL=${NEAR}"; npm run dev`,
+    // Too late, not for all of it, or perhaps not at all.
+    `npm run migrate && export DATABASE_URL=${NEAR} && npm run dev`,
+    `npm run api & export DATABASE_URL=${NEAR}; npm run web`,
+    `export DATABASE_URL=${NEAR} & npm run dev`,
+    `export DATABASE_URL=${NEAR} | cat; npm run dev`,
+    `[ -f .env ] || export DATABASE_URL=${NEAR}; npm run dev`,
+    `cd app || export DATABASE_URL=${NEAR}; npm run dev`,
+    `if [ -f .env ]; then export DATABASE_URL=${NEAR}; fi; npm run dev`,
+    `(export DATABASE_URL=${NEAR}; npm run migrate) && npm run dev`,
+    `(cd app; export DATABASE_URL=${NEAR}); npm run dev`,
+    `# export DATABASE_URL=${NEAR}\nnpm run dev`,
+    'export DATABASE_URL=`cat url.txt`; npm run dev',
+    'export DATABASE_URL=postgres://`cat host.txt`/shop; npm run dev',
+    `export DATABASE_URL=${NEAR}\nnpm run migrate\nexport DATABASE_URL="$OTHER"\nnpm run dev`,
   ])
     assert.ok(!settled(command), command);
   assert.deepEqual(env('PGHOST=db.example.com', 'export PGHOST=127.0.0.1; npm run dev'), []);
@@ -161,9 +193,53 @@ test('a database on this Mac in a command', () => {
 
 test('an output goes without what the env files keep secret', () => {
   const dir = folder({ '.env': `DATABASE_URL=${FAR}\nAPI_KEY=abcdef123456\nNODE_ENV=development\nPIN_TOKEN=1\nPRIVATE_KEY="-----BEGIN-----\nMIIEvQIBADANBgkqhkiG9w0\n-----END-----"\n` });
-  const said = withoutSecrets(`Connecting to ${FAR}\nkey abcdef123456 in development, 1 of 11\nMIIEvQIBADANBgkqhkiG9w0\nwith hunter2-secret\nand mysql://root:toor9999@10.0.0.1/x\nlocal postgres://shop:made-up@localhost/shop`, dir);
+  const said = withoutSecrets(`Connecting to ${FAR}\nkey abcdef123456 in development, 1 of 11\nMIIEvQIBADANBgkqhkiG9w0\nwith hunter2-secret\nand mysql://root:toor9999@10.0.0.1/x\nlocal postgres://shop:made-up@localhost/shop`, dir, 'export DATABASE_URL=postgres://shop:made-up@localhost/shop; npm run dev');
   assert.doesNotMatch(said, /hunter2|abcdef123456|MIIEvQ|toor9999/);
   assert.match(said, /in development, 1 of 11/);
   assert.match(said, /postgres:\/\/shop:made-up@localhost\/shop/, 'what the command made up for this Mac is needed to mend it');
   assert.equal(withoutSecrets('nothing of it', folder({})), 'nothing of it');
+});
+
+test('no value of an env file goes out with an output, whatever its name is', () => {
+  const dir = folder({
+    '.env': [
+      'DATABASE_URL=postgres://shopadmin:p%40ss%2Fword@db.prod.example.com:5432/shop',
+      'LOCAL_URL=postgres://me:own-local-pw@localhost/shop',
+      'SLACK_WEBHOOK_URL=https://hooks.example.com/services/T0/B0/xyz',
+      'LICENSE=ABCD-1234',
+      'PIN_CODE=x7k2',
+      'DB_PASSWORD=postgres',
+      'API_URL=http://localhost:3000',
+      'NODE_ENV=production',
+      'PORT=5432',
+      'DEBUG=true',
+      'APP_NAME=storefront',
+    ].join('\n'),
+  });
+  const said = withoutSecrets(
+    [
+      'getaddrinfo ENOTFOUND db.prod.example.com',
+      'password authentication failed for user "shopadmin"',
+      'tried p@ss/word and p%40ss%2Fword and own-local-pw',
+      'POST https://hooks.example.com/services/T0/B0/xyz',
+      'licence ABCD-1234, pin x7k2, not in x7k2x',
+      'postgres: role "postgres" does not exist, production, true',
+      'connect ECONNREFUSED http://localhost:3000 and 127.0.0.1:5432',
+      'storefront starts',
+    ].join('\n'),
+    dir,
+    'export APP=storefront; npm run dev',
+  );
+  assert.doesNotMatch(said, /db\.prod|example\.com|shopadmin|p@ss|p%40ss|own-local-pw|services\/T0|ABCD-1234|pin x7k2/);
+  // What everybody knows, what is only this Mac, and what the command says itself is needed to mend it.
+  assert.match(said, /postgres: role "postgres" does not exist, production, true\nconnect ECONNREFUSED http:\/\/localhost:3000 and 127\.0\.0\.1:5432\nstorefront starts/);
+  assert.match(said, /not in x7k2x/);
+});
+
+test('an env file that is a pipe is not waited for', () => {
+  const dir = folder({ 'a.env': `DATABASE_URL=${FAR}` });
+  execFileSync('mkfifo', [join(dir, '.env')]);
+  // In a process of its own: one that waits for a pipe answers nobody.
+  const said = execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e', `import { databasesElsewhere } from ${JSON.stringify(new URL('../runner/databases.ts', import.meta.url).href)}; console.log(databasesElsewhere(${JSON.stringify(dir)}, '').map((e) => e.file).join())`], { timeout: 5000, encoding: 'utf8' });
+  assert.equal(said.trim(), 'a.env');
 });

@@ -149,7 +149,7 @@ function start(): void {
     ask: ({ project, folder, tried, signal }) => {
       const command = ['preview-setup', project, folder];
       const answer = async (args: string[]) => JSON.parse((await link.command(args, { signal })).at(-1) ?? '') as PreviewAnswer;
-      return tried ? withFile(JSON.stringify({ ...tried, output: withoutSecrets(tried.output, folder) }), (file) => answer([...command, '--tried', file])) : answer(command);
+      return tried ? withFile(JSON.stringify({ ...tried, output: withoutSecrets(tried.output, folder, tried.command) }), (file) => answer([...command, '--tried', file])) : answer(command);
     },
     allowed: allowedIn(join(app.getPath('userData'), 'preview-allowed.json')),
     onChange: (place, preview) => send({ type: 'preview', place, preview }),

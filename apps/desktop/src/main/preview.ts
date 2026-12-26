@@ -3,6 +3,7 @@
 import { shell, WebContentsView, type BrowserWindow } from 'electron';
 import { existsSync } from 'node:fs';
 import { spawn, type IPty } from 'node-pty';
+import { onThisMac } from '../../../../runner/config.ts';
 import type { Rect } from '../shared/bridge.ts';
 import { addressIn } from './address.ts';
 import { waitForPage } from './page.ts';
@@ -14,6 +15,8 @@ const KEPT = 40_000;
 export interface Starts {
   command: string;
   address: string | null;
+  /** It is not known whether it works: its page is looked at until it does. */
+  trial?: boolean;
 }
 
 /** An app that was started. */
@@ -23,8 +26,10 @@ export interface AppState {
   url: string | null;
   /** The end of what the command printed. */
   output: string;
-  /** What its page answered with, when that was an error and stayed one. */
+  /** What its page answers with, when that is an error and stays one. */
   status: number | null;
+  /** Its page answered, and with no error. */
+  answered: boolean;
   /** Why its page never came. */
   failed: string | null;
 }
@@ -35,6 +40,8 @@ interface Running extends AppState {
   view: WebContentsView | null;
   /** Its page is waited for until this. */
   waits: AbortController;
+  /** The view went to the page before it was there. */
+  missed: boolean;
 }
 
 export interface Previews {
@@ -64,7 +71,7 @@ export function previews(window: () => BrowserWindow | null, onChange: (key: str
   const ending = new Map<string, Promise<void>>();
   let shown: string | null = null;
 
-  const stateOf = ({ state, url, output, status, failed, view }: Running): AppState => ({ state, url: view?.webContents.getURL() || url, output, status, failed });
+  const stateOf = ({ state, url, output, status, answered, failed, view }: Running): AppState => ({ state, url: view?.webContents.getURL() || url, output, status, answered, failed });
 
   function hide(): void {
     const view = shown ? all.get(shown)?.view : null;
@@ -87,6 +94,11 @@ export function previews(window: () => BrowserWindow | null, onChange: (key: str
     };
     page.on('will-navigate', (event) => only(event, event.url));
     page.on('will-redirect', (event) => only(event, event.url));
+    // One that was made on this Mac, for a page on this Mac.
+    page.on('certificate-error', (event, url, _error, _certificate, answer) => {
+      event.preventDefault();
+      answer(onThisMac(url));
+    });
     const tell = () => all.get(key) === r && onChange(key, stateOf(r));
     page.on('did-navigate', tell);
     page.on('did-navigate-in-page', tell);
@@ -132,10 +144,31 @@ export function previews(window: () => BrowserWindow | null, onChange: (key: str
     return over;
   }
 
-  function there(key: string, r: Running, url: string, status: number | null): void {
-    Object.assign(r, { state: 'running', url, status });
-    void viewOf(key, r).webContents.loadURL(url).catch(() => {});
+  function load(key: string, r: Running, url: string): void {
+    r.missed = false;
+    void viewOf(key, r).webContents.loadURL(url).catch(() => void (r.missed = true));
+  }
+
+  /** `answered`: with what; null when the address was only printed. */
+  function there(key: string, r: Running, url: string, answered: { status: number | null } | null, trial: boolean): void {
+    Object.assign(r, { state: 'running', url, status: answered?.status ?? null, answered: answered?.status === null });
+    load(key, r, url);
     onChange(key, stateOf(r));
+    if (trial && !r.answered) follow(key, r, url);
+  }
+
+  /** Looks at the page of a trial until it answers without an error: that may come late, and decides whether the command works. */
+  function follow(key: string, r: Running, url: string): void {
+    void waitForPage({ address: url, heard: Date.now, signal: r.waits.signal, ms: r.status === null ? {} : { every: 2000, poor: Infinity } }).then((page) => {
+      if (all.get(key) !== r || r.state !== 'running' || !page.there) return;
+      const shows = r.view?.webContents.getURL();
+      // What is there now is the error, or nothing. Where the owner went meanwhile, they stay.
+      const again = page.status === null && (r.missed || (r.status !== null && !!shows && new URL(shows).href === new URL(url).href));
+      Object.assign(r, { status: page.status, answered: page.status === null });
+      if (again) load(key, r, url);
+      onChange(key, stateOf(r));
+      if (!r.answered) follow(key, r, url);
+    });
   }
 
   return {
@@ -143,13 +176,13 @@ export function previews(window: () => BrowserWindow | null, onChange: (key: str
       const r = all.get(key);
       return r ? stateOf(r) : null;
     },
-    async start(key, { command, address }, cwd) {
+    async start(key, { command, address, trial = false }, cwd) {
       void stop(key);
       await ending.get(key);
       // Asked for twice meanwhile.
       if (all.has(key)) return;
       const pty = spawn(ownersShell(), ['-l', '-c', command], { name: 'xterm-256color', cwd, cols: 120, rows: 40, env: ownersEnv({ BROWSER: 'none' }) });
-      const r: Running = { cwd, pty, output: '', state: 'starting', url: null, status: null, failed: null, view: null, waits: new AbortController() };
+      const r: Running = { cwd, pty, output: '', state: 'starting', url: null, status: null, answered: false, failed: null, view: null, waits: new AbortController(), missed: false };
       all.set(key, r);
       let heard = Date.now();
       pty.onData((text) => {
@@ -157,15 +190,15 @@ export function previews(window: () => BrowserWindow | null, onChange: (key: str
         r.output = (r.output + text).slice(-KEPT);
         if (r.state !== 'starting') return;
         const said = address === null ? addressIn(r.output) : null;
-        if (said) there(key, r, said, null);
+        if (said) there(key, r, said, null, trial);
         else if (all.get(key) === r) onChange(key, stateOf(r));
       });
       pty.onExit(({ exitCode, signal }) => {
         if (all.get(key) !== r) return;
-        if (r.state === 'starting') r.failed ??= `It ended${signal ? ` by signal ${signal}` : ` with exit code ${exitCode}`} before its page was there.`;
-        r.pty = null;
+        if (r.state === 'starting' || (trial && !r.answered)) r.failed ??= `It ended${signal ? ` by signal ${signal}` : ` with exit code ${exitCode}`} before its page was there.`;
         r.state = 'ended';
-        r.waits.abort();
+        // What it left in the background would keep the port, and nobody would know of it.
+        void ended(key, r);
         if (shown === key) hide();
         onChange(key, stateOf(r));
       });
@@ -173,7 +206,7 @@ export function previews(window: () => BrowserWindow | null, onChange: (key: str
       if (address === null) return;
       void waitForPage({ address, heard: () => heard, signal: r.waits.signal }).then((page) => {
         if (all.get(key) !== r || r.state !== 'starting') return;
-        if (page.there) return there(key, r, address, page.status);
+        if (page.there) return there(key, r, address, page, trial);
         r.failed = page.why;
         // It still runs, and nobody would look at it. That it ended is told when it did.
         void ended(key, r);
