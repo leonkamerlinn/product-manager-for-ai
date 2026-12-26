@@ -196,6 +196,15 @@ npm run runner -- set --json '{"server":"https://desk.example","repos":{"shop":{
 npm run runner -- remove shop                               # stop serving a repository
 ```
 
+Projects and GitHub, for which `gh` has to be signed in (`gh auth login`). The desktop app has a button for each:
+
+```sh
+npm run runner -- github --repositories                     # who is signed in, and the repositories there, as JSON
+npm run runner -- clone someone/shop ~/code/shop            # clone it into that folder and serve it
+npm run runner -- locate shop ~/work/shop                   # its folder was moved: this is where it is now
+npm run runner -- publish shop --look                       # what publishing would send; changes nothing
+```
+
 - **`config`** prints what the file says, with the default for everything it leaves out, and for each repository what its remote decides about the hand-in (`remote_delivers`). It writes nothing.
 - **`set`** takes a key as the table names it: `server`, `drivers.claude2.permission_mode`, `repos.shop.deliver`. The field is what follows the last dot, so a project name may have dots of its own. `--default` puts a setting back to its default. `--json` takes a JSON merge patch: several settings in one write, with `null` for "back to the default".
 - **A change is laid onto the settings in use**, and the file is then written whole. Changing one field of `claude2` keeps its `config_dir`, also when the file never named that account.
@@ -241,6 +250,10 @@ The first start asks for your Plan desk password in its own window. **Left:** ne
 - **A task is as in the web app**: nobody builds before you accept the plan. **Agent's work** beside it shows the run step by step, and **Changes** its branch.
 - **Files** shows the copy of the chat or the task that is open, or your own folder. If the agent changed a file while you were typing in it, saving asks first and shows both. ⌘P opens a file by a few letters, ⇧⌘F searches the project, ⌘S saves, ⌘W closes the file.
 - **Terminal** is your own shell in that folder. **Preview** runs the project's `dev_command` and shows the page, apart from the app; **Picture to the chat** puts what you see in your next message.
+- **From GitHub**, on the **New project** page (**+** beside **Projects**), lists the repositories your `gh` can reach: search, choose one, **Clone and add**. The app asks `gh` and never sees its key; **Settings** says who is signed in.
+- **A project whose folder is gone** says **Folder not found** and starts nothing. Clone it again from GitHub, choose where the folder is now, or delete the project. When the folder comes back by itself, such as on a disk you plug in again, the project goes on as before.
+- **Delete from Plan desk** takes a project out with its tasks and chats, after telling you how many. What agents left in their copies goes to the Trash. Your own folder and the repository on GitHub stay. It is refused while another Mac's runner serves the project.
+- **Publish to GitHub…**, for a project without a remote, creates a private repository and pushes the branch you are on. Before that it says how many commits go out, how many files stay because they are not committed, and which files look like they hold secrets.
 - **Closing the window** stops nothing. The app stays in the menu bar with everything the menu bar app has: status, **Pause**, **Sign in…**, **New project…**, **Add repository…**, **Past runs…**, **Settings…**, **Tasks at once**, **Start at login**.
 - **Agents run in the runner**, not in the app: it has to be running (**Start at login**, or `npm run runner -- run`), and restarted once after an update that brings something new for the app. The app says so when the runner is older than the app needs.
 - **It is built for this Mac and this checkout**, as the menu bar app is: build it again after moving the checkout or changing Node. It is signed for this Mac only, so after a new build macOS may ask once whether it may use **Plan desk Safe Storage** in your keychain. That is the key your sign-in is encrypted with: choose **Always Allow**.
@@ -259,7 +272,7 @@ open apps/macos/build/PlanDesk.app
 
 It needs Swift 6.2 or later (Xcode, or the command line tools). Its menu has **Open Plan desk**, **Pause** and **Resume**, **Sign in…**, **New project…**, **Add repository…**, **Agents…** (⌘⇧A), **Settings…**, **Maximum tasks at once** (1 to 8), **Start at login** and **Quit**.
 
-- **New project…** makes a project from scratch: describe it, press **Suggest names** for five names from Claude (Haiku, on the default account, a few seconds), pick one or type your own, and **Create**. It makes the folder (in the folder most of your repositories are in, or one you choose, remembered; choose a folder that is a repository itself and it goes beside it), a git repository on `main` with `README.md` and your description as `PROMPT.md` in its first commit, and the runner serves it at once. The window then shows the project made, until you choose **Make another project**. It has no GitHub remote: its work stays on branches until you add one. The window is also in **Settings…** beside **Add repository…**.
+- **New project…** makes a project from scratch: describe it, press **Suggest names** for five names from Claude (Haiku, on the default account, a few seconds), pick one or type your own, and **Create**. It makes the folder (in the folder most of your repositories are in, or one you choose, remembered; choose a folder that is a repository itself and it goes beside it), a git repository on `main` with `README.md` and your description as `PROMPT.md` in its first commit, and the runner serves it at once. The window then shows the project made, until you choose **Make another project**. It has no GitHub remote: its work stays on branches until you add one, or publish it from the desktop app. The window is also in **Settings…** beside **Add repository…**.
 - **Agents…** opens a window with the runner's runs on the left (running first, then the newest), the chosen run's activity in the middle (thinking, messages, reads, edits with their diff, commands with their whole output, the hand-in check) and its task's git state on the right (branch against the default branch, commits, changed files with their diff), with buttons that open the task's folder in Finder, Cursor or VS Code, or Terminal, and the task in Plan desk. A running task in the menu opens it at that run. See [Watching a run](#watching-a-run).
 
 - **It never talks to Plan desk.** It reads `status.json`, changes `paused` and `max_active_tasks` in `config.json` (every other line of the file stays as it is), and runs the runner's own commands for the rest: `login`, `add`, `new`, `names`, `install`, `uninstall`, and for the settings window `config`, `set` and `remove`. So the window and a terminal follow the same rules and say the same sentences.
