@@ -1,10 +1,32 @@
 // A new project: its folder, git with a first commit, and what it is about. Then the first chat.
 import { useEffect, useState } from 'react';
 import { Head } from './ChatPane.tsx';
+import type { RunnerView } from '../shared/bridge.ts';
 import { attempt, desk, lookAtRunner, remember, remembered, runner, tell } from './desk.ts';
 import { to } from './route.ts';
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+
+/** Why a new project cannot be called so; null when it can, or nothing is typed yet. */
+export function nameProblem(name: string, view: RunnerView | null): string | null {
+  if (!name) return null;
+  if (view?.projects.includes(name) || view?.missing.includes(name) || view?.cloning.includes(name)) return 'A project has this name already.';
+  return NAME.test(name) ? null : 'Letters, digits, dots, dashes and underscores, and a letter or digit first.';
+}
+
+/** The two ways a project begins. */
+export const Kinds = ({ from }: { from: 'here' | 'github' }) => (
+  <div className="switch">
+    <div role="tablist" aria-label="Where it comes from">
+      <a role="tab" href={to.newProject} aria-selected={from === 'here'}>
+        Start one
+      </a>
+      <a role="tab" href={to.fromGitHub()} aria-selected={from === 'github'}>
+        From GitHub
+      </a>
+    </div>
+  </div>
+);
 
 export function NewProject() {
   const view = runner.use();
@@ -17,8 +39,7 @@ export function NewProject() {
     if (!folder) void desk.projectsFolder().then(setFolder, () => {});
   }, [folder]);
   useEffect(() => remember('draft.project', description || null), [description]);
-  const taken = view?.projects.includes(name);
-  const problem = !name ? null : taken ? 'A project has this name already.' : NAME.test(name) ? null : 'Letters, digits, dots, dashes and underscores, and a letter or digit first.';
+  const problem = nameProblem(name, view);
 
   async function suggest() {
     setBusy('names');
@@ -44,6 +65,7 @@ export function NewProject() {
   return (
     <>
       <Head title="New project">A folder with git and a first commit, which the runner then works on</Head>
+      <Kinds from="here" />
       <div className="scroll">
         <form
           className="col doc"

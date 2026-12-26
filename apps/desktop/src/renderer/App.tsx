@@ -7,6 +7,7 @@ import { Deleting } from './Away.tsx';
 import { ChatPane, Head, NewChat } from './ChatPane.tsx';
 import { code } from './code.ts';
 import { attempt, desk, remember, remembered, runner, said, useDesk } from './desk.ts';
+import { FromGitHub } from './FromGitHub.tsx';
 import { leadsTo } from './links.ts';
 import { NewProject } from './NewProject.tsx';
 import { Empty, Guarded, Icon } from './parts.tsx';
@@ -260,7 +261,7 @@ export function App() {
             ) : route.page === 'runs' ? (
               <RunsPane task={route.task} name={route.name} />
             ) : route.page === 'new-project' ? (
-              <NewProject />
+              route.from === 'github' ? <FromGitHub key={route.clones ?? ''} project={route.clones} /> : <NewProject />
             ) : (
               <NewChat project={usual} onProject={pickProject} />
             )}

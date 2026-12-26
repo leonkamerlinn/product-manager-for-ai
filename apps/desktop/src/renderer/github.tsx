@@ -6,6 +6,7 @@ import { desk } from './desk.ts';
 export interface OnGitHub {
   account: Account;
   repositories?: Repository[];
+  here: Record<string, string>;
 }
 
 /** Under way. The same project is often shown in two places at once: that is one question. */
@@ -18,13 +19,12 @@ interface What {
   find?: string;
 }
 const keyOf = (what: What) => JSON.stringify(what);
-const whatOf = (find: string | null): What => (find === null ? { repositories: true } : { find });
 
 function ask(what: What, anew: boolean): Promise<OnGitHub> {
   const key = keyOf(what);
   const was = asked.get(key);
   if (was && !anew) return was;
-  const answer = desk.gitHub(what).catch((e: Error): OnGitHub => ({ account: { ok: false, why: 'unreachable', said: e.message } }));
+  const answer = desk.gitHub(what).catch((e: Error): OnGitHub => ({ account: { ok: false, why: 'unreachable', said: e.message }, here: {} }));
   asked.set(key, answer);
   void answer.then((a) => {
     if (asked.get(key) === answer) asked.delete(key);
@@ -34,22 +34,23 @@ function ask(what: What, anew: boolean): Promise<OnGitHub> {
   return answer;
 }
 
-/** Null while it asks. `find`: the repositories that a name may mean; without it, all of them. */
-export function useGitHub(find: string | null): { now: OnGitHub | null; again: () => void } {
-  const [found, setFound] = useState<{ find: string | null; now: OnGitHub } | null>(null);
+/** Null while it asks. With `find` the repositories that a name may mean, with `repositories` all of them, with neither who is signed in. */
+export function useGitHub(what: What): { now: OnGitHub | null; again: () => void } {
+  const key = keyOf(what);
+  const [found, setFound] = useState<{ key: string; now: OnGitHub } | null>(null);
   const load = useCallback(
     (anew: boolean) => {
       let gone = false;
-      void ask(whatOf(find), anew).then((now) => !gone && setFound({ find, now }));
+      void ask(JSON.parse(key) as What, anew).then((now) => !gone && setFound({ key, now }));
       return () => void (gone = true);
     },
-    [find],
+    [key],
   );
   useEffect(() => load(false), [load]);
   return {
-    now: found && found.find === find ? found.now : (last.get(keyOf(whatOf(find))) ?? null),
+    now: found?.key === key ? found.now : (last.get(key) ?? null),
     again: () => {
-      last.delete(keyOf(whatOf(find)));
+      last.delete(key);
       setFound(null);
       load(true);
     },

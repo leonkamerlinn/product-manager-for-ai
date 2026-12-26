@@ -239,11 +239,14 @@ export function NewChat({ project, onProject }: { project: string | null; onProj
           )}
           {view && !projects.length ? (
             <Empty title="No project is on this Mac yet">
-              <p>Add a repository you have, or start a new project.</p>
+              <p>Add a repository you have, here or on GitHub, or start a new project.</p>
               <div className="row center">
                 <button type="button" className="btn ink" onClick={() => void attempt(async () => { const s = await desk.addRepository(); if (s) tell(s); })}>
                   Add repository…
                 </button>
+                <a className="btn" href={to.fromGitHub()}>
+                  From GitHub…
+                </a>
                 <a className="btn" href={to.newProject}>
                   New project…
                 </a>

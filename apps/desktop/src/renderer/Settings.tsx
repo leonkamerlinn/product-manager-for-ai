@@ -3,7 +3,9 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import type { Settings as Read } from '../shared/bridge.ts';
 import { Head } from './ChatPane.tsx';
 import { attempt, desk, lookAtRunner, runner, tell, useDesk } from './desk.ts';
+import { Trouble, useGitHub } from './github.tsx';
 import { clock, Dialog, Empty } from './parts.tsx';
+import { PublishButton } from './Publish.tsx';
 import { to } from './route.ts';
 import { patchOf } from './settingsDraft.ts';
 
@@ -221,6 +223,9 @@ export function Settings() {
               <button type="button" className="btn" disabled={!can} onClick={() => void command('Adding the repository', () => desk.addRepository())}>
                 Add repository…
               </button>
+              <a className="btn" href={to.fromGitHub()}>
+                From GitHub…
+              </a>
               <a className="btn" href={to.newProject}>
                 New project…
               </a>
@@ -253,9 +258,14 @@ export function Settings() {
                     <option value="branch">Branch on this Mac</option>
                   </select>
                 </Field>
+                <div>
+                  <PublishButton project={name} />
+                </div>
               </div>
             ))}
           </section>
+
+          <OnGitHub />
 
           <section>
             <h2>This app</h2>
@@ -354,6 +364,16 @@ export function Settings() {
         </Dialog>
       )}
     </>
+  );
+}
+
+function OnGitHub() {
+  const { now, again } = useGitHub({});
+  return (
+    <section>
+      <h2>GitHub</h2>
+      {!now ? <p className="muted">Looking…</p> : now.account.ok ? <p className="muted">Signed in as {now.account.login}, with the GitHub CLI. Plan desk does not see its key.</p> : <Trouble account={now.account} again={again} />}
+    </section>
   );
 }
 

@@ -1,6 +1,6 @@
 // Tells when something in a folder changed, once for a burst. What packages and git's own store do
 // inside does not count; a commit or a switch of branch does.
-import { readFileSync, watch, type FSWatcher } from 'node:fs';
+import { readFileSync, statSync, watch, type FSWatcher } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 /** Of git's own: what is staged, and the branch. */
@@ -24,7 +24,17 @@ function quiet(path: string): boolean {
   return git >= 0 && !(parts.length === git + 2 && OF_GIT.includes(parts[git + 1]));
 }
 
-export function watchFolder(root: string, onChange: () => void, waitMs = 250): () => void {
+/** Which folder is at a path now: another one there later is another number. */
+function which(path: string): number | null {
+  try {
+    return statSync(path).ino;
+  } catch {
+    return null;
+  }
+}
+
+/** It may be gone when it is asked for or go away later: it is watched again once there is one. */
+export function watchFolder(root: string, onChange: () => void, waitMs = 250, lookMs = 2000): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const told = () => {
     // Not put off by the next change: a build that writes for a minute shows as it goes.
@@ -33,13 +43,37 @@ export function watchFolder(root: string, onChange: () => void, waitMs = 250): (
       onChange();
     }, waitMs);
   };
-  const watchers: FSWatcher[] = [watch(root, { recursive: true }, (_event, name) => !(name && quiet(name.toString())) && told())];
-  const git = gitFolder(root);
-  if (git) watchers.push(watch(git, (_event, name) => (!name || OF_GIT.includes(name.toString())) && told()));
-  // The folder was removed.
-  for (const w of watchers) w.on('error', () => w.close());
-  return () => {
-    clearTimeout(timer);
+  let watchers: FSWatcher[] = [];
+  const close = () => {
     for (const w of watchers) w.close();
+    watchers = [];
+  };
+  const begin = (path: string, recursive: boolean, counts: (name: string | null) => boolean) => {
+    try {
+      const w = watch(path, { recursive }, (_event, name) => counts(name) && told());
+      // The folder was removed.
+      w.on('error', () => w.close());
+      watchers.push(w);
+    } catch {
+      // It is not there: the next look sees when it is.
+    }
+  };
+  let last: string | null = null;
+  const look = () => {
+    const git = gitFolder(root);
+    const now = [which(root), git, git && which(git)].join();
+    if (now === last) return;
+    close();
+    begin(root, true, (name) => !(name && quiet(name)));
+    if (git) begin(git, false, (name) => !name || OF_GIT.includes(name));
+    if (last !== null) told();
+    last = now;
+  };
+  look();
+  const looking = setInterval(look, lookMs);
+  return () => {
+    clearInterval(looking);
+    clearTimeout(timer);
+    close();
   };
 }

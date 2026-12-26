@@ -125,8 +125,9 @@ async function allow(server: string, password: string, url: string): Promise<voi
 
 /** With a `password` it is a Plan desk on the internet as the owner has one: nobody is let in without
  * signing in, the runner neither. A task's stand-in agent then only works until it is stopped.
- * `onGitHub`: more projects, each cloned from a repository of its name; `local`: with no remote. */
-export async function startDesk(o: { port?: number; runner?: boolean; password?: string; onGitHub?: string[]; local?: string[] } = {}): Promise<Desk> {
+ * `onGitHub`: more projects, each cloned from a repository of its name; `local`: with no remote.
+ * `elsewhere`: known to Plan desk, and never on this Mac. */
+export async function startDesk(o: { port?: number; runner?: boolean; password?: string; onGitHub?: string[]; local?: string[]; elsewhere?: string[] } = {}): Promise<Desk> {
   isolateGit();
   const { repo, remote } = makeRepoWithRemote();
   for (const [file, text] of Object.entries(FILES)) {
@@ -177,7 +178,7 @@ export async function startDesk(o: { port?: number; runner?: boolean; password?:
     const said = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { text: string }[] };
     if (said.isError) throw new Error(`${name}: ${said.content[0]?.text}`);
   };
-  await tool('register_project', { name: 'shop' });
+  for (const name of ['shop', ...(o.elsewhere ?? [])]) await tool('register_project', { name });
   const make = async (title: string, body: string, kind = 'issue', released = true) => (await api('POST', '/api/tasks', { project: 'shop', kind, title, body, released })).id as number;
 
   const plan = await make('Login page loops on iPhone', 'After signing in, Safari goes back to the login page. Chrome is fine.');

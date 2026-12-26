@@ -5,6 +5,7 @@ import { onPlace } from './code.ts';
 import { attempt, desk, keyOf, remember, remembered, soon, tell, useSettled } from './desk.ts';
 import { DiffView } from './DiffView.tsx';
 import { Dialog, Empty, Icon } from './parts.tsx';
+import { PublishButton } from './Publish.tsx';
 import { look, wanted } from './view.ts';
 
 type Changed = GitView['files'][number];
@@ -131,6 +132,8 @@ export function ChangesPane({ place, chat, changes }: { place: Place; chat: Chat
     [setWorking],
   );
 
+  /** The owner's own folder, no agent's copy. */
+  const own = place.chat === undefined && place.task === undefined;
   if (view === undefined) return <div className="empty" />;
   if (view === null)
     return (
@@ -151,6 +154,7 @@ export function ChangesPane({ place, chat, changes }: { place: Place; chat: Chat
                 ? 'The agent has changed nothing yet. What it changes shows up here, line by line, as it works.'
                 : 'Your own folder is as it was at the last commit.'}
           </p>
+          {own && <PublishButton project={place.project} />}
         </Empty>
         {chat && view.ahead > 0 && <Leave place={place} chat={chat} view={view} />}
       </>
@@ -222,11 +226,12 @@ export function ChangesPane({ place, chat, changes }: { place: Place; chat: Chat
         )
       ) : (
         <div className="bar">
-          <span className="muted">
+          <span className="grow muted">
             {place.task !== undefined
               ? `${view.uncommitted ? `${view.uncommitted} not committed yet, ` : ''}${view.ahead} ${view.ahead === 1 ? 'commit' : 'commits'} on the task's branch, ${view.branch}`
               : `Your own folder on branch ${view.branch}. Commit it in the terminal.`}
           </span>
+          {own && <PublishButton project={place.project} />}
         </div>
       )}
     </>

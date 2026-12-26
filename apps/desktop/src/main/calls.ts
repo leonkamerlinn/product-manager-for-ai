@@ -8,9 +8,10 @@ import { expandHome, type RunnerConfig } from '../../../../runner/config.ts';
 import { changedPaths } from '../../../../runner/chat/snapshot.ts';
 import { chatStore } from '../../../../runner/chat/store.ts';
 import { readStatus, isFresh } from '../../../../runner/status.ts';
+import { readPlaces } from '../../../../runner/places.ts';
 import { PROJECT_NAME } from '../../../../runner/projects.ts';
 import { awayReason, copiesOf } from '../../../../runner/worktree.ts';
-import { BUSY, type Chat, type ChatView, type DeskCalls, type Place, type PublishLook, type RunnerView, type Settings } from '../shared/bridge.ts';
+import { BUSY, type Account, type Chat, type ChatView, type DeskCalls, type Place, type PublishLook, type Repository, type RunnerView, type Settings } from '../shared/bridge.ts';
 import type { Deletes } from './deleting.ts';
 import { files } from './files.ts';
 import { folderOf, type Folder } from './folders.ts';
@@ -233,7 +234,11 @@ export function makeCalls(o: {
     },
 
     away: (project) => awayOf(home, o.config(), project),
-    gitHub: ({ repositories, find }) => asked(['github', ...(find !== undefined ? ['--find', find] : repositories ? ['--repositories'] : [])]),
+    async gitHub({ repositories, find }) {
+      const said = await asked<{ account: Account; repositories?: Repository[] }>(['github', ...(find !== undefined ? ['--find', find] : repositories ? ['--repositories'] : [])]);
+      const { repos } = o.config();
+      return { ...said, here: Object.fromEntries(Object.entries(readPlaces(home)).flatMap(([project, p]) => (p.github && Object.hasOwn(repos, project) ? [[p.github.toLowerCase(), project]] : []))) };
+    },
     async cloneProject({ repository, project, folder: parent, name }) {
       const config = o.config();
       if (project !== null) {

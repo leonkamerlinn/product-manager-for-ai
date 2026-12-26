@@ -2,10 +2,10 @@
 // deleted. Each test goes on where the one before it ended.
 import { after, afterEach, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Locator } from 'playwright-core';
-import { sh } from '../../../../tests/support/git.ts';
+import { commit, sh } from '../../../../tests/support/git.ts';
 import { drive, until, type Driven } from '../support/app.ts';
 import { startDesk, type Desk } from '../support/desk.ts';
 
@@ -14,7 +14,7 @@ let desk: Desk;
 let d: Driven;
 
 before(async () => {
-  desk = await startDesk({ password: PASSWORD, onGitHub: ['alpha', 'beta'], local: ['gamma'] });
+  desk = await startDesk({ password: PASSWORD, onGitHub: ['alpha', 'beta'], local: ['gamma'], elsewhere: ['web', 'someone/website'] });
   d = await drive(desk, PASSWORD);
 });
 after(async () => {
@@ -200,9 +200,120 @@ test('a task whose work was in the deleted folder is built again when the owner 
   await desk.api('POST', `/api/tasks/${task}/send`, { kind: 'review_changes', hash });
   await d.go(`#/t/${task}`);
   await button('Build it again').waitFor({ timeout: 30_000 });
-  await mid().getByText('its work was only in the deleted folder').waitFor();
+  await mid().locator('.head').getByText('its work was only in the deleted folder').waitFor();
   await button('Build it again').click();
   await button('Stop the agent').waitFor();
+});
+
+test('a repository is chosen on GitHub, cloned and added', async () => {
+  const from = join(desk.code, 'gamma');
+  desk.gh.repository('someone/website', { from, private: false, pushed_at: '2026-12-20T00:00:00Z' });
+  desk.gh.repository('team/tool', { from, pushed_at: '2026-12-24T00:00:00Z' });
+  await d.go('#/new-project');
+  await mid().getByRole('tab', { name: 'From GitHub' }).click();
+  const rows = mid().getByRole('list', { name: 'Repositories' }).getByRole('listitem');
+  await rows.first().waitFor();
+  const shown = async () => (await rows.locator('b').allInnerTexts()).join();
+  assert.equal(await shown(), 'team/tool,someone/website,someone/alpha,someone/beta');
+  assert.match(await rows.nth(1).innerText(), /public, 20 Dec/);
+  assert.match(await rows.nth(0).innerText(), /private/);
+  await looks('from-github');
+  await mid().getByLabel('Search').fill('WEB');
+  assert.equal(await shown(), 'someone/website');
+  await mid().getByLabel('Search').fill('beta');
+  await rows.first().getByText('on this Mac').waitFor();
+  await rows.first().getByRole('link').click();
+  await until('its page', () => d.page.url().endsWith('#/p/beta'));
+  await mid().getByRole('link', { name: 'New chat' }).waitFor();
+
+  await d.go('#/new-project/github');
+  await rows.nth(1).getByRole('button').click();
+  await dialog().getByText(desk.code).waitFor();
+  const name = dialog().getByLabel('Name');
+  assert.equal(await name.inputValue(), 'website');
+  await name.fill('gamma');
+  await dialog().getByText('A project has this name already.').waitFor();
+  assert.equal(await button('Clone and add', dialog()).isDisabled(), true);
+  await name.fill('site');
+  await looks('clone-dialog');
+  desk.gh.clones('slow');
+  await button('Clone and add', dialog()).click();
+  await rows.nth(1).getByText('Cloning…').waitFor();
+  await rows.nth(1).getByRole('button', { name: 'Cancel' }).click();
+  await until('it can be chosen again', async () => (await rows.nth(1).getByRole('button', { name: 'Cancel' }).count()) === 0);
+  assert.equal(existsSync(at('site')), false);
+  desk.gh.clones(null);
+  await rows.nth(1).getByRole('button').click();
+  await dialog().getByLabel('Name').fill('site');
+  await button('Clone and add', dialog()).click();
+  await until('a chat with it can start', () => d.page.url().endsWith('#/new/site'));
+  await until('it is offered', async () => (await offered()).includes('site'));
+  assert.equal(settings().site.path, at('site'));
+});
+
+test('a project that was never here is cloned from the repository the owner chooses', async () => {
+  // A name is no address, whatever it looks like: nothing is offered to be cloned.
+  await d.go(`#/p/${encodeURIComponent('someone/website')}`);
+  await mid().getByText('No repository of yours is called someone/website').waitFor();
+  assert.equal(await button('Clone from GitHub').count(), 0);
+  await d.go('#/p/web');
+  await mid().getByText('No repository of yours is called web').waitFor();
+  await mid().getByRole('link', { name: 'Choose it on GitHub…' }).click();
+  await mid().getByRole('heading', { name: 'Clone web' }).waitFor();
+  await mid().getByRole('listitem').filter({ hasText: 'team/tool' }).getByRole('button').click();
+  assert.equal(await dialog().getByLabel('Name').count(), 0);
+  await button('Clone', dialog()).click();
+  await until('a chat with it can start', () => d.page.url().endsWith('#/new/web'));
+  assert.equal(sh(at('web'), 'remote', 'get-url', 'origin'), 'git@github.com:team/tool.git');
+});
+
+test('Settings says who is signed in to GitHub, or what to do', async () => {
+  await d.go('#/settings');
+  await mid().getByText('Signed in as someone, with the GitHub CLI.').waitFor();
+  await d.go('#/new-project/github');
+  desk.gh.signOut();
+  await mid().getByRole('list', { name: 'Repositories' }).waitFor();
+  await d.go('#/settings');
+  await mid().getByText('gh auth login').waitFor();
+  await mid().getByText('gh auth login').scrollIntoViewIfNeeded();
+  await looks('settings-signed-out');
+  desk.gh.signIn();
+  await button('Check again').click();
+  await mid().getByText('Signed in as someone, with the GitHub CLI.').waitFor();
+});
+
+test('a project of this Mac only is published, and what would go out is said first', async () => {
+  desk.gh.organizations(['team']);
+  commit(at('gamma'), '.env', 'KEY=1\n');
+  writeFileSync(join(at('gamma'), 'notes.txt'), 'not yet\n');
+  await d.go('#/new/gamma');
+  await right().getByRole('tab', { name: 'Changes' }).click();
+  await button('Publish to GitHub…', right()).click();
+  await dialog().getByText('Creates the private repository').waitFor();
+  assert.deepEqual(await dialog().getByLabel('Owner').locator('option').allInnerTexts(), ['someone', 'team']);
+  await dialog().getByText('pushes the branch main to it, with 2 commits.').waitFor();
+  await dialog().getByText('1 file is not committed and stays on this Mac only.').waitFor();
+  await dialog().getByText('agents hand in their work here as pull requests').waitFor();
+  await dialog().getByText('.env', { exact: true }).waitFor();
+  await looks('publish-dialog');
+  await button('Go back', dialog()).click();
+
+  await d.go('#/settings');
+  const group = mid().locator('.group').filter({ has: d.page.getByRole('heading', { name: /^gamma/ }) });
+  await button('Publish to GitHub…', group).click();
+  await dialog().getByLabel('Owner').selectOption('team');
+  desk.gh.pushes('ERROR: the connection was lost');
+  await button('Publish anyway', dialog()).click();
+  await dialog().getByRole('alert').getByText('The repository team/gamma was created, and the push failed').waitFor();
+  desk.gh.pushes(null);
+  await button('Try again', dialog()).click();
+  await d.page.getByRole('status').getByText('gamma is on GitHub, as the private repository team/gamma.').waitFor();
+  await until('the button is gone', async () => (await button('Publish to GitHub…', group).count()) === 0);
+  assert.equal(sh(at('gamma'), 'remote', 'get-url', 'origin'), 'git@github.com:team/gamma.git');
+  assert.equal(desk.gh.calls().filter((c) => c[1] === 'create').length, 1);
+  await d.go('#/new/gamma');
+  await right().getByText('Commit it in the terminal').waitFor();
+  assert.equal(await button('Publish to GitHub…', right()).count(), 0);
 });
 
 test('nothing went wrong in the page meanwhile', () => assert.deepEqual(d.wrong, []));

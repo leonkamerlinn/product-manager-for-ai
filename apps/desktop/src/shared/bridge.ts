@@ -207,8 +207,8 @@ export interface DeskCalls {
 
   /** Null when it is on this Mac. */
   away(project: string): Away | null;
-  /** Who is signed in to GitHub with `gh`; with `repositories` all there are, with `find` those that are called so. */
-  gitHub(o: { repositories?: boolean; find?: string }): { account: Account; repositories?: Repository[] };
+  /** Who is signed in to GitHub with `gh`; with `repositories` all there are, with `find` those that are called so. `here`: the projects of this Mac by their repository, in small letters. */
+  gitHub(o: { repositories?: boolean; find?: string }): { account: Account; repositories?: Repository[]; here: Record<string, string> };
   /** Gives the project's name. `project`: one that Plan desk has already. Without `folder` it goes where it was, or beside the others. */
   cloneProject(o: { repository: string; project: string | null; folder: string | null; name: string | null }): string;
   cancelClone(project: string): void;

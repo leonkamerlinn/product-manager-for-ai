@@ -43,10 +43,14 @@ const short = (path: string) => path.replace(/^\/Users\/[^/]+(?=\/)/, '~');
 /** Clones that the owner stopped: their end is no news. */
 const stopped = new Set<string>();
 
+/** The repositories that are being cloned from this window, and what each is called here. */
+export const cloning = store<Record<string, string>>({});
+
 /** Goes on when the page that began it is gone. */
 export async function clone(o: { repository: string; project: string | null; folder: string | null; name: string | null }): Promise<string | null> {
   const called = o.project ?? o.name ?? o.repository.split('/')[1];
   stopped.delete(called);
+  cloning.set((was) => ({ ...was, [o.repository]: called }));
   try {
     const project = await desk.cloneProject(o);
     tell(`${project} is on this Mac.`);
@@ -55,6 +59,7 @@ export async function clone(o: { repository: string; project: string | null; fol
     if (!stopped.delete(called)) tell((e as Error).message, true);
     return null;
   } finally {
+    cloning.set(({ [o.repository]: _, ...others }) => others);
     lookAtRunner();
   }
 }
@@ -69,8 +74,9 @@ export const deleting = store<{ project: string; github: string | null } | null>
 /** `few`: without the way to delete it. */
 function Ways({ project, away, few }: { project: string; away: Away; few?: boolean }) {
   const view = runner.use();
-  const cloning = view?.cloning.includes(project) ?? false;
-  const { now, again } = useGitHub(away.github ?? project);
+  const busyNow = view?.cloning.includes(project) ?? false;
+  // Only what was noted here is an address. A name that looks like one is anybody's.
+  const { now, again } = useGitHub(away.github ? { find: away.github } : project.includes('/') ? {} : { find: project });
   const [other, setOther] = useState<{ folder: string | null; path: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -96,7 +102,7 @@ function Ways({ project, away, few }: { project: string; away: Away; few?: boole
 
   const repositories = now?.repositories ?? [];
   const one = repositories.length === 1 ? repositories[0] : null;
-  if (cloning)
+  if (busyNow)
     return (
       <div className="ways">
         <div>

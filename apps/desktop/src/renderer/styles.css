@@ -194,6 +194,17 @@ legend { padding: 0 0 6px; font-weight: 600; }
 .trouble code { background: var(--raised); border-radius: 4px; padding: 1px 5px; color: var(--ink); user-select: all; }
 .empty :is(.ways, .trouble) { justify-items: center; }
 .empty .ways > div:not(.note) { justify-content: center; }
+.repos { list-style: none; padding: 0; display: grid; gap: 1px; margin-inline: -10px; }
+.repos li { display: flex; gap: 10px; align-items: center; border-radius: 7px; }
+.repos li:has(> .btn), .repos li > :is(a, button:not(.btn)) { padding: 7px 10px; }
+.repos li > :is(a, button:not(.btn)) { flex: 1; display: flex; gap: 10px; align-items: center; border-radius: 7px; text-decoration: none; }
+.repos li > :is(a, button:not(.btn)):hover { background: var(--raised); }
+.repos b { display: block; font-weight: 500; overflow-wrap: anywhere; }
+.repos small { font-size: 12.5px; }
+dialog ul.mono { padding-inline-start: 20px; margin-top: 4px; overflow-wrap: anywhere; }
+dialog .row.wrap { margin-top: 0; gap: 6px 10px; }
+dialog .row .row { margin-top: 0; }
+dialog .row select { width: auto; }
 .strip { display: grid; gap: 10px; padding: 12px 18px 14px; background: var(--raised); border-bottom: 1px solid var(--line); flex: none; }
 .strip p { overflow-wrap: anywhere; }
 .strip .ways { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; }
@@ -201,6 +212,7 @@ legend { padding: 0 0 6px; font-weight: 600; }
 /* A task: the web app's page, or the agent's work. */
 .switch { display: flex; gap: 12px; align-items: center; padding: 8px 18px; border-bottom: 1px solid var(--line); flex: none; }
 .switch [role='tablist'], .switch2 { display: flex; background: var(--side); border-radius: 7px; padding: 2px; flex: none; }
+.switch a[role='tab'] { text-decoration: none; }
 :is(.switch, .switch2) [role='tab'] { padding: 3px 11px; border-radius: 5px; color: var(--muted); font-weight: 500; font-size: 13px; }
 :is(.switch, .switch2) [role='tab'][aria-selected='true'] { background: var(--ground); color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
 .switch select { border: 0; background: none; color: var(--muted); font-size: 13px; }
