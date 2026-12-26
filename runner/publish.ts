@@ -9,7 +9,7 @@ import { withRepoLock } from './lock.ts';
 import { notePlace, readPlaces } from './places.ts';
 import { safeGitArgs } from './safeGit.ts';
 import { secretPaths } from './secretFiles.ts';
-import { awayReason, git, nameOnGitHub, originUrl, repoIsThere } from './worktree.ts';
+import { awayReason, baseRef, git, nameOnGitHub, originUrl, repoIsThere } from './worktree.ts';
 
 interface Project {
   home: string;
@@ -47,6 +47,9 @@ async function ready({ project, path }: Project): Promise<{ branch: string; head
   const head = await git(path, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).catch(() => {
     throw new Error(`${project} has no commit yet, so there is nothing to publish.`);
   });
+  // Agents take the branch that is published first for the one to build on, and so does GitHub.
+  const base = await baseRef(path);
+  if (branch !== base) throw new Error(`${project} is on the branch ${branch}, and agents build on ${base}. Switch to ${base} to publish it.`);
   return { branch, head };
 }
 

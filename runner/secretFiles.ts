@@ -38,8 +38,22 @@ export function namesSecretFile(text: string): boolean {
 /** An example of an env file: it is there to be read, and holds no secret. */
 const ENV_EXAMPLE = /(^|\/)\.env\.(?:example|sample|template|dist)$/i;
 
+/** Names that count only before files go out to GitHub: there a warning too many costs a look, and one too few a secret. */
+const ALSO_SECRET = new RegExp(
+  String.raw`(?:^|/)(?:${[
+    String.raw`(?!(?:example|sample|template|dist)\.)[^/]+\.env`,
+    String.raw`\.env-(?!example|sample|template|dist)[^/]+`,
+    String.raw`\.envrc|\.dev\.vars`,
+    String.raw`[^/]*service[-_]?account[^/]*\.json`,
+    String.raw`\.git-credentials|\.pypirc|\.htpasswd`,
+    String.raw`[^/]+\.p8`,
+    String.raw`[^/]*\.tfstate(?:\.[^/]+)?|[^/]*\.tfvars`,
+  ].join('|')})$`,
+  'i',
+);
+
 /** Of a repository's files, those whose names say that secrets are in them. */
-export const secretPaths = (files: string[]): string[] => files.filter((f) => SECRET_FILE.test(`/${f.replace(ENV_EXAMPLE, '$1example')}`));
+export const secretPaths = (files: string[]): string[] => files.filter((f) => ALSO_SECRET.test(f) || SECRET_FILE.test(`/${f.replace(ENV_EXAMPLE, '$1example')}`));
 
 /**
  * Some output names a secret file anywhere (grep's `path:line:` and `path-line-`, a listing, a

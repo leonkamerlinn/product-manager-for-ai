@@ -4,12 +4,15 @@ import { existsSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { REPOSITORY, run } from './github.ts';
 
+/** Finder leaves it in a folder it had open, and shows that folder as empty. */
+const FINDERS = '.DS_Store';
+
 /** Why a clone cannot go to a folder; null when it can. */
 export function cloneProblem(target: string): string | null {
   if (!existsSync(dirname(target))) return `The folder ${dirname(target)} is not there.`;
   if (!existsSync(target)) return null;
   if (!statSync(target).isDirectory()) return `${target} is a file.`;
-  return readdirSync(target).length ? `${target} is not empty. Choose another folder, or move what is in it.` : null;
+  return readdirSync(target).some((name) => name !== FINDERS) ? `${target} is not empty. Choose another folder, or move what is in it.` : null;
 }
 
 export async function cloneInto(o: { repository: string; target: string; gh?: string; signal?: AbortSignal }): Promise<void> {
@@ -27,6 +30,7 @@ export async function cloneInto(o: { repository: string; target: string; gh?: st
     const late = cloneProblem(target);
     if (late) throw new Error(late);
     // Onto an empty folder too.
+    rmSync(join(target, FINDERS), { force: true });
     renameSync(hidden, target);
   } catch (e) {
     clear();

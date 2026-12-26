@@ -4,6 +4,8 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { ServerError } from '../runner/client.ts';
+import { loadConfig } from '../runner/config.ts';
 import { copyState, repairCopies, settleCopy } from '../runner/oldCopies.ts';
 import { ensureWorktree, WorkGone, worktreePath } from '../runner/worktree.ts';
 import { commit, isolateGit, makeRepoWithRemote, sh, tmp } from './support/git.ts';
@@ -186,6 +188,8 @@ test('work that was only in the old folder is not taken for there', async () => 
 });
 
 type World = Awaited<ReturnType<typeof world>>;
+/** What the task's page has under its notes. */
+const notes = async (w: World, id: number) => (await w.detail(id)).progress.filter((p) => p.kind === 'task_note').map((p) => p.text);
 /** A built task that the owner sent back, with the runner stopped: its session and its copy are of the folder that is there now. */
 async function sentBack(t: TestContext): Promise<{ w: World; id: number; session: string; branch: string }> {
   const w = await world(t);
@@ -216,6 +220,9 @@ test('a task with its branch on the remote goes on in a new session', async (t) 
   assert.equal((await w.detail(id)).runtime!.attempts, 1, 'setting the old copy aside was no attempt');
   assert.deepEqual(w.problems(), []);
   assert.match(w.lines.join('\n'), /set-aside/);
+  // The owner sees it on the task, and the agent that goes on reads it there. It stays.
+  const place = join(w.home, 'set-aside', `alpha-${today()}`, `task-${id}`);
+  assert.deepEqual(await notes(w, id), [`From the runner: the folder of alpha is another clone now, and this task's old copy was set aside. Commits that were not pushed and files that were not committed are only there: ${place}`]);
 });
 
 test('a task whose work is gone waits for the owner', async (t) => {
@@ -234,11 +241,18 @@ test('a task whose work is gone waits for the owner', async (t) => {
   assert.deepEqual([runtime!.attempts, runtime!.session_id], [0, null]);
   assert.deepEqual([first.stoppedByOwner(), first.lostWork()], [[id], [id]]);
   assert.deepEqual(w.problems(), []);
+  assert.deepEqual(await notes(w, id), [`From the runner: the work on this task was only in the deleted folder of alpha. Its branch is in no repository. The files are in ${place}`]);
   await first.sync();
   // Something else to read is no Start: the agent would look for work that is not there.
   await w.api('POST', `/api/tasks/${id}/comments`, { body: 'How is it going?' });
   await first.sync();
   await first.stop();
+
+  // The project is taken out for a while: its tasks are in no queue, and that is no Start either.
+  const without = w.make({ config: { ...loadConfig(w.home), repos: {} } });
+  await without.start();
+  await without.sync();
+  await without.stop();
 
   const second = w.make();
   await second.start();
@@ -249,6 +263,92 @@ test('a task whose work is gone waits for the owner', async (t) => {
   const run = await until(() => starts(w.record)[before], 'it to start');
   assert.equal(run.resumed, false);
   assert.deepEqual([second.stoppedByOwner(), second.lostWork()], [[], []]);
+});
+
+/** A task whose build is in review, with the runner stopped. */
+async function inReview(t: TestContext, more: Parameters<typeof world>[1] = {}): Promise<{ w: World; id: number; branch: string; place: string }> {
+  const w = await world(t, more);
+  const runner = w.make();
+  await runner.start();
+  const id = await w.newTask('Add CSV export');
+  await w.settled(id, 'waiting_for_me');
+  await w.accept(id);
+  const built = await w.settled(id, 'needs_review');
+  await runner.stop();
+  return { w, id, branch: built.git!.branch!, place: join(w.home, 'set-aside', `alpha-${today()}`, `task-${id}`) };
+}
+async function sendBack(w: World, id: number): Promise<void> {
+  await w.api('POST', `/api/tasks/${id}/comments`, { body: 'Not yet.' });
+  const { hash } = (await w.api('GET', `/api/tasks/${id}/preview?kind=review_changes`)).data;
+  assert.equal((await w.api('POST', `/api/tasks/${id}/send`, { kind: 'review_changes', hash })).status, 200);
+}
+
+test('work in review that is in no repository any more is said before the owner takes it for done', async (t) => {
+  const { w, id, place } = await inReview(t);
+  cloneAgain(w.repo, w.remote);
+  const before = starts(w.record).length;
+  const runner = w.make();
+  await runner.start();
+  await until(async () => (await notes(w, id)).length > 0, 'the note');
+  assert.match((await notes(w, id))[0], /Its branch is in no repository\. The files are in /);
+  assert.equal(existsSync(join(place, `task-${id}.txt`)), true);
+  assert.deepEqual(runner.lostWork(), [], 'nothing to build while it is in review');
+  // Sent back, it waits for the owner like any other whose work is gone.
+  await sendBack(w, id);
+  await runner.sync();
+  await runner.sync();
+  assert.deepEqual(runner.lostWork(), [id]);
+  assert.equal(starts(w.record).length, before);
+  assert.equal((await notes(w, id)).length, 1, 'said once');
+  await runner.startRun(id);
+  await until(() => starts(w.record)[before], 'it to start');
+});
+
+test('work in review whose branch is on the remote goes on from there', async (t) => {
+  const { w, id, branch, place } = await inReview(t);
+  sh(w.repo, 'push', '-q', 'origin', branch);
+  writeFileSync(join(w.worktree(id), 'not-pushed.txt'), 'mine\n');
+  cloneAgain(w.repo, w.remote);
+  const before = starts(w.record).length;
+  const runner = w.make();
+  await runner.start();
+  await until(async () => (await notes(w, id)).length > 0, 'the note');
+  assert.match((await notes(w, id))[0], /another clone now/);
+  assert.equal(readFileSync(join(place, 'not-pushed.txt'), 'utf8'), 'mine\n');
+  assert.deepEqual(runner.lostWork(), []);
+  await sendBack(w, id);
+  await until(() => starts(w.record)[before], 'it to start');
+  assert.equal(sh(w.worktree(id), 'branch', '--show-current'), branch);
+  assert.equal(existsSync(join(w.worktree(id), `task-${id}.txt`)), true);
+});
+
+test('what Plan desk could not be told is told later, also by the next runner', async (t) => {
+  const { w, id } = await inReview(t);
+  cloneAgain(w.repo, w.remote);
+  const tried: number[] = [];
+  const deaf = { ...w.client, addNote: async (task: number) => (tried.push(task), Promise.reject(new Error('Plan desk does not answer.'))) };
+  const first = w.make({ client: deaf });
+  await first.start();
+  await until(() => tried.length > 0, 'a try');
+  await first.stop();
+  assert.deepEqual(await notes(w, id), []);
+  const second = w.make();
+  await second.start();
+  await until(async () => (await notes(w, id)).length > 0, 'the note');
+  await second.sync();
+  assert.equal((await notes(w, id)).length, 1);
+});
+
+test('a Plan desk that takes no notes from a runner gets a problem instead', async (t) => {
+  const { w, id } = await inReview(t);
+  cloneAgain(w.repo, w.remote);
+  const old = { ...w.client, addNote: async () => Promise.reject(new ServerError(404, 'not_found', 'No such runner route.')) };
+  const runner = w.make({ client: old });
+  await runner.start();
+  const [said] = await until(() => (w.problems().length ? w.problems() : null), 'the problem');
+  assert.match(JSON.stringify(said), new RegExp(`Task #${id}: the work on this task was only in the deleted folder of alpha`));
+  await runner.sync();
+  assert.equal(w.problems().length, 1);
 });
 
 test('a task that was only planned goes on', async (t) => {
@@ -277,4 +377,5 @@ test('the old copy of a finished task is set aside, not tried again and again', 
   await until(() => !existsSync(w.worktree(id)), 'the old copy to be moved');
   assert.deepEqual(readdirSync(join(w.home, 'set-aside', `alpha-${today()}`)), [`task-${id}`]);
   assert.equal(existsSync(`${worktreePath(w.home, 'alpha', id)}.branch`), false);
+  assert.match((await notes(w, id)).join('\n'), /old copy was set aside/);
 });

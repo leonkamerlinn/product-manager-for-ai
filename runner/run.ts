@@ -2,6 +2,7 @@
 // Whether the step got done is not decided here: Plan desk answers that (see loop.ts).
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import type { RunnerItem } from './client.ts';
 import { expandHome, type RunnerConfig } from './config.ts';
 import type { AgentDriver, RunEnd, RunningAgent, StreamFacts } from './drivers.ts';
 import { ensureGuardHooks, guardEnv } from './guard.ts';
@@ -78,6 +79,9 @@ export function noRun(sessionId: string, failure: string | null = null): RunOutc
   return { exitCode: null, facts: { ...NO_FACTS }, timedOut: false, gatePassed: false, sessionId, logPath: '', started: false, failure, worktree: null, branch: null, fresh: null, workGone: null };
 }
 
+/** The task has been built, in part at least. A plan may be changed in the middle of a build: the branch on record says that one began. */
+export const hasWork = (item: RunnerItem): boolean => !!item.git?.branch || item.status === 'in_progress' || item.status === 'needs_review';
+
 export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> {
   const { item } = run;
   const now = deps.now ?? Date.now;
@@ -102,8 +106,7 @@ export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> 
       taskId: item.task_id,
       title: item.title,
       recordedBranch: item.git?.branch ?? null,
-      // A plan may be changed in the middle of a build: the branch on record says that one began.
-      hasWork: !!item.git?.branch || item.status === 'in_progress' || item.status === 'needs_review',
+      hasWork: hasWork(item),
     });
     if (tree.setAside) return { ...outcome, fresh: tree.setAside };
     mkdirSync(dirname(settings), { recursive: true });

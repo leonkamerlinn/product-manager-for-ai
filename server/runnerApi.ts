@@ -43,6 +43,11 @@ export function runnerRouter(domain: Domain, problems: Problems): Router {
     res.json({ runtime: domain.setRuntime(id(req), req.body) });
   });
 
+  /** What the owner and the task's next agent must know: where the files of an old copy are. */
+  r.post('/tasks/:id/notes', (req, res) => {
+    res.status(201).json({ note: domain.claudeAddNote(id(req), req.body?.text) });
+  });
+
   r.post('/problems', (req, res) => {
     const t = Date.now();
     reports = reports.filter((at) => at > t - 60_000);

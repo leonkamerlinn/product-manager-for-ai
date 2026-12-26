@@ -10,7 +10,7 @@ import { startOf, stopLeftovers, writeChildren, type Child } from './children.ts
 import { expandHome, watchConfig, type RunnerConfig } from './config.ts';
 import { ClaudeDriver, sessionGone, type AgentDriver, type RunningAgent, type StreamFacts } from './drivers.ts';
 import { followEvents, type Down } from './events.ts';
-import { noRun, runStep, type RunOutcome } from './run.ts';
+import { hasWork, noRun, runStep, type RunOutcome } from './run.ts';
 import { schedule, type PlannedRun, type Schedule } from './scheduler.ts';
 import { noteServers } from './servers.ts';
 import { watchRun } from './watch.ts';
@@ -18,7 +18,7 @@ import { clearStatus, writeStatus, type RunnerStatus } from './status.ts';
 import { withRepoLock } from './lock.ts';
 import { settleCopy } from './oldCopies.ts';
 import { lookAtPlaces, readPlaces } from './places.ts';
-import { awayReason, deliveryOf, prState, removeIfFinished, repoIsThere, worktreePath, worktreeTaskIds, type PrState } from './worktree.ts';
+import { awayReason, deliveryOf, prState, removeIfFinished, repoIsThere, settleInReview, worktreePath, worktreeTaskIds, type PrState } from './worktree.ts';
 
 /** A runner counts as connected for 90 seconds after a hello. */
 export const HELLO_MS = 30_000;
@@ -154,6 +154,24 @@ function readStopped(file: string): [number, Stopped][] {
   }
 }
 
+/** A note for a task's page, until Plan desk has it. */
+interface Untold {
+  task: number;
+  text: string;
+}
+function readUntold(file: string): Untold[] {
+  try {
+    return (JSON.parse(readFileSync(file, 'utf8')) as Partial<Untold>[]).filter((n): n is Untold => typeof n?.task === 'number' && typeof n.text === 'string');
+  } catch {
+    return [];
+  }
+}
+
+const workGone = (at: string) => `Its work was only in the deleted folder. The files are in ${at}. Start it to build it again.`;
+/** For the owner and for the agent that goes on. */
+const onlyThere = (project: string, at: string) => `the work on this task was only in the deleted folder of ${project}. Its branch is in no repository. The files are in ${at}`;
+const replaced = (project: string, at: string) => `the folder of ${project} is another clone now, and this task's old copy was set aside. Commits that were not pushed and files that were not committed are only there: ${at}`;
+
 export function createRunner(deps: RunnerDeps): Runner {
   const { home, client, runnerId, host, version } = deps;
   const now = deps.now ?? Date.now;
@@ -184,7 +202,12 @@ export function createRunner(deps: RunnerDeps): Runner {
   const couldNotStart = new Map<number, string>();
   /** By task: what waits for the owner's start. On file, so a runner that starts again leaves it alone too. */
   const stoppedFile = join(home, 'stopped.json');
+  const untoldFile = join(home, 'notes.json');
   const ownerStopped = new Map<number, Stopped>(readStopped(stoppedFile));
+  /** What Plan desk has yet to hear, as it is on file. */
+  const untold: Untold[] = readUntold(untoldFile);
+  /** The tasks that a step waits for, as of the last look. */
+  let inQueue = new Set<number>();
   /** What GitHub said of a pull request, and when. */
   const prSeen = new Map<string, { state: PrState; at: number }>();
   let tidiedAt = 0;
@@ -298,11 +321,42 @@ export function createRunner(deps: RunnerDeps): Runner {
     await sync();
   }
 
-  /** A step that is done, or that the owner has answered since, is another step now: that one runs. Work that is gone is as gone in the next step. */
+  /** A step that is done, or that the owner has answered since, is another step now: that one runs. Work that is gone stays gone, whatever the step, and while there is none too. */
   function forgetStopped(items: RunnerItem[]): void {
-    const over = [...ownerStopped].filter(([id, s]) => !items.some((i) => i.task_id === id && (i.key === s.key || s.why !== null)));
+    const over = [...ownerStopped].filter(([id, s]) => s.why === null && !items.some((i) => i.task_id === id && i.key === s.key));
     for (const [id] of over) ownerStopped.delete(id);
     if (over.length) saveStopped();
+  }
+
+  /** Those that would run if the owner had not stopped them, or if their work were there. */
+  const stoppedNow = () => [...ownerStopped].filter(([id]) => inQueue.has(id));
+
+  // ---------- notes on tasks ----------
+  /** Keeps a note until Plan desk has it. */
+  function tellTask(task: number, text: string): void {
+    untold.push({ task, text });
+    saveUntold();
+  }
+  function saveUntold(): void {
+    try {
+      writeFileSync(`${untoldFile}.tmp`, `${JSON.stringify(untold)}\n`);
+      renameSync(`${untoldFile}.tmp`, untoldFile);
+    } catch (e) {
+      log(`The notes for Plan desk could not be written down: ${(e as Error).message}`);
+    }
+  }
+  async function sayUntold(): Promise<void> {
+    for (const note of [...untold]) {
+      try {
+        await client.addNote(note.task, `From the runner: ${note.text}`);
+      } catch (e) {
+        if (!(e instanceof ServerError) || (e.status !== 404 && e.status !== 400)) return failed(e, 'A note on a task');
+        // A Plan desk from before runners left notes, or a task that is gone.
+        await problem('warning', `task #${note.task}`, `Task #${note.task}: ${note.text}`, { task: note.task });
+      }
+      untold.splice(untold.indexOf(note), 1);
+      saveUntold();
+    }
   }
 
   // ---------- drivers ----------
@@ -532,9 +586,12 @@ export function createRunner(deps: RunnerDeps): Runner {
         run.outcome = outcome;
         if (outcome.workGone) {
           // On file at once: the next run would find no old copy, and begin as if nothing had been there.
-          ownerStopped.set(item.task_id, { key: item.key, why: `Its work was only in the deleted folder. The files are in ${outcome.workGone}. Start it to build it again.` });
+          ownerStopped.set(item.task_id, { key: item.key, why: workGone(outcome.workGone) });
           saveStopped();
         }
+        // On file at once too: nothing else says where they are.
+        if (outcome.workGone) tellTask(item.task_id, onlyThere(item.project, outcome.workGone));
+        else if (outcome.fresh && hasWork(item)) tellTask(item.task_id, replaced(item.project, outcome.fresh));
         forget(run.agent?.pid);
         done();
         // Whether the step got done is read from the queue.
@@ -734,12 +791,27 @@ export function createRunner(deps: RunnerDeps): Runner {
       if (stopping) return;
       const project = trees.get(task.id);
       const repo = project === undefined ? undefined : config.repos[project];
-      if (project === undefined || !repo || active.has(task.id) || (task.status !== 'done' && task.status !== 'closed')) continue;
+      const inReview = task.status === 'needs_review';
+      if (project === undefined || !repo || active.has(task.id) || (!inReview && task.status !== 'done' && task.status !== 'closed')) continue;
       const repoPath = expandHome(repo.path);
       if (!repoIsThere(repoPath)) continue;
       try {
+        if (inReview) {
+          const found = await settleInReview({ home, project, repoPath, taskId: task.id });
+          if (!found) continue;
+          if (!found.there) {
+            ownerStopped.set(task.id, { key: 'review', why: workGone(found.setAside) });
+            saveStopped();
+          }
+          tellTask(task.id, (found.there ? replaced : onlyThere)(project, found.setAside));
+          log(`Task #${task.id} is in review, and its worktree is of another folder: it is in ${found.setAside} now.`);
+          continue;
+        }
         const setAside = await withRepoLock(home, repoPath, () => settleCopy({ home, project, repoPath, copy: worktreePath(home, project, task.id) }));
-        if (setAside) log(`Task #${task.id} is ${task.status}, and its worktree is of another folder: it is in ${setAside} now.`);
+        if (setAside) {
+          tellTask(task.id, replaced(project, setAside));
+          log(`Task #${task.id} is ${task.status}, and its worktree is of another folder: it is in ${setAside} now.`);
+        }
         const removed = await removeIfFinished({ home, project, repoPath, taskId: task.id, status: task.status, prUrl: task.pr_url, prStateOf });
         if (removed) log(`Task #${task.id} is ${task.status}: its worktree was removed. Its branch stays.`);
       } catch (e) {
@@ -775,7 +847,10 @@ export function createRunner(deps: RunnerDeps): Runner {
       return;
     }
     if (stopping) return;
+    inQueue = new Set(queue.items.map((i) => i.task_id));
     for (const run of ended) await settle(run, queue);
+    // Before the next agent starts: it reads them on the task.
+    await sayUntold();
     if (now() - checkedAt > CHECK_DRIVERS_MS) await checkDrivers();
     forgetStopped(queue.items);
     const held = await heldBack(queue.items);
@@ -800,6 +875,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       tidiedAt = now();
       await notePlaces();
       await tidy(queue.tasks, trees);
+      await sayUntold();
     }
   }
 
@@ -952,5 +1028,5 @@ export function createRunner(deps: RunnerDeps): Runner {
     },
   };
 
-  return { start, stop, sync, idle, status, config: () => config, limits, stopRun, startRun, stoppedByOwner: () => [...ownerStopped.keys()], lostWork: () => [...ownerStopped].filter(([, s]) => s.why !== null).map(([id]) => id), stats: () => ({ ...counts }) };
+  return { start, stop, sync, idle, status, config: () => config, limits, stopRun, startRun, stoppedByOwner: () => stoppedNow().map(([id]) => id), lostWork: () => stoppedNow().filter(([, s]) => s.why !== null).map(([id]) => id), stats: () => ({ ...counts }) };
 }

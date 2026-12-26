@@ -1415,6 +1415,13 @@ test('needsYou leaves out a task Claude is checking, and a done or closed one', 
 
 // ---------- notes from Claude, in any status ----------
 
+test('the brief to build by has the notes on the task', () => {
+  const d = setup();
+  const { id } = inProgress(d);
+  d.claudeAddNote(id, 'The old copy is in /set-aside.');
+  assert.match(d.startImplementation(id), /## Notes on the task\n\nThe old copy is in \/set-aside\./);
+});
+
 test('claude adds a note to a task in any status; the status, the plan and unread messages stay', () => {
   const d = setup();
   const t = waitingTask(d);

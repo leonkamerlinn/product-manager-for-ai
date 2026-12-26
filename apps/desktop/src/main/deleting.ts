@@ -5,10 +5,10 @@
 // to the Trash. A note of where it is (`deleting.json` in the runner's home) outlives a crash.
 import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { loadConfig, saveConfig, type RepoConfig } from '../../../../runner/config.ts';
+import { expandHome, loadConfig, saveConfig, type RepoConfig } from '../../../../runner/config.ts';
 import { forgetPlace, readPlaces } from '../../../../runner/places.ts';
 import { withRepo } from '../../../../runner/settings.ts';
-import { copiesOf } from '../../../../runner/worktree.ts';
+import { copiesOf, repoIsThere } from '../../../../runner/worktree.ts';
 import { BUSY, type Chat, type Deletion } from '../shared/bridge.ts';
 import type { PlanDeskServer } from './server.ts';
 
@@ -98,6 +98,9 @@ export function deleter(ways: Ways): Deletes {
     const [there, all] = await Promise.all([server.look(project).catch((e: Error) => e), ways.chats()]);
     const chats = all.filter((c) => c.project === project);
     const here = { chats: chats.length, copies: copies(project, all).length > 0 };
+    // It came back while the question was open: a disk that was plugged in.
+    const own = loadConfig(home).repos[project];
+    if (own && repoIsThere(expandHome(own.path))) return { exists: true, tasks: 0, unfinished: 0, ...here, problem: `The folder of ${project} is on this Mac. Only a project whose folder is gone is deleted here.` };
     if (there instanceof Error) return { exists: true, tasks: 0, unfinished: 0, ...here, problem: there.message };
     const task = ways.running(project);
     const problem =

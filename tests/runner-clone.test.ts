@@ -57,6 +57,21 @@ test('github says who is signed in, and what there is', async () => {
   assert.deepEqual(out.said, { account: { ok: false, why: 'signed-out', said: 'gh is not signed in to GitHub.' } });
 });
 
+test('a list too long for one piece comes whole', async () => {
+  const d = desk();
+  d.gh.crowd(2000);
+  assert.equal((await d.run('github', '--repositories')).said.repositories.length, 2001);
+});
+
+test('a folder that Finder shows as empty is empty', async () => {
+  const d = desk();
+  const to = join(d.folder, 'alpha');
+  mkdirSync(to);
+  writeFileSync(join(to, '.DS_Store'), 'how Finder shows it');
+  assert.equal((await d.run('clone', 'someone/alpha', to)).code, 0);
+  assert.equal(existsSync(join(to, '.git')), true);
+});
+
 test('a clone is served under its folder’s name, and its place is noted', async () => {
   const d = desk();
   const target = join(d.folder, 'alpha');

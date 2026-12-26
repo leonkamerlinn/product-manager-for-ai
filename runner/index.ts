@@ -546,4 +546,7 @@ async function main(argv: string[]): Promise<number> {
   }
 }
 
-process.exit(await main(process.argv.slice(2)));
+const code = await main(process.argv.slice(2));
+// What goes to another program goes in pieces, and an exit takes away what is not written yet.
+for (const out of [process.stdout, process.stderr]) await new Promise<void>((done) => out.write('', () => done()));
+process.exit(code);

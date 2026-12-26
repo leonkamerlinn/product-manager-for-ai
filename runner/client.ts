@@ -1,4 +1,4 @@
-// The runner's five calls to Plan desk. In local mode there is no token; in hosted mode `token`
+// The runner's six calls to Plan desk. In local mode there is no token; in hosted mode `token`
 // gives the one to send (and renews it when needed).
 import type { Delivery, RunnerInfo, RunnerItem, Runtime, RuntimeState, Status } from '../server/domain/types.ts';
 
@@ -64,6 +64,8 @@ export interface RunnerClient {
   queue(runnerId: string, have: number[]): Promise<Queue>;
   hello(body: HelloBody): Promise<RunnerInfo>;
   setRuntime(taskId: number, body: RuntimeBody): Promise<Runtime>;
+  /** On the task's page, and in what its next agent reads. */
+  addNote(taskId: number, text: string): Promise<void>;
   reportProblem(body: ProblemBody): Promise<void>;
 }
 
@@ -123,6 +125,9 @@ export function createClient(opts: { server: string; token?: () => Promise<strin
     queue: (runnerId, have) => call<Queue>('GET', `/runner/queue?runner=${encodeURIComponent(runnerId)}${have.length ? `&have=${have.join(',')}` : ''}`),
     hello: async (body) => (await call<{ runner: RunnerInfo }>('PUT', '/runner/hello', body)).runner,
     setRuntime: async (taskId, body) => (await call<{ runtime: Runtime }>('PUT', `/runner/tasks/${taskId}/runtime`, body)).runtime,
+    addNote: async (taskId, text) => {
+      await call<unknown>('POST', `/runner/tasks/${taskId}/notes`, { text });
+    },
     reportProblem: async (body) => {
       await call<null>('POST', '/runner/problems', body);
     },

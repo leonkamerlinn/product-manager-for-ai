@@ -203,6 +203,27 @@ async function settle(o: { home: string; project: string; repoPath: string; copy
   return settleCopy(o);
 }
 
+/** In the repository itself, or in what is known of its remote. */
+const hasBranch = async (repoPath: string, name: string) => (await refExists(repoPath, `refs/heads/${name}`)) || (await refExists(repoPath, `refs/remotes/origin/${name}`));
+
+/**
+ * For a task in review, which no step waits for: its copy of another repository is set aside now,
+ * before the owner takes for done what may be nowhere else. `there`: the repository has the
+ * branch. Null when the copy is the repository's own, or when the runner has no note of its branch.
+ */
+export async function settleInReview(o: Pick<WorktreeRequest, 'home' | 'project' | 'repoPath' | 'taskId'>): Promise<{ setAside: string; there: boolean } | null> {
+  const copy = worktreePath(o.home, o.project, o.taskId);
+  return withRepoLock(o.home, o.repoPath, async () => {
+    const branch = notedBranch(copy);
+    const setAside = branch && (await settle({ ...o, copy }, fetchOnce(o.repoPath)));
+    if (!setAside) return null;
+    const there = await hasBranch(o.repoPath, branch);
+    // The next copy goes on from it.
+    if (there) writeFileSync(branchNote(copy), `${branch}\n`);
+    return { setAside, there };
+  });
+}
+
 /** Asks the remote `origin`, if there is one, for what is new: once, however often it is called. */
 function fetchOnce(repoPath: string, safe: string[] = []): () => Promise<void> {
   let asked = false;
@@ -228,8 +249,7 @@ export async function ensureWorktree(req: WorktreeRequest): Promise<{ path: stri
     const setAside = await settle({ home, project: req.project, repoPath, copy: path }, fetch);
     if (setAside && req.hasWork) {
       const work = req.recordedBranch ?? noted;
-      const there = work && ((await refExists(repoPath, `refs/heads/${work}`)) || (await refExists(repoPath, `refs/remotes/origin/${work}`)));
-      if (!there) throw new WorkGone(setAside);
+      if (!work || !(await hasBranch(repoPath, work))) throw new WorkGone(setAside);
     }
     // Forget worktrees whose folders are gone, or git refuses to make them again.
     await git(repoPath, ['worktree', 'prune']);
@@ -267,7 +287,7 @@ export async function ensureWorktree(req: WorktreeRequest): Promise<{ path: stri
 
     // The branch on record is used when it can be. Never the default branch: work on it would not be the task's own.
     const base = await baseRef(repoPath);
-    const recorded = req.recordedBranch ?? (setAside && noted);
+    const recorded = req.recordedBranch ?? noted;
     if (recorded && recorded !== base.replace(/^origin\//, '') && !taken.has(recorded) && (await tryGit(repoPath, ['check-ref-format', '--branch', recorded])) === recorded) {
       if (await refExists(repoPath, `refs/heads/${recorded}`)) return onExisting(recorded);
       if (await refExists(repoPath, `refs/remotes/origin/${recorded}`)) return onNew(recorded, `origin/${recorded}`);

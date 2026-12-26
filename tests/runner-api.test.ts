@@ -111,6 +111,17 @@ describe('local mode', () => {
     assert.equal((await api('GET', '/runner/nothing-here')).status, 404);
   });
 
+  test('a runner leaves a note on a task, for the owner and for the next agent', async () => {
+    const t = await newTask('alpha', 'Add a divide function');
+    const said = await api('POST', `/runner/tasks/${t.id}/notes`, { text: ' The old copy is in /set-aside. ' });
+    assert.equal(said.status, 201, JSON.stringify(said.data));
+    const detail = (await api('GET', `/api/tasks/${t.id}`)).data;
+    assert.deepEqual(detail.progress.map((p: any) => [p.kind, p.text]), [['task_note', 'The old copy is in /set-aside.']]);
+    assert.equal(detail.task.status, 'draft');
+    assert.equal((await api('POST', `/runner/tasks/${t.id}/notes`, { text: ' ' })).status, 400);
+    assert.equal((await api('POST', '/runner/tasks/99999/notes', { text: 'x' })).status, 404);
+  });
+
   test('a runner problem is recorded with source runner and limited per minute', async () => {
     const sent = await api('POST', '/runner/problems', {
       level: 'error',

@@ -429,6 +429,8 @@ export function renderBrief(detail: TaskDetail, accepted: RevisionDetail, accept
   if (acceptMessage) out.push(`## The user's acceptance message (verbatim)\n\n${wrapMessage(acceptMessage)}`);
   const since = detail.messages.filter((m) => m.kind === 'note' && m.id > (acceptMessage?.id ?? 0));
   if (since.length) out.push(`## Messages from the user since acceptance (verbatim)\n\n${since.map(wrapMessage).join('\n\n')}`);
+  const notes = detail.progress.filter((p) => p.kind === 'task_note');
+  if (notes.length) out.push(`## Notes on the task\n\n${notes.map((p) => p.text).join('\n\n')}`);
   if (detail.attachments.length) out.push('Screenshots and the full history are available with get_task.');
   out.push(
     'Tell the user where your work is: pass `branch` (and `worktree_path` if you use a worktree) to start_implementation or report_progress, and `commit_sha` and `pr_url` once they exist. When finished, call submit_for_review with a short summary of what changed and how to test it.',

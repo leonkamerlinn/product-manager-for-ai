@@ -65,7 +65,7 @@ function accepted(d: D, project: string, title: string): number {
   return id;
 }
 
-/** Tasks of alpha in every status, with all that a task can have. And one of beta that waits for one of them. */
+/** Tasks of alpha in every status, with all that a task can have. And one of beta. */
 function full(d: D): { beta: number } {
   const draft = task(d, 'alpha', 'A draft', false);
   d.addAttachment(draft, picture);

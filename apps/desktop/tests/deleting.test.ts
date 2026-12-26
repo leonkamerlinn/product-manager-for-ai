@@ -9,7 +9,7 @@ import { notePlace, readPlaces } from '../../../runner/places.ts';
 import { deleter, type Ways } from '../src/main/deleting.ts';
 import { planDesk } from '../src/main/server.ts';
 import type { Chat } from '../src/shared/bridge.ts';
-import { tmp } from '../../../tests/support/git.ts';
+import { sh, tmp } from '../../../tests/support/git.ts';
 
 const SHOP: RepoConfig = { path: '/gone/shop', test_command: 'npm test', dev_command: 'npm start', copy_files: ['.env'] };
 
@@ -115,6 +115,14 @@ test('what is in the way is said, and nothing is changed', async () => {
     await assert.rejects(it.delete('shop', 3), words);
     assert.deepEqual([d.file(), d.steps(), d.journal()], [before, ['look'], []], what);
   }
+  // A disk that was plugged in while the owner read the question.
+  const back = desk();
+  const path = tmp('shop');
+  sh(path, 'init', '-q');
+  saveConfig(back.home, { ...loadConfig(back.home), repos: { shop: { path } } });
+  assert.equal((await back.make().look('shop')).problem, 'The folder of shop is on this Mac. Only a project whose folder is gone is deleted here.');
+  await assert.rejects(back.make().delete('shop', 3), /is on this Mac/);
+  assert.deepEqual(back.steps(), ['look']);
   const d = desk();
   await assert.rejects(d.make().delete('shop', 2), { message: 'shop has 3 tasks now, not 2. Look again before you delete it.' });
   assert.deepEqual(d.steps(), ['look']);

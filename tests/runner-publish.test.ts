@@ -51,8 +51,9 @@ test('what would be published is said before', async () => {
 });
 
 test('files that look like secrets', () => {
-  const secret = ['.env', 'api/.env.production', 'certs/server.pem', 'keys/id_rsa', 'config/credentials.json', '.npmrc', 'secrets/db.txt', 'secrets/.env.example'];
-  const not = ['.env.example', 'api/.env.sample', '.env.template', '.env.dist', 'src/env.ts', 'env', 'set', 'README.md', 'src/keyboard.ts'];
+  const secret = ['.env', 'api/.env.production', 'certs/server.pem', 'keys/id_rsa', 'config/credentials.json', '.npmrc', 'secrets/db.txt', 'secrets/.env.example',
+    'prod.env', 'config/production.env', '.env-production', '.envrc', '.dev.vars', 'service-account.json', 'keys/serviceAccountKey.json', 'my_service_account.json', '.git-credentials', '.pypirc', '.htpasswd', 'AuthKey_ABC123.p8', 'infra/terraform.tfstate', 'terraform.tfstate.backup', 'prod.tfvars'];
+  const not = ['.env.example', 'api/.env.sample', '.env.template', '.env.dist', 'src/env.ts', 'env', 'set', 'README.md', 'src/keyboard.ts', 'example.env', 'env/sample.env', 'src/service-account.ts', 'terraform.tf', 'environment.ts', 'docs/environment.md'];
   assert.deepEqual(secretPaths([...not, ...secret]), secret);
 });
 
@@ -92,6 +93,9 @@ test('what cannot be published is refused in words', async () => {
   await refused({ path: join(empty, 'gone') }, /The folder of alpha is not on this Mac/);
   sh(d.path, 'checkout', '-q', '--detach');
   await refused({}, /alpha is on no branch/);
+  // The first branch that is pushed is what GitHub and every agent build on from then on.
+  sh(d.path, 'checkout', '-q', '-b', 'try-something');
+  await refused({}, /^Error: alpha is on the branch try-something, and agents build on main\. Switch to main to publish it\.$/);
   sh(d.path, 'checkout', '-q', 'main');
   await assert.rejects(publish({ ...d.o, owner: '--public', ...at }), /no repository/);
   await assert.rejects(publish({ ...d.o, project: 'my app', owner: 'someone', ...at }), /no repository/);
@@ -125,7 +129,7 @@ test('only what the owner was shown is published', async () => {
   const words = { message: 'alpha has changed since you looked. Look again before you publish it.' };
   await assert.rejects(publish({ ...d.o, owner: 'someone', branch, head }), words);
   sh(d.path, 'checkout', '-q', '-b', 'other', head);
-  await assert.rejects(publish({ ...d.o, owner: 'someone', branch, head }), words);
+  await assert.rejects(publish({ ...d.o, owner: 'someone', branch, head }), /alpha is on the branch other/);
   assert.deepEqual(d.created(), []);
 });
 

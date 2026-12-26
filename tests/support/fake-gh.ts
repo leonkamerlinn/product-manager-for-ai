@@ -29,6 +29,8 @@ export interface FakeGh {
   heads(byBranch: Record<string, string>): void;
   /** A repository on "GitHub", with what the one at `from` has. Gives its folder. */
   repository(name: string, o?: { from?: string; private?: boolean; pushed_at?: string | null }): string;
+  /** So many more that are only in the list. */
+  crowd(many: number): void;
   organizations(names: string[]): void;
   /** A clone gets half of the files and then waits (`slow`), or ends with these words (`breaks`); null: as usual. */
   clones(how: 'slow' | { breaks: string } | null): void;
@@ -73,6 +75,8 @@ export function fakeGh(dir: string): FakeGh {
       writeFileSync(join(dir, 'gh-repos.json'), JSON.stringify([...all, { name, private: o.private ?? true, pushed_at: o.pushed_at === undefined ? '2026-12-01T00:00:00Z' : o.pushed_at }]));
       return at;
     },
+    crowd: (many) =>
+      writeFileSync(join(dir, 'gh-repos.json'), JSON.stringify([...reposOf(dir), ...Array.from({ length: many }, (_, i) => ({ name: `team/service-${i}`, private: true, pushed_at: '2026-11-01T00:00:00Z' }))])),
     organizations: (names) => writeFileSync(join(dir, 'gh-orgs.json'), JSON.stringify(names)),
     clones(how) {
       flag('gh-slow', how === 'slow');
@@ -217,4 +221,4 @@ const real = (path: string) => {
     return path;
   }
 };
-if (process.argv[1] && real(process.argv[1]) === real(SELF)) process.exit(main());
+if (process.argv[1] && real(process.argv[1]) === real(SELF)) process.exitCode = main();
