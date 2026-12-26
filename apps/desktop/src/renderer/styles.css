@@ -345,6 +345,8 @@ dialog.quick b { font-weight: 600; color: var(--pencil); }
   background: none;
   font: 14px/1.5 var(--sans);
 }
+/* A plan is read, so its lines stay short. A project's tasks take the whole column: the board has six columns or more. */
+#app .web:has(> .main > .list-page) { max-width: none; }
 .scroll:has(> .web) { padding: 0; }
 #app .web .main { padding: 18px 18px 26px; max-width: none; }
 #app .web :is(input, select, textarea) { font-size: 14px !important; }

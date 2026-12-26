@@ -541,6 +541,37 @@ test('the app of a copy that is gone is ended', async () => {
   await until('it is ended', () => fetch(url).then(() => false, () => true));
 });
 
+test('a project’s tasks take the whole column, and a plan keeps a width that reads well', async () => {
+  /** The page in the middle, and how much of the column is free at each side of it. */
+  const measure = (part: string) =>
+    page.locator(`#mid .web ${part}`).first().evaluate((el) => {
+      const column = el.closest('.scroll')!;
+      const [own, all] = [el.getBoundingClientRect(), column.getBoundingClientRect()];
+      return { column: column.clientWidth, width: own.width, left: own.left - all.left, right: all.left + column.clientWidth - own.right };
+    });
+  // The code beside it as narrow as it gets: the column is then wider than a plan is.
+  const share = await page.evaluate(() => {
+    const app = document.querySelector<HTMLElement>('#app')!;
+    const was = app.style.getPropertyValue('--share');
+    app.style.setProperty('--share', '1');
+    return was;
+  });
+  await go('#/p/shop');
+  for (const view of ['Board', 'List']) {
+    await button(view).click();
+    const part = view === 'Board' ? '.board' : '.list-page';
+    await page.locator(`#mid .web ${part}`).waitFor();
+    const at = await measure(part);
+    assert.ok(at.column > 1000, `the column is wide: ${JSON.stringify(at)}`);
+    assert.ok(at.left <= 20 && at.right <= 20, `${view}: ${JSON.stringify(at)}`);
+  }
+  await go(`#/t/${desk.tasks.plan}`);
+  await page.locator('#mid .web .main > *').first().waitFor();
+  const plan = await measure('.main');
+  assert.ok(plan.width <= 900, `a plan: ${JSON.stringify(plan)}`);
+  await page.evaluate((was) => document.querySelector<HTMLElement>('#app')!.style.setProperty('--share', was), share);
+});
+
 test('loading the page again leaves nothing open at Plan desk', async () => {
   for (let i = 0; i < 8; i++) {
     await app.evaluate(({ BrowserWindow }) => new Promise<void>((done) => {
