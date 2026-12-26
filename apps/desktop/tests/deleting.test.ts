@@ -230,6 +230,25 @@ test('one that the server does not know is only tidied up here', async () => {
   assert.deepEqual(d.steps(), ['look', 'take out shop']);
 });
 
+test('copies in a folder that another project shares stay', async () => {
+  // Both are `my_app` on the disk, and `Shop` and `shop` are one folder on a Mac.
+  const others: ((d: ReturnType<typeof desk>) => Partial<Ways> | void)[] = [
+    (d) => saveConfig(d.home, { ...loadConfig(d.home), repos: { MY_app: { path: '/other' } } }),
+    (d) => notePlace(d.home, 'my_app', { path: '/other', github: null }),
+    () => ({ chats: async () => [chat(1, 'my_app')] as Chat[] }),
+  ];
+  for (const other of others) {
+    const d = desk();
+    d.server.projects.set('my app', 0);
+    d.server.served = null;
+    const copies = [d.copy('worktrees', 'my_app', 'task-6'), d.copy('set-aside', 'my_app-2026-12-26', 'task-4')];
+    const it = d.make(other(d) ?? {});
+    assert.equal((await it.look('my app')).copies, false);
+    await it.delete('my app', 0);
+    assert.deepEqual(copies.map(existsSync), [true, true]);
+  }
+});
+
 test('what the server answers, in words', async () => {
   const at = (status: number, body: unknown, type = 'application/json') =>
     planDesk({ server: () => 'https://desk.example', fetch: async (url, init) => (asked.push(`${init?.method ?? 'GET'} ${url}`), new Response(typeof body === 'string' ? body : JSON.stringify(body), { status, headers: { 'content-type': type } })) });

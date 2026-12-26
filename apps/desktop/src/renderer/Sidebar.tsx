@@ -56,6 +56,7 @@ export function Sidebar({ route, projects, problem }: { route: Route; projects: 
   const running = view?.status?.running ?? [];
   const chats = [...(view?.chats ?? [])].sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1));
   const here = new Set(view?.projects);
+  const absent = (name: string) => (view?.cloning.includes(name) ? 'Cloning…' : view?.missing.includes(name) ? 'Folder not found' : null);
 
   return (
     <aside id="left" aria-label="Tasks and chats">
@@ -103,21 +104,18 @@ export function Sidebar({ route, projects, problem }: { route: Route; projects: 
       {problem && <p className="wrong lost">Plan desk does not answer. {projects ? 'This is the list from before.' : 'Your chats work without it.'}</p>}
       {projects?.map((p) => (
         <a key={p.id} className="item" href={href.project(p.name)} aria-current={(route.page === 'project' || route.page === 'new-task') && route.project === p.name}>
-          <b>{p.name}</b>
-          <small>
-            {p.task_count} {p.task_count === 1 ? 'task' : 'tasks'}
-            {view && !here.has(p.name) && ', not on this Mac'}
-          </small>
+          <b className={view?.missing.includes(p.name) ? 'muted' : undefined}>{p.name}</b>
+          <small>{absent(p.name) ?? `${p.task_count} ${p.task_count === 1 ? 'task' : 'tasks'}${view && !here.has(p.name) ? ', not on this Mac' : ''}`}</small>
         </a>
       ))}
       {/* Projects this Mac has the code of and Plan desk has not heard of. */}
       {(projects || problem) &&
-        view?.projects
+        [...(view?.projects ?? []), ...(view?.missing ?? [])]
           .filter((name) => !projects?.some((p) => p.name === name))
           .map((name) => (
-            <a key={name} className="item" href={to.newChat(name)}>
-              <b>{name}</b>
-              {projects && <small>No tasks yet</small>}
+            <a key={name} className="item" href={here.has(name) ? to.newChat(name) : href.project(name)}>
+              <b className={here.has(name) ? undefined : 'muted'}>{name}</b>
+              {(projects || absent(name)) && <small>{absent(name) ?? 'No tasks yet'}</small>}
             </a>
           ))}
       <a className="foot" href={to.settings}>

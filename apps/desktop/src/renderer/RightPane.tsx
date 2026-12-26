@@ -1,6 +1,7 @@
 // The right side: what changed, the files, terminals, and the project's app.
 import { useEffect, useState } from 'react';
 import type { Place } from '../shared/bridge.ts';
+import { AwaySmall, useAway } from './Away.tsx';
 import { ChangesPane, useChanges } from './Changes.tsx';
 import { code, onPlace } from './code.ts';
 import { attempt, desk, keyOf, runner, soon } from './desk.ts';
@@ -17,7 +18,7 @@ interface Folder {
 }
 
 /** Where the code of the page is. Undefined while it is looked up; null when it is not on this Mac. */
-function useFolder(asked: Place | null): Folder | null | undefined {
+function useFolder(asked: Place | null, away: boolean): Folder | null | undefined {
   const key = keyOf(asked);
   const [found, setFound] = useState<{ key: string; folder: Folder | null } | null>(null);
   useEffect(() => {
@@ -31,7 +32,7 @@ function useFolder(asked: Place | null): Folder | null | undefined {
       off();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
+  }, [key, away]);
   return found?.key === key ? found.folder : undefined;
 }
 
@@ -42,8 +43,12 @@ const TABS: [Tab, string][] = [
   ['preview', 'Preview'],
 ];
 
-export function RightPane({ asked, onFolder }: { asked: Place | null; onFolder: (place: Place | null) => void }) {
-  const folder = useFolder(asked);
+/** `beside`: the page of the project is beside it. */
+export function RightPane({ asked, beside, onFolder }: { asked: Place | null; beside: boolean; onFolder: (place: Place | null) => void }) {
+  const away = useAway(asked?.project ?? null);
+  // An agent's copy without the project it is of has no history, and no changes to show.
+  const there = useFolder(asked, !!away);
+  const folder = away ? null : there;
   const now = tab.use();
   const full = wide.use();
   const place = folder?.place ?? null;
@@ -65,13 +70,8 @@ export function RightPane({ asked, onFolder }: { asked: Place | null; onFolder: 
       ) : (
         <>
           <Tabs now={now} full={full} count={0} />
-          {asked && folder === null ? (
-            <Empty title={`${asked.project} is not on this Mac`}>
-              <p>Add its repository in Settings to see its code and to let agents work on it here.</p>
-              <a className="btn" href="#/settings">
-                Open Settings
-              </a>
-            </Empty>
+          {asked && away ? (
+            <AwaySmall project={asked.project} away={away} quiet={beside} />
           ) : (
             !asked && (
               <Empty title="No project is open">

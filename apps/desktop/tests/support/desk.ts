@@ -12,6 +12,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { login } from '../../../../runner/auth.ts';
 import { defaultConfig, saveConfig } from '../../../../runner/config.ts';
 import { startServer } from '../../../../server/app.ts';
+import { fakeGh, type FakeGh } from '../../../../tests/support/fake-gh.ts';
 import { commit, isolateGit, makeRepoWithRemote, sh, tmp } from '../../../../tests/support/git.ts';
 
 const ROOT = join(import.meta.dirname, '../../../..');
@@ -92,6 +93,12 @@ export interface Desk {
   repo: string;
   remote: string;
   tasks: { plan: number; review: number; draft: number };
+  /** The stand-in for GitHub; its folder is the first on the PATH of `env`. */
+  gh: FakeGh;
+  /** The folder that the projects of `onGitHub` and `local` are in. */
+  code: string;
+  /** What the app and the runner are started with. */
+  env: Record<string, string>;
   api(method: string, path: string, body?: unknown): Promise<any>;
   stopRunner(): Promise<void>;
   stopServer(): Promise<unknown>;
@@ -117,8 +124,9 @@ async function allow(server: string, password: string, url: string): Promise<voi
 }
 
 /** With a `password` it is a Plan desk on the internet as the owner has one: nobody is let in without
- * signing in, the runner neither. A task's stand-in agent then only works until it is stopped. */
-export async function startDesk(o: { port?: number; runner?: boolean; password?: string } = {}): Promise<Desk> {
+ * signing in, the runner neither. A task's stand-in agent then only works until it is stopped.
+ * `onGitHub`: more projects, each cloned from a repository of its name; `local`: with no remote. */
+export async function startDesk(o: { port?: number; runner?: boolean; password?: string; onGitHub?: string[]; local?: string[] } = {}): Promise<Desk> {
   isolateGit();
   const { repo, remote } = makeRepoWithRemote();
   for (const [file, text] of Object.entries(FILES)) {
@@ -127,6 +135,23 @@ export async function startDesk(o: { port?: number; runner?: boolean; password?:
   }
   sh(repo, 'push', '-q', 'origin', 'main');
   writeFileSync(join(repo, '.env'), 'KEY=example\n');
+
+  const ghDir = tmp('gh');
+  const gh = fakeGh(ghDir);
+  const env = { ...gh.ssh, PATH: `${ghDir}:${process.env.PATH}` };
+  const code = tmp('code');
+  const more: Record<string, { path: string; test_command: string; dev_command: string }> = {};
+  for (const name of [...(o.onGitHub ?? []), ...(o.local ?? [])]) {
+    const path = join(code, name);
+    sh(code, 'init', '-q', '-b', 'main', path);
+    commit(path, 'README.md', `# ${name}\n`);
+    if (o.onGitHub?.includes(name)) {
+      gh.repository(`someone/${name}`, { from: path });
+      sh(path, 'remote', 'add', 'origin', `git@github.com:someone/${name}.git`);
+      sh(path, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    }
+    more[name] = { path, test_command: `test ${name}`, dev_command: `start ${name}` };
+  }
 
   const dataDir = tmp('data');
   const helper = async () => ({ text: 'stub' });
@@ -188,7 +213,7 @@ export async function startDesk(o: { port?: number; runner?: boolean; password?:
     server: url,
     default_profile: 'claude2',
     drivers: { claude: driver, claude2: { ...driver, config_dir: join(bin, 'two') } },
-    repos: { shop: { path: repo, test_command: 'npm test', dev_command: 'npm run dev' } },
+    repos: { shop: { path: repo, test_command: 'npm test', dev_command: 'npm run dev' }, ...more },
   });
   if (o.password) await login({ server: url, home, open: (page) => void allow(url, o.password!, page), log: () => {} });
   let runner: ChildProcess | null = null;
@@ -196,6 +221,7 @@ export async function startDesk(o: { port?: number; runner?: boolean; password?:
     runner = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'runner/index.ts'), 'run'], {
       env: {
         ...process.env,
+        ...env,
         PLANDESK_HOME: home,
         PLANDESK_CAFFEINATE: '0',
         FAKE_CHAT: JSON.stringify({ dir: bin }),
@@ -215,6 +241,9 @@ export async function startDesk(o: { port?: number; runner?: boolean; password?:
     home,
     repo,
     remote,
+    gh,
+    code,
+    env,
     tasks: { plan, review, draft },
     api,
     stopRunner,

@@ -153,7 +153,7 @@ function start(): void {
     },
   });
 
-  const { endAll, chatsNow, ...calls } = makeCalls({
+  const { endAll, chatsNow, ...made } = makeCalls({
     home,
     rg,
     version: app.getVersion(),
@@ -180,6 +180,17 @@ function start(): void {
     unsaved: (names) => (unsaved = names),
     closeWindow: () => win?.close(),
   });
+
+  /** The projects without a folder, as the page has them. */
+  let shown: string | null = null;
+  const calls = {
+    ...made,
+    runner: async () => {
+      const now = await made.runner();
+      shown = now.missing.join('\n');
+      return now;
+    },
+  };
 
   ipcMain.handle('desk', async (event, name: string, args: unknown[]) => {
     // Only the window's own page, and only a call that has a name here.
@@ -233,7 +244,7 @@ function start(): void {
     looking ??= (async () => {
       while (again) {
         again = false;
-        view = await Promise.resolve(calls.runner()).catch(() => view);
+        view = await Promise.resolve(made.runner()).catch(() => view);
         atLogin = await Promise.resolve(calls.startsAtLogin()).catch(() => false);
         // While its line is down nothing is known of the chats.
         if (view.link === 'up') {
@@ -259,11 +270,8 @@ function start(): void {
   // How long a task has been running, and a runner that went without a word.
   setInterval(() => void look(), 30_000);
   // Nobody tells when a project's folder goes away or comes back.
-  let missing = missingOf(config).join('\n');
   setInterval(() => {
-    const now = missingOf(config).join('\n');
-    if (now === missing) return;
-    missing = now;
+    if (shown === null || missingOf(config).join('\n') === shown) return;
     void look();
     send({ type: 'state' });
   }, 3000);

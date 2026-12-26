@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { expandHome, type RunnerConfig } from '../../../../runner/config.ts';
 import { readPlaces } from '../../../../runner/places.ts';
-import { repoIsThere } from '../../../../runner/worktree.ts';
+import { copiesOf, repoIsThere } from '../../../../runner/worktree.ts';
 import type { Away } from '../shared/bridge.ts';
 
 /** The folder most of the projects are in, for the next one. */
@@ -28,7 +28,8 @@ export function awayOf(home: string, config: RunnerConfig, project: string): Awa
     const path = expandHome(config.repos[project].path);
     return repoIsThere(path) ? null : { why: 'gone', path, github };
   }
-  const usual = join(usualFolder(config), project);
+  // Plan desk takes any words for a name. On the disk it is one folder's, and leads nowhere else.
+  const usual = join(usualFolder(config), basename(copiesOf(home, project)));
   const taken = new Set(Object.values(config.repos).map((r) => expandHome(r.path)));
   const there = [noted?.path, usual].find((path) => path !== undefined && !taken.has(path) && repoIsThere(path));
   return there === undefined ? { why: 'elsewhere', path: usual, github } : { why: 'removed', path: there, github };

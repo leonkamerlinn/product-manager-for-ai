@@ -93,6 +93,8 @@ export function Composer(p: {
   onSend: (draft: Draft, now: boolean) => Promise<boolean>;
   onStop?: () => void;
   autoFocus?: boolean;
+  /** Why nothing can be sent now. What is typed stays. */
+  off?: string;
   children?: ReactNode;
 }) {
   const [text, setText] = useState(() => remembered(`draft.${p.name}`) ?? '');
@@ -133,7 +135,7 @@ export function Composer(p: {
   }
 
   async function send(now: boolean) {
-    if (empty || sending) return;
+    if (empty || sending || p.off) return;
     setSending(true);
     const draft = { text: text.trim(), images };
     // At once: what is typed from here on is the next message.
@@ -155,6 +157,7 @@ export function Composer(p: {
         }}
       >
         {p.children}
+        {p.off && <p className="note">{p.off}</p>}
         {images.length > 0 && (
           <div className="shots">
             {images.map((image, i) => (
@@ -170,9 +173,10 @@ export function Composer(p: {
         <textarea
           ref={box}
           aria-label="Message"
+          disabled={!!p.off}
           rows={2}
           value={text}
-          placeholder={sending ? 'Sending…' : p.hint}
+          placeholder={p.off ? undefined : sending ? 'Sending…' : p.hint}
           onChange={(e) => setText(e.target.value)}
           onPaste={(e) => {
             if (!e.clipboardData.files.length) return;
@@ -208,7 +212,7 @@ export function Composer(p: {
               Stop
             </button>
           )}
-          <button type="button" className="btn ink" disabled={empty || sending} title={p.busy ? 'The agent reads it at its next step. ⌘⏎ stops it and sends at once.' : undefined} onClick={() => void send(false)}>
+          <button type="button" className="btn ink" disabled={empty || sending || !!p.off} title={p.busy ? 'The agent reads it at its next step. ⌘⏎ stops it and sends at once.' : undefined} onClick={() => void send(false)}>
             Send
           </button>
         </div>

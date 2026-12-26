@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, onSignedOut, useLoad } from '../../../../web/src/api.ts';
 import { ProjectsContext } from '../../../../web/src/projects.ts';
 import type { Place } from '../shared/bridge.ts';
+import { Deleting } from './Away.tsx';
 import { ChatPane, Head, NewChat } from './ChatPane.tsx';
 import { code } from './code.ts';
 import { attempt, desk, remember, remembered, runner, said, useDesk } from './desk.ts';
@@ -123,7 +124,8 @@ export function App() {
 
   // A project named by the page, or the one of the page before. One that is gone is not it.
   const known = view?.projects ?? [];
-  const named = 'project' in route ? route.project : null;
+  // A chat can only start in one that is here; the page of a project is there for any.
+  const named = 'project' in route && !(route.page === 'new' && view && !known.includes(route.project ?? '')) ? route.project : null;
   const usual = named ?? (last && (!view || known.includes(last)) ? last : (known[0] ?? null));
   const place = placeOf(route, { chats: view?.chats ?? [], task, project: usual });
   const project = place?.project ?? null;
@@ -266,9 +268,10 @@ export function App() {
         </main>
         <Line id="edge" label="Width of the list" now={left} least={LIST.least} most={LIST.most} usual={LIST.usual} step={16} set={setList} at={(x) => x} />
         {!solo && <Line id="divider" label="Width of the conversation" now={part * 100} least={25} most={75} usual={47} step={2} set={(v) => setShare(v / 100)} at={(x, room) => ((x - left) / (room - left)) * 100} />}
-        {!solo && <RightPane asked={place} onFolder={setFolder} />}
+        {!solo && <RightPane asked={place} beside={route.page === 'project'} onFolder={setFolder} />}
       </div>
       {quick && folder && <QuickOpen place={folder} onClose={() => quickOpen.set(false)} />}
+      <Deleting />
       <Note />
     </ProjectsContext.Provider>
   );

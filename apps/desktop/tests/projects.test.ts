@@ -42,6 +42,14 @@ test('a project is gone, taken out, or not on this Mac', () => {
   assert.deepEqual(awayOf(home, config, 'one'), { why: 'gone', path: at('one'), github: null }, 'without git it is no project');
 });
 
+test('a project’s name leads to no other folder', () => {
+  const home = tmp('home');
+  const folder = code('one');
+  mkdirSync(join(folder, 'in'));
+  const config = serving({ one: join(folder, 'one'), two: join(folder, 'two') });
+  for (const [name, called] of [['../../up', '__.._up'], ['/etc', '_etc'], ['..', '_'], ['my app', 'my_app']]) assert.equal(awayOf(home, config, name)!.path, join(folder, called), name);
+});
+
 test('a folder that another project has is not offered for this one', () => {
   const home = tmp('home');
   const folder = code('shop-new');

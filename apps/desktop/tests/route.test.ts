@@ -11,6 +11,9 @@ test('addresses of the window', () => {
   assert.deepEqual(parse('#/p/shop/new/feature'), { page: 'new-task', project: 'shop', kind: 'feature' });
   assert.deepEqual(parse('#/new/shop'), { page: 'new', project: 'shop' });
   assert.deepEqual(parse('#/runs/3/a.jsonl'), { page: 'runs', task: 3, name: 'a.jsonl' });
+  assert.deepEqual(parse('#/new-project'), { page: 'new-project', from: 'here', clones: null });
+  assert.deepEqual(parse('#/new-project/github'), { page: 'new-project', from: 'github', clones: null });
+  assert.deepEqual(parse('#/new-project/github/my.shop'), { page: 'new-project', from: 'github', clones: 'my.shop' });
   for (const odd of ['', '#', '#/', '#/nowhere', '#/c/x', '#/p/%E0%A4%A']) assert.equal(parse(odd).page, 'new');
 });
 

@@ -6,7 +6,7 @@
 import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { loadConfig, saveConfig, type RepoConfig } from '../../../../runner/config.ts';
-import { forgetPlace } from '../../../../runner/places.ts';
+import { forgetPlace, readPlaces } from '../../../../runner/places.ts';
 import { withRepo } from '../../../../runner/settings.ts';
 import { copiesOf } from '../../../../runner/worktree.ts';
 import { BUSY, type Chat, type Deletion } from '../shared/bridge.ts';
@@ -76,21 +76,28 @@ export function deleter(ways: Ways): Deletes {
     if (repo && !isServed(name)) saveConfig(home, withRepo(loadConfig(home), name, repo, at));
   };
 
-  /** Folders with copies of the project: the one in use, and those that were set aside, a day each. */
-  const copies = (project: string): string[] => {
+  /**
+   * Folders with copies of the project: the one in use, and those that were set aside, a day each.
+   * None when another project has the same folder: a name is made fit for the disk, and there
+   * `my app` and `my_app` are one, and on a Mac `Shop` and `shop`.
+   */
+  const copies = (project: string, chats: Chat[]): string[] => {
     const own = copiesOf(home, project);
+    const others = new Set([...Object.keys(loadConfig(home).repos), ...Object.keys(readPlaces(home)), ...chats.map((c) => c.project)]);
+    others.delete(project);
+    if ([...others].some((name) => copiesOf(home, name).toLowerCase() === own.toLowerCase())) return [];
     const aside = join(home, 'set-aside');
     const name = basename(own);
     const days = existsSync(aside) ? readdirSync(aside).filter((n) => n.startsWith(`${name}-`) && /^\d{4}-\d{2}-\d{2}$/.test(n.slice(name.length + 1))) : [];
     return [own, ...days.sort().map((n) => join(aside, n))].filter((path) => existsSync(path));
   };
-  const chatsOf = async (project: string) => (await ways.chats()).filter((c) => c.project === project);
   const elsewhere = (project: string, host: string) => `The runner on ${host} works on ${project} too. Remove the project there first.`;
 
   /** Changes nothing. */
   async function look(project: string): Promise<Deletion & { exists: boolean }> {
-    const [there, chats] = await Promise.all([server.look(project).catch((e: Error) => e), chatsOf(project)]);
-    const here = { chats: chats.length, copies: copies(project).length > 0 };
+    const [there, all] = await Promise.all([server.look(project).catch((e: Error) => e), ways.chats()]);
+    const chats = all.filter((c) => c.project === project);
+    const here = { chats: chats.length, copies: copies(project, all).length > 0 };
     if (there instanceof Error) return { exists: true, tasks: 0, unfinished: 0, ...here, problem: there.message };
     const task = ways.running(project);
     const problem =
@@ -119,8 +126,9 @@ export function deleter(ways: Ways): Deletes {
   /** What is left of it on this Mac. */
   async function clean(project: string): Promise<void> {
     // A chat may still work in its copy: that goes only when all of them are closed.
-    for (const chat of await chatsOf(project)) await ways.closeChat(chat.id);
-    for (const path of copies(project)) await ways.trash(path, project);
+    const chats = await ways.chats();
+    for (const chat of chats) if (chat.project === project) await ways.closeChat(chat.id);
+    for (const path of copies(project, chats)) await ways.trash(path, project);
     forgetPlace(home, project);
     note(project, null);
   }

@@ -10,7 +10,8 @@ export type Route =
   | { page: 'edit'; id: number }
   | { page: 'project'; project: string }
   | { page: 'new-task'; project: string; kind: Kind }
-  | { page: 'new-project' }
+  /** `clones`: a project that Plan desk has, to be cloned from a repository that is chosen there. */
+  | { page: 'new-project'; from: 'here' | 'github'; clones: string | null }
   | { page: 'settings' }
   | { page: 'runs'; task: number | null; name: string | null }
   /** Pages that only the web app has. */
@@ -21,6 +22,7 @@ export const to = {
   chat: (id: number) => `#/c/${id}`,
   settings: '#/settings',
   newProject: '#/new-project',
+  fromGitHub: (project?: string) => (project ? `#/new-project/github/${encodeURIComponent(project)}` : '#/new-project/github'),
   runs: '#/runs',
   run: (task: number, name: string) => `#/runs/${task}/${name}`,
 };
@@ -38,7 +40,7 @@ export function parse(hash: string): Route {
   if (first === 't' && id > 0) return { page: third === 'edit' ? 'edit' : 'task', id };
   if (first === 'p' && second) return third === 'new' ? { page: 'new-task', project: second, kind: fourth === 'feature' ? 'feature' : 'issue' } : { page: 'project', project: second };
   if (first === 'settings') return { page: 'settings' };
-  if (first === 'new-project') return { page: 'new-project' };
+  if (first === 'new-project') return second === 'github' ? { page: 'new-project', from: 'github', clones: third || null } : { page: 'new-project', from: 'here', clones: null };
   if (first === 'runs') return { page: 'runs', task: id > 0 ? id : null, name: third ?? null };
   if (first === 'problems') return { page: 'browser', hash };
   return { page: 'new', project: first === 'new' ? (second ?? null) : null };

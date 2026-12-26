@@ -1,11 +1,13 @@
 // The middle: a task. Its page is the web app's own, so a plan is read and accepted in one way only.
-import { useEffect, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useState, type ReactNode } from 'react';
 import { TaskDetailPage } from '../../../../web/src/pages/TaskDetail.tsx';
 import { TaskForm } from '../../../../web/src/pages/TaskForm.tsx';
 import { TaskList } from '../../../../web/src/pages/TaskList.tsx';
 import { href } from '../../../../web/src/nav.ts';
+import { ProjectsContext } from '../../../../web/src/projects.ts';
 import type { AgentRun } from '../shared/bridge.ts';
 import { stepWords } from '../shared/steps.ts';
+import { AwayPage, AwayStrip, useAway } from './Away.tsx';
 import { Head } from './ChatPane.tsx';
 import { attempt, desk, runner, useDesk } from './desk.ts';
 import { Feed, useFollow, useRunFeed } from './Feed.tsx';
@@ -54,6 +56,7 @@ export function TaskPane({ id, title, project }: { id: number; title: string; pr
   const run = runs.find((r) => r.name === chosen) ?? runs[0];
   const running = view?.status?.running.some((r) => r.task_id === id) ?? false;
   const stopped = view?.stopped.includes(id) ?? false;
+  const lost = view?.lost.includes(id) ?? false;
   return (
     <>
       <Head
@@ -67,7 +70,7 @@ export function TaskPane({ id, title, project }: { id: number; title: string; pr
             )}
             {stopped && !running && (
               <button type="button" className="btn" onClick={() => void attempt(() => desk.startRun(id))}>
-                Let it go on
+                {lost ? 'Build it again' : 'Let it go on'}
               </button>
             )}
           </div>
@@ -80,7 +83,7 @@ export function TaskPane({ id, title, project }: { id: number; title: string; pr
             in <a href={href.project(project)}>{project}</a>
           </>
         )}
-        {stopped && !running && ', stopped by you'}
+        {stopped && !running && (lost ? ', its work was only in the deleted folder' : ', stopped by you')}
       </Head>
       {runs.length > 0 && (
         <div className="switch">
@@ -114,25 +117,40 @@ export function TaskPane({ id, title, project }: { id: number; title: string; pr
   );
 }
 
-export function WebPane({ route }: { route: Extract<Route, { page: 'project' | 'new-task' | 'edit' }> }) {
-  if (route.page === 'project')
+function ProjectPane({ project }: { project: string }) {
+  const away = useAway(project);
+  const tasks = useContext(ProjectsContext)?.find((p) => p.name === project)?.task_count ?? 0;
+  if (away && !tasks)
     return (
       <>
-        <Head
-          title={route.project}
-          right={
-            <a className="btn" href={to.newChat(route.project)}>
-              New chat
-            </a>
-          }
-        >
-          Its tasks. A task is planned first, and built after you accept the plan.
-        </Head>
-        <Web>
-          <TaskList key={route.project} project={route.project} />
-        </Web>
+        <Head title={project} />
+        <AwayPage project={project} away={away} />
       </>
     );
+  return (
+    <>
+      <Head
+        title={project}
+        right={
+          !away && (
+            <a className="btn" href={to.newChat(project)}>
+              New chat
+            </a>
+          )
+        }
+      >
+        Its tasks. A task is planned first, and built after you accept the plan.
+      </Head>
+      {away && <AwayStrip project={project} away={away} />}
+      <Web>
+        <TaskList key={project} project={project} />
+      </Web>
+    </>
+  );
+}
+
+export function WebPane({ route }: { route: Extract<Route, { page: 'project' | 'new-task' | 'edit' }> }) {
+  if (route.page === 'project') return <ProjectPane key={route.project} project={route.project} />;
   return (
     <>
       <Head title={route.page === 'edit' ? `Edit task ${route.id}` : route.kind === 'feature' ? 'New feature' : 'New issue'}>{route.page === 'new-task' && route.project}</Head>

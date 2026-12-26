@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { ChatView, Setup } from '../shared/bridge.ts';
 import { AskCard } from './AskCard.tsx';
+import { folderGone, useAway } from './Away.tsx';
 import { code } from './code.ts';
 import { Composer, give, type Draft } from './Composer.tsx';
 import { attempt, desk, remember, remembered, runner, soon, tell, useDesk } from './desk.ts';
@@ -73,6 +74,7 @@ export function ChatPane({ id }: { id: number }) {
   const [closing, setClosing] = useState(false);
   const [told, setTold] = useState(false);
   const follow = useFollow();
+  const away = useAway(view?.chat.project ?? null);
 
   const image = useCallback((name: string) => desk.chatImage(id, name), [id]);
   const checkpoints = view?.chat.checkpoints;
@@ -169,7 +171,7 @@ export function ChatPane({ id }: { id: number }) {
           )}
         </div>
       </div>
-      <Composer name={`chat-${id}`} hint={busy ? 'Correct it while it works' : 'Correct it, or ask for something else'} setup={mine} onSetup={setSetup} busy={busy} onSend={send} onStop={busy ? () => void stop() : undefined} />
+      <Composer name={`chat-${id}`} hint={busy ? 'Correct it while it works' : 'Correct it, or ask for something else'} setup={mine} onSetup={setSetup} busy={busy} onSend={send} onStop={busy ? () => void stop() : undefined} off={away ? `${folderGone(chat.project)}. The chat goes on when it is back.` : undefined} />
       {closing && (
         <Dialog label="Close this chat" onClose={() => setClosing(false)}>
           <h2>Close this chat?</h2>
