@@ -48,6 +48,12 @@ if (args[0] === '--version') {
 }
 
 if (process.env.FAKE_PREVIEW && args.includes('--json-schema')) {
+  // As the real one: it knows no other draft than the one it checks with.
+  const { $schema } = JSON.parse(args[args.indexOf('--json-schema') + 1]) as { $schema?: string };
+  if ($schema && !$schema.startsWith('http://json-schema.org/draft-07/')) {
+    process.stderr.write(`Error: --json-schema is not a valid JSON Schema: no schema with key or ref "${$schema}"\n`);
+    process.exit(1);
+  }
   const [asked, answers] = ['asked.jsonl', 'answers.json'].map((f) => join(process.env.FAKE_PREVIEW!, f));
   const before = existsSync(asked) ? readFileSync(asked, 'utf8').split('\n').length - 1 : 0;
   appendFileSync(asked, JSON.stringify({ args, prompt, cwd: process.cwd(), configDir: process.env.CLAUDE_CONFIG_DIR ?? null, pid: process.pid }) + '\n');

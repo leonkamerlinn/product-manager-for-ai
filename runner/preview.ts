@@ -191,7 +191,8 @@ export async function howItStarts(driver: DriverConfig, o: { project: string; fo
     '--output-format',
     'json',
     '--json-schema',
-    JSON.stringify(z.toJSONSchema(form)),
+    // The CLI knows no other draft than this one.
+    JSON.stringify(z.toJSONSchema(form, { target: 'draft-7' })),
     '--no-session-persistence',
     // With --allowedTools it could read outside the folder too: these, and nobody to ask for more.
     '--tools',

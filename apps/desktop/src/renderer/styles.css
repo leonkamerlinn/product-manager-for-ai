@@ -320,7 +320,7 @@ dialog .row select { width: auto; }
 .howto form { display: grid; gap: 10px; }
 .howto .field { grid-template-columns: minmax(0, 1fr); }
 .field textarea { field-sizing: content; max-height: 320px; }
-.howto .said { color: var(--ink); }
+.howto .why { color: var(--ink); }
 .howto dl { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; }
 .howto dt { color: var(--muted); }
 .howto dd { margin: 0; overflow-wrap: anywhere; }

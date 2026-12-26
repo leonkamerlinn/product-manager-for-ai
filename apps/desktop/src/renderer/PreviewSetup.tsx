@@ -103,7 +103,7 @@ export function NoCommand({ place, now }: Its) {
     <div className="scroll">
       <div className="howto">
         <h2>How does {place.project} start?</h2>
-        {now.said && <p className="note said">{now.said}</p>}
+        {now.said && <p className="note why">{now.said}</p>}
         <div className="row wrap">
           <SetUp place={place} ink>
             Let Claude set it up

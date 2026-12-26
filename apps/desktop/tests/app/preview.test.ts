@@ -170,6 +170,8 @@ test('Stop ends the reading, and a project without code says so', async () => {
   await button('Stop').click();
   await button('Let Claude set it up').click();
   await text('notes has no code yet, only README.md and PROMPT.md.').waitFor();
+  // In the page, and not drawn as one of the messages that lie over it.
+  assert.equal(await text('notes has no code yet').evaluate((e) => getComputedStyle(e).position), 'static');
   await looks('nothing');
 });
 
