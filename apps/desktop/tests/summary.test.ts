@@ -11,7 +11,7 @@ const status = (more: Partial<RunnerStatus> = {}): RunnerStatus => ({
   connection: 'connected', connection_detail: '', paused: false, max_active_tasks: 4, running: [], waiting: 0, skipped: [], profiles: [], config_error: null, last_problem: null, ...more,
 });
 const chat = (id: number, state: Chat['state'], more: Partial<Chat> = {}) => ({ id, title: `Chat ${id}`, project: 'shop', state, detail: '', ...more }) as Chat;
-const view = (more: Partial<RunnerView> = {}): RunnerView => ({ link: 'up', status: status(), chats: [], stopped: [], projects: [], accounts: [], usual_account: 'claude2', ...more });
+const view = (more: Partial<RunnerView> = {}): RunnerView => ({ link: 'up', status: status(), chats: [], stopped: [], lost: [], projects: [], missing: [], cloning: [], accounts: [], usual_account: 'claude2', ...more });
 
 test('a runner that is not there, or from before', () => {
   assert.deepEqual(menuSummary(view({ link: 'down', status: null }), NOW).head, ['The runner is not running']);

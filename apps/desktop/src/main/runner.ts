@@ -22,8 +22,8 @@ export interface RunnerLink {
   /** Listens for as long as the app runs. */
   follow(): void;
   state(): Link;
-  /** Runs one of the runner's commands to its end and gives the lines it printed. */
-  command(args: string[]): Promise<string[]>;
+  /** Runs one of the runner's commands to its end and gives the lines it printed. `signal` asks it to stop: it tidies up, and its last words are the error. */
+  command(args: string[], o?: { signal?: AbortSignal }): Promise<string[]>;
   close(): void;
 }
 
@@ -126,17 +126,21 @@ export function runnerLink(o: {
       if (status !== 200) throw new Error(refused(data));
       return { type, data };
     },
-    command(args) {
+    command(args, { signal } = {}) {
       const { program } = o;
       if (!program) return Promise.reject(new Error('This app was not built with scripts/bundle.sh, so it does not know where the runner is.'));
       return new Promise((done, fail) => {
         const env = { ...process.env, PATH: program.path, PLANDESK_HOME: o.home };
-        execFile(program.node, ['--disable-warning=ExperimentalWarning', program.script, ...args], { env, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
+        const stop = () => void child.kill('SIGTERM');
+        const child = execFile(program.node, ['--disable-warning=ExperimentalWarning', program.script, ...args], { env, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
+          signal?.removeEventListener('abort', stop);
           const lines = (text: string) => text.split('\n').filter((l) => l.trim());
           if (!error) return done(lines(stdout));
           if (error.code === 'ENOENT') return fail(new Error(`${program.node} could not be started. Build the app again with scripts/bundle.sh.`));
           fail(new Error(lines(stderr).at(-1) ?? lines(stdout).at(-1) ?? `The runner's command ended with code ${error.code} and said nothing.`));
         });
+        if (signal?.aborted) stop();
+        else signal?.addEventListener('abort', stop, { once: true });
       });
     },
     close() {

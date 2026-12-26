@@ -1,13 +1,18 @@
 // The desktop app's main process. It signs in to Plan desk, talks to the runner, and does with the
 // owner's rights what the page asks for by name (shared/bridge.ts).
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, protocol } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, protocol, shell } from 'electron';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig, watchConfig, type RunnerConfig } from '../../../../runner/config.ts';
+import { readStatus } from '../../../../runner/status.ts';
 import type { DeskEvent, MenuAction, RunnerView } from '../shared/bridge.ts';
 import { makeCalls } from './calls.ts';
+import { deleter } from './deleting.ts';
 import { appMenu, menuBar } from './menus.ts';
 import { previews } from './preview.ts';
+import { cloner, missingOf } from './projects.ts';
 import { runnerLink } from './runner.ts';
+import { planDesk } from './server.ts';
 import { newsOf } from './summary.ts';
 import { terminals } from './terminals.ts';
 import { where } from './where.ts';
@@ -51,7 +56,7 @@ function start(): void {
   let declined = false;
   let quitting = false;
   let unsaved: string[] = [];
-  let view: RunnerView = { link: 'down', status: null, chats: [], stopped: [], projects: [], accounts: [], usual_account: '' };
+  let view: RunnerView = { link: 'down', status: null, chats: [], stopped: [], lost: [], projects: [], missing: [], cloning: [], accounts: [], usual_account: '' };
   let seen: RunnerView | null = null;
 
   const send = (event: DeskEvent) => {
@@ -89,6 +94,7 @@ function start(): void {
     signIn = signInWindow(config.server, win, () => {
       inside = true;
       send({ type: 'signed-in' });
+      void deletes.finish();
     });
     signIn.on('closed', () => {
       signIn = null;
@@ -96,9 +102,12 @@ function start(): void {
     });
   }
 
+  /** With the owner's sign-in, which the page never has. */
+  const serverFetch = (url: string, init?: RequestInit) => serverSession().fetch(url, { ...init, credentials: 'include', bypassCustomProtocolHandlers: true });
+
   servePage(join(here, '../renderer'), {
     server: () => config.server,
-    fetch: (url, init) => serverSession().fetch(url, { ...init, credentials: 'include', bypassCustomProtocolHandlers: true }),
+    fetch: serverFetch,
     onSignedOut: () => {
       send({ type: 'signed-out' });
       askToSignIn(false);
@@ -111,6 +120,8 @@ function start(): void {
     onLink: (l) => {
       void look();
       send({ type: 'link', link: l });
+      // At the start, and again when the runner is there: only it can close a chat.
+      void deletes.finish();
     },
     onEvent: (e) => {
       if (e.type !== 'delta' && e.type !== 'entry') void look();
@@ -120,7 +131,29 @@ function start(): void {
   const shells = terminals({ onText: (id, text) => send({ type: 'terminal', id, text }), onEnd: (id) => send({ type: 'terminal-end', id }) });
   const apps = previews(() => win, (place, preview) => send({ type: 'preview', place, preview }));
 
-  const calls = makeCalls({
+  const clones = cloner({
+    ask: async (args, more) => JSON.parse((await link.command(args, more)).at(-1) ?? '') as { project: string },
+    onChange: () => {
+      void look();
+      send({ type: 'state' });
+    },
+  });
+  const deletes = deleter({
+    home,
+    // As runner/index.ts says it at Plan desk.
+    host: () => readStatus(home)?.host ?? hostname().replace(/\.local$/, ''),
+    running: (project) => view.status?.running.find((r) => r.project === project)?.task_id ?? null,
+    server: planDesk({ server: () => config.server, fetch: serverFetch }),
+    takeOut: async (project) => void (await link.command(['remove', project])),
+    chats: () => chatsNow(),
+    closeChat: (id) => link.call('POST', `/chats/${id}/close`),
+    trash: async (path, project) => {
+      await endAll(project);
+      await shell.trashItem(path);
+    },
+  });
+
+  const { endAll, chatsNow, ...calls } = makeCalls({
     home,
     rg,
     version: app.getVersion(),
@@ -133,6 +166,8 @@ function start(): void {
     link,
     shells,
     apps,
+    clones,
+    deletes,
     window: () => win,
     onFiles: (place) => send({ type: 'files', place }),
     openOutside,
@@ -223,6 +258,15 @@ function start(): void {
   void look();
   // How long a task has been running, and a runner that went without a word.
   setInterval(() => void look(), 30_000);
+  // Nobody tells when a project's folder goes away or comes back.
+  let missing = missingOf(config).join('\n');
+  setInterval(() => {
+    const now = missingOf(config).join('\n');
+    if (now === missing) return;
+    missing = now;
+    void look();
+    send({ type: 'state' });
+  }, 3000);
   nativeTheme.on('updated', () => win?.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#17191b' : '#eff1f3'));
 
   app.on('second-instance', () => open());
@@ -243,7 +287,7 @@ function start(): void {
     quitting = true;
     link.close();
     shells.closeAll();
-    void apps.closeAll().then(() => {
+    void Promise.all([apps.closeAll(), clones.stopAll()]).then(() => {
       ended = true;
       // Once this request is over: asked inside it, as when no preview runs, the "no" above would
       // count for the second one too, and the app would stay behind without a window.

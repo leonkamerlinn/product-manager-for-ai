@@ -4,12 +4,17 @@ import type { Chat, ChatView } from '../../../../runner/chat/chats.ts';
 import type { Image } from '../../../../runner/chat/protocol.ts';
 import type { FeedEntry } from '../../../../runner/feed.ts';
 import type { GitView } from '../../../../runner/gitView.ts';
+import type { Account, Repository } from '../../../../runner/github.ts';
 import type { LocalEvent } from '../../../../runner/local/server.ts';
+import type { PublishLook } from '../../../../runner/publish.ts';
 import type { shownSettings } from '../../../../runner/settings.ts';
 import type { RunnerStatus } from '../../../../runner/status.ts';
 
-export type { Chat, ChatView, FeedEntry, GitView, Image, RunnerStatus };
+export type { Account, Chat, ChatView, FeedEntry, GitView, Image, PublishLook, Repository, RunnerStatus };
 export type Settings = Awaited<ReturnType<typeof shownSettings>>;
+
+/** An agent is at work in a chat in one of these, or waits for the owner's word to go on. */
+export const BUSY: Chat['state'][] = ['starting', 'working', 'asking'];
 
 /** Code: a chat's copy, a task's copy, or the project's own folder. */
 export interface Place {
@@ -86,12 +91,42 @@ export interface RunnerView {
   chats: Chat[];
   /** Tasks the owner stopped. */
   stopped: number[];
+  /** Of those, the ones whose work was in a folder that is gone. */
+  lost: number[];
   /** The projects this Mac has the code of. */
   projects: string[];
+  /** The ones it should have by its settings, and their folder is not there. */
+  missing: string[];
+  /** The ones that are being cloned. */
+  cloning: string[];
   accounts: string[];
   /** The account a chat or a task gets when none is chosen. */
   usual_account: string;
 }
+
+/** Why a project is not on this Mac. */
+export interface Away {
+  /** `gone`: its folder is not there. `removed`: it was taken out of the settings, and its folder is there. `elsewhere`: it was never here, as far as is known. */
+  why: 'gone' | 'removed' | 'elsewhere';
+  /** Where its folder was or is, or where it would go. */
+  path: string;
+  /** Its repository on GitHub, as noted when it was here. */
+  github: string | null;
+}
+
+/** What deleting a project takes with it. */
+export interface Deletion {
+  tasks: number;
+  unfinished: number;
+  chats: number;
+  /** Agents' copies of its code: they go to the Trash. */
+  copies: boolean;
+  /** What is in the way. */
+  problem: string | null;
+}
+
+/** `other`: the folder is of another repository than the project was, and the owner is asked first. */
+export type Located = { project: string; renamed: boolean } | { other: { folder: string | null; project: string }; folder: string };
 
 export interface Setup {
   account?: string;
@@ -170,6 +205,22 @@ export interface DeskCalls {
   suggestNames(description: string): string[];
   newProject(o: { folder: string; name: string; description: string }): string;
 
+  /** Null when it is on this Mac. */
+  away(project: string): Away | null;
+  /** Who is signed in to GitHub with `gh`; with `repositories` all there are, with `find` those that are called so. */
+  gitHub(o: { repositories?: boolean; find?: string }): { account: Account; repositories?: Repository[] };
+  /** Gives the project's name. `project`: one that Plan desk has already. Without `folder` it goes where it was, or beside the others. */
+  cloneProject(o: { repository: string; project: string | null; folder: string | null; name: string | null }): string;
+  cancelClone(project: string): void;
+  /** Without `folder` it asks for one. Null when none was chosen. */
+  locateProject(project: string, folder: string | null, anyway?: boolean): Located | null;
+  deletion(project: string): Deletion;
+  /** `tasks`: how many the owner was told of. Gives what to say of it. */
+  deleteProject(project: string, tasks: number): string;
+  publishLook(project: string): PublishLook;
+  /** `branch` and `head`: as `publishLook` said them. */
+  publish(project: string, o: { owner: string; branch: string; head: string }): { name: string; url: string };
+
   /** Where the code of a place is: the project's own folder when it has no copy yet. */
   folder(place: Place): { place: Place; path: string; branch: string | null } | null;
   /** From now on `files` events tell of this place; null for none. */
@@ -215,6 +266,7 @@ export const CALLS = [
   ...(['runner', 'sync', 'stopRun', 'startRun', 'runs', 'runFeed'] as const),
   ...(['chat', 'createChat', 'sendMessage', 'haltChat', 'answerChat', 'undoChat', 'drafts', 'keepChanges', 'discardChanges', 'closeChat', 'chatImage'] as const),
   ...(['settings', 'changeSettings', 'startsAtLogin', 'setStartsAtLogin', 'signInRunner', 'addRepository', 'removeRepository', 'projectsFolder', 'chooseFolder', 'suggestNames', 'newProject'] as const),
+  ...(['away', 'gitHub', 'cloneProject', 'cancelClone', 'locateProject', 'deletion', 'deleteProject', 'publishLook', 'publish'] as const),
   ...(['folder', 'watch', 'list', 'read', 'write', 'rename', 'trash', 'showInFinder', 'allFiles', 'search'] as const),
   ...(['changes', 'pair', 'delivery', 'pullRequest', 'openPullRequest', 'mergeIntoMain'] as const),
   ...(['terminals', 'openTerminal', 'terminalOutput', 'typeTerminal', 'sizeTerminal', 'closeTerminal'] as const),

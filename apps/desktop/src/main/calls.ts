@@ -1,7 +1,7 @@
 // What stands behind each call of the bridge.
 import { dialog, shell, type BrowserWindow } from 'electron';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir, userInfo } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { expandHome, type RunnerConfig } from '../../../../runner/config.ts';
@@ -9,11 +9,14 @@ import { changedPaths } from '../../../../runner/chat/snapshot.ts';
 import { chatStore } from '../../../../runner/chat/store.ts';
 import { readStatus, isFresh } from '../../../../runner/status.ts';
 import { PROJECT_NAME } from '../../../../runner/projects.ts';
-import type { Chat, ChatView, DeskCalls, Place, RunnerView, Settings } from '../shared/bridge.ts';
+import { awayReason, copiesOf } from '../../../../runner/worktree.ts';
+import { BUSY, type Chat, type ChatView, type DeskCalls, type Place, type PublishLook, type RunnerView, type Settings } from '../shared/bridge.ts';
+import type { Deletes } from './deleting.ts';
 import { files } from './files.ts';
 import { folderOf, type Folder } from './folders.ts';
 import { ownersGit } from './git.ts';
 import type { Previews } from './preview.ts';
+import { awayOf, missingOf, usualFolder, type Clones } from './projects.ts';
 import type { RunnerLink } from './runner.ts';
 import { runFeed, runs } from './runs.ts';
 import { searcher } from './search.ts';
@@ -28,22 +31,12 @@ const LABEL = 'com.plandesk.runner';
 
 const keyOf = (p: Place) => `${p.project}/${p.chat !== undefined ? `chat-${p.chat}` : p.task !== undefined ? `task-${p.task}` : ''}`;
 
-const BUSY: Chat['state'][] = ['starting', 'working', 'asking'];
+const NAME_RULE = 'A name has letters, digits, dots, dashes or underscores (100 at most), and starts with a letter or digit.';
 
 /** A number that goes into an address of the runner's. */
 function id(n: number): number {
   if (!Number.isInteger(n) || n <= 0) throw new Error('There is no such number.');
   return n;
-}
-
-/** The folder most of the projects are in, for the next one. */
-function usualFolder(config: RunnerConfig): string {
-  const counts = new Map<string, number>();
-  for (const { path } of Object.values(config.repos)) {
-    const parent = dirname(expandHome(path));
-    counts.set(parent, (counts.get(parent) ?? 0) + 1);
-  }
-  return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? homedir();
 }
 
 export function makeCalls(o: {
@@ -57,6 +50,8 @@ export function makeCalls(o: {
   link: RunnerLink;
   shells: Terminals;
   apps: Previews;
+  clones: Clones;
+  deletes: Deletes;
   window: () => BrowserWindow | null;
   onFiles: (place: Place) => void;
   openOutside: (url: string) => void;
@@ -64,8 +59,8 @@ export function makeCalls(o: {
   signOut: () => Promise<void>;
   unsaved: (names: string[]) => void;
   closeWindow: () => void;
-}): Calls {
-  const { home, link, shells, apps } = o;
+}): Calls & { endAll(project: string): Promise<void>; chatsNow(): Promise<Chat[]> } {
+  const { home, link, shells, apps, clones } = o;
   const git = ownersGit({});
   const find = searcher(o.rg);
   let searching: AbortController | null = null;
@@ -74,7 +69,7 @@ export function makeCalls(o: {
   function folder(place: Place): Folder {
     const found = folderOf(home, o.config(), place);
     if (!found) throw new Error(`The runner on this Mac does not serve ${place.project}.`);
-    if (!existsSync(found.path)) throw new Error(`${found.path} is not there. Put the folder back, or remove the project in Settings.`);
+    if (!existsSync(found.path)) throw new Error(awayReason(place.project));
     return found;
   }
   const here = (place: Place) => files(folder(place).path);
@@ -89,11 +84,21 @@ export function makeCalls(o: {
     }
     await apps.stop(key);
   }
+  /** Whatever the owner has open in the project and in its copies. */
+  async function endAll(project: string): Promise<void> {
+    const copies = copiesOf(home, project);
+    const open = existsSync(copies) ? readdirSync(copies) : [];
+    await Promise.all(['', ...open].map((name) => endIn(`${project}/${name}`)));
+  }
   const last = (lines: string[]) => lines.at(-1) ?? 'Done.';
   const first = (lines: string[]) => lines[0] ?? 'Done.';
+  /** A command whose last line is its answer, as JSON. */
+  const asked = async <T>(args: string[]) => JSON.parse(last(await link.command(args))) as T;
 
   /** The chats while the runner does not answer: their code is on this Mac all the same, and no agent works. */
   const chatsAsLeft = (): Chat[] => chatStore(home).load().map((c) => (BUSY.includes(c.state) ? { ...c, state: 'stopped' } : c));
+
+  const chatsNow = async (): Promise<Chat[]> => (link.state() === 'up' ? (await link.call<{ chats: Chat[] }>('GET', '/state')).chats : chatsAsLeft());
 
   async function chooseFolder(title: string, message: string, button: string): Promise<string | null> {
     const options = { title, message, buttonLabel: button, properties: ['openDirectory' as const, 'createDirectory' as const] };
@@ -115,6 +120,8 @@ export function makeCalls(o: {
   }
 
   return {
+    endAll,
+    chatsNow,
     about: () => ({ server: o.server(), home, version: o.version, canCommand: o.canCommand }),
     openLink: o.openOutside,
     signIn: o.signIn,
@@ -134,14 +141,16 @@ export function makeCalls(o: {
       // A task's copy is removed by the runner, without a word to this app.
       for (const gone of new Set([...shells.gone(), ...apps.gone()])) void endIn(gone);
       const state = link.state();
-      const { repos, drivers, default_profile } = o.config();
-      const ours = { projects: Object.keys(repos), accounts: Object.keys(drivers), usual_account: default_profile };
+      const config = o.config();
+      const missing = missingOf(config);
+      const ours = { projects: Object.keys(config.repos).filter((p) => !missing.includes(p)), missing, cloning: clones.now(), accounts: Object.keys(config.drivers), usual_account: config.default_profile };
       if (state === 'up') {
-        const { runner, chats, stopped } = await link.call<{ runner: RunnerView['status']; chats: Chat[]; stopped: number[] }>('GET', '/state');
-        return { link: 'up', status: runner, chats, stopped, ...ours };
+        // One from before this app knows of no lost work.
+        const { runner, chats, stopped, lost = [] } = await link.call<{ runner: RunnerView['status']; chats: Chat[]; stopped: number[]; lost?: number[] }>('GET', '/state');
+        return { link: 'up', status: runner, chats, stopped, lost, ...ours };
       }
       const status = readStatus(home);
-      return { link: state, status: isFresh(status, Date.now()) ? status : null, chats: chatsAsLeft(), stopped: [], ...ours };
+      return { link: state, status: isFresh(status, Date.now()) ? status : null, chats: chatsAsLeft(), stopped: [], lost: [], ...ours };
     },
     sync: () => void link.call('POST', '/sync').catch(() => {}),
     stopRun: (task) => link.call('POST', `/runs/${id(task)}/stop`),
@@ -217,11 +226,40 @@ export function makeCalls(o: {
         return names;
       }),
     async newProject({ folder: parent, name, description }) {
-      if (!PROJECT_NAME.test(name) || basename(name) !== name) throw new Error('A name has letters, digits, dots, dashes or underscores (100 at most), and starts with a letter or digit.');
+      if (!PROJECT_NAME.test(name) || basename(name) !== name) throw new Error(NAME_RULE);
       const path = join(expandHome(parent), name);
       if (!description.trim()) return first(await link.command(['new', path]));
       return withFile(description, async (file) => first(await link.command(['new', path, '--description', file])));
     },
+
+    away: (project) => awayOf(home, o.config(), project),
+    gitHub: ({ repositories, find }) => asked(['github', ...(find !== undefined ? ['--find', find] : repositories ? ['--repositories'] : [])]),
+    async cloneProject({ repository, project, folder: parent, name }) {
+      const config = o.config();
+      if (project !== null) {
+        const away = awayOf(home, config, project);
+        if (!away) throw new Error(`${project} is on this Mac already.`);
+        return clones.start({ repository, project, target: parent === null ? away.path : join(expandHome(parent), basename(away.path)) });
+      }
+      const called = name ?? basename(repository);
+      if (!PROJECT_NAME.test(called) || basename(called) !== called) throw new Error(NAME_RULE);
+      return clones.start({ repository, project, target: join(expandHome(parent ?? usualFolder(config)), called) });
+    },
+    cancelClone: (project) => clones.stop(project),
+    async locateProject(project, at, anyway) {
+      const path = at ?? (await chooseFolder(`The folder of ${project}`, `Choose the folder that ${project} is in now.`, 'Choose'));
+      if (path === null) return null;
+      const said = await asked<{ project: string; path: string } | { other: { folder: string | null; project: string } }>(['locate', project, path, ...(anyway ? ['--anyway'] : [])]);
+      return 'other' in said ? { ...said, folder: path } : { project, renamed: basename(said.path) !== project };
+    },
+    deletion: (project) => o.deletes.look(project),
+    async deleteProject(project, tasks) {
+      const said = await o.deletes.delete(project, tasks);
+      await endIn(`${project}/`);
+      return said;
+    },
+    publishLook: (project) => asked<PublishLook>(['publish', project, '--look']),
+    publish: (project, { owner, branch, head }) => asked(['publish', project, '--owner', owner, '--branch', branch, '--head', head]),
 
     async folder(place) {
       const found = folderOf(home, o.config(), place);
