@@ -4,14 +4,17 @@ import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, protoco
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig, watchConfig, type RunnerConfig } from '../../../../runner/config.ts';
+import { withoutSecrets } from '../../../../runner/databases.ts';
+import type { PreviewAnswer } from '../../../../runner/preview.ts';
 import { readStatus } from '../../../../runner/status.ts';
 import type { DeskEvent, MenuAction, RunnerView } from '../shared/bridge.ts';
 import { makeCalls } from './calls.ts';
 import { deleter } from './deleting.ts';
 import { appMenu, menuBar } from './menus.ts';
 import { previews } from './preview.ts';
+import { allowedIn, previewing } from './previewing.ts';
 import { cloner, missingOf } from './projects.ts';
-import { runnerLink } from './runner.ts';
+import { runnerLink, withFile } from './runner.ts';
 import { planDesk } from './server.ts';
 import { newsOf } from './summary.ts';
 import { terminals } from './terminals.ts';
@@ -129,7 +132,28 @@ function start(): void {
     },
   });
   const shells = terminals({ onText: (id, text) => send({ type: 'terminal', id, text }), onEnd: (id) => send({ type: 'terminal-end', id }) });
-  const apps = previews(() => win, (place, preview) => send({ type: 'preview', place, preview }));
+  const apps = previews(() => win, (key, app) => starts.changed(key, app));
+  const starts = previewing({
+    apps,
+    saved: (project) => {
+      const { dev_command: command, dev_address: address = null } = config.repos[project] ?? {};
+      return command ? { command, address } : null;
+    },
+    save: async (project, { command, address }) => {
+      // A runner from before this app knows of no address: it is only told of one when there is one.
+      const page = address !== null || config.repos[project]?.dev_address !== undefined ? { dev_address: address } : {};
+      await made.changeSettings({ repos: { [project]: { dev_command: command, ...page } } });
+      // The settings come back through their file.
+      for (let waited = 0; waited < 3000 && config.repos[project]?.dev_command !== command; waited += 20) await new Promise((r) => setTimeout(r, 20));
+    },
+    ask: ({ project, folder, tried, signal }) => {
+      const command = ['preview-setup', project, folder];
+      const answer = async (args: string[]) => JSON.parse((await link.command(args, { signal })).at(-1) ?? '') as PreviewAnswer;
+      return tried ? withFile(JSON.stringify({ ...tried, output: withoutSecrets(tried.output, folder) }), (file) => answer([...command, '--tried', file])) : answer(command);
+    },
+    allowed: allowedIn(join(app.getPath('userData'), 'preview-allowed.json')),
+    onChange: (place, preview) => send({ type: 'preview', place, preview }),
+  });
 
   const clones = cloner({
     ask: async (args, more) => JSON.parse((await link.command(args, more)).at(-1) ?? '') as { project: string },
@@ -166,6 +190,7 @@ function start(): void {
     link,
     shells,
     apps,
+    starts,
     clones,
     deletes,
     window: () => win,
@@ -295,7 +320,7 @@ function start(): void {
     quitting = true;
     link.close();
     shells.closeAll();
-    void Promise.all([apps.closeAll(), clones.stopAll()]).then(() => {
+    void Promise.all([starts.closeAll(), clones.stopAll()]).then(() => {
       ended = true;
       // Once this request is over: asked inside it, as when no preview runs, the "no" above would
       // count for the second one too, and the app would stay behind without a window.

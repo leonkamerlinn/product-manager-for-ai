@@ -1,7 +1,10 @@
 // The app's line to the runner: its local API (runner/local/server.ts) over the socket, what it
 // tells by itself, and its own commands (sign in, add a repository, start at login).
 import { execFile } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { request, type ClientRequest } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { LocalEvent } from '../../../../runner/local/server.ts';
 import { isFresh, readStatus } from '../../../../runner/status.ts';
 
@@ -25,6 +28,18 @@ export interface RunnerLink {
   /** Runs one of the runner's commands to its end and gives the lines it printed. `signal` asks it to stop: it tidies up, and its last words are the error. */
   command(args: string[], o?: { signal?: AbortSignal }): Promise<string[]>;
   close(): void;
+}
+
+/** What is told to a command in a file: any length, any characters, never on a command line. */
+export async function withFile<T>(text: string, use: (path: string) => Promise<T>): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), 'plandesk-'));
+  try {
+    const path = join(dir, 'told.txt');
+    writeFileSync(path, text, { mode: 0o600 });
+    return await use(path);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /** The runner writes a line every 15 seconds: without one for this long, it is gone. */

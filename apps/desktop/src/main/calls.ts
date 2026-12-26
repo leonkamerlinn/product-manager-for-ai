@@ -1,8 +1,8 @@
 // What stands behind each call of the bridge.
 import { dialog, shell, type BrowserWindow } from 'electron';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir, userInfo } from 'node:os';
+import { existsSync, readdirSync, statfsSync } from 'node:fs';
+import { homedir, userInfo } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { expandHome, type RunnerConfig } from '../../../../runner/config.ts';
 import { changedPaths } from '../../../../runner/chat/snapshot.ts';
@@ -17,8 +17,9 @@ import { files } from './files.ts';
 import { folderOf, type Folder } from './folders.ts';
 import { ownersGit } from './git.ts';
 import type { Previews } from './preview.ts';
+import type { At, Previewing } from './previewing.ts';
 import { awayOf, missingOf, usualFolder, type Clones } from './projects.ts';
-import type { RunnerLink } from './runner.ts';
+import { withFile, type RunnerLink } from './runner.ts';
 import { runFeed, runs } from './runs.ts';
 import { searcher } from './search.ts';
 import type { Terminals } from './terminals.ts';
@@ -51,6 +52,7 @@ export function makeCalls(o: {
   link: RunnerLink;
   shells: Terminals;
   apps: Previews;
+  starts: Previewing;
   clones: Clones;
   deletes: Deletes;
   window: () => BrowserWindow | null;
@@ -61,7 +63,7 @@ export function makeCalls(o: {
   unsaved: (names: string[]) => void;
   closeWindow: () => void;
 }): Calls & { endAll(project: string): Promise<void>; chatsNow(): Promise<Chat[]> } {
-  const { home, link, shells, apps, clones } = o;
+  const { home, link, shells, apps, starts, clones } = o;
   const git = ownersGit({});
   const find = searcher(o.rg);
   let searching: AbortController | null = null;
@@ -76,6 +78,10 @@ export function makeCalls(o: {
   const here = (place: Place) => files(folder(place).path);
   /** The place whose folder it really is: a chat without a copy shares the project's own. */
   const key = (place: Place) => keyOf(folder(place).place);
+  const at = (place: Place): At => {
+    const found = folder(place);
+    return { key: keyOf(found.place), place: found.place, folder: found.path };
+  };
   /** What runs in a copy goes before the copy does, or with it. */
   async function endIn(key: string): Promise<void> {
     for (const t of shells.of(key)) shells.close(t);
@@ -83,7 +89,7 @@ export function makeCalls(o: {
       watched.stop();
       watched = null;
     }
-    await apps.stop(key);
+    await starts.end(key);
   }
   /** Whatever the owner has open in the project and in its copies. */
   async function endAll(project: string): Promise<void> {
@@ -108,18 +114,6 @@ export function makeCalls(o: {
     return canceled ? null : (filePaths[0] ?? null);
   }
 
-  /** The description goes to the runner in a file: any length, any characters, never on a command line. */
-  async function withFile<T>(text: string, use: (path: string) => Promise<T>): Promise<T> {
-    const dir = mkdtempSync(join(tmpdir(), 'plandesk-'));
-    try {
-      const path = join(dir, 'description.txt');
-      writeFileSync(path, text, { mode: 0o600 });
-      return await use(path);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }
-
   return {
     endAll,
     chatsNow,
@@ -140,7 +134,7 @@ export function makeCalls(o: {
 
     async runner(): Promise<RunnerView> {
       // A task's copy is removed by the runner, without a word to this app.
-      for (const gone of new Set([...shells.gone(), ...apps.gone()])) void endIn(gone);
+      for (const gone of new Set([...shells.gone(), ...starts.gone()])) void endIn(gone);
       const state = link.state();
       const config = o.config();
       const missing = missingOf(config);
@@ -314,15 +308,14 @@ export function makeCalls(o: {
     sizeTerminal: (n, columns, rows) => shells.size(n, columns, rows),
     closeTerminal: (n) => shells.close(n),
 
-    preview: (place) => apps.state(key(place), o.config().repos[place.project]?.dev_command ?? null),
-    startPreview(place) {
-      const command = o.config().repos[place.project]?.dev_command;
-      if (!command) throw new Error(`Set the command that starts ${place.project} in Settings first.`);
-      const at = folder(place);
-      apps.start(key(place), at.place, command, at.path);
-    },
-    stopPreview: (place) => apps.stop(key(place)),
-    showPreview: (place, at) => apps.show(key(place), at),
+    preview: (place) => starts.state(at(place)),
+    setUpPreview: (place) => starts.setUp(at(place)),
+    changePreview: (place, what) => starts.change(at(place), what),
+    startPreview: (place, what) => starts.start(at(place), what),
+    keepPreview: (place) => starts.keep(at(place)),
+    dropPreview: (place) => starts.drop(at(place)),
+    stopPreview: (place) => starts.stop(key(place)),
+    showPreview: (place, rect) => apps.show(key(place), rect),
     reloadPreview: (place) => apps.reload(key(place)),
     goPreview: (place, address) => apps.go(key(place), address),
     previewPicture: (place) => apps.picture(key(place)),

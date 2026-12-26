@@ -175,8 +175,8 @@ function usable(answer: PreviewAnswer): PreviewAnswer {
   return { found, summary, creates: creates.map((c) => c.trim()).filter(Boolean), command, address, reason: '' };
 }
 
-const inWords = (ms: number) => {
-  const [n, unit] = ms < 60_000 ? [Math.round(ms / 1000), 'second'] : [Math.round(ms / 60_000), 'minute'];
+export const inWords = (ms: number) => {
+  const [n, unit] = ms < 60_000 ? [Math.max(1, Math.round(ms / 1000)), 'second'] : [Math.round(ms / 60_000), 'minute'];
   return `${n} ${unit}${n === 1 ? '' : 's'}`;
 };
 

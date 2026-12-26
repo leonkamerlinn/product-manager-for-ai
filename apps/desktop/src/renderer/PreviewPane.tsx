@@ -60,8 +60,8 @@ export function PreviewPane({ place, chat, visible }: { place: Place; chat: numb
           onSubmit={(e) => {
             e.preventDefault();
             void attempt(async () => {
-              await desk.changeSettings({ repos: { [place.project]: { dev_command: command.trim() } } });
-              await desk.startPreview(place);
+              await desk.changePreview(place, { command, address: null });
+              await desk.startPreview(place, { command: command.trim() });
             });
           }}
         >
@@ -82,7 +82,7 @@ export function PreviewPane({ place, chat, visible }: { place: Place; chat: numb
               Stop
             </button>
           ) : (
-            <button type="button" className="btn ink" onClick={() => void attempt(() => desk.startPreview(place))}>
+            <button type="button" className="btn ink" onClick={() => void attempt(() => desk.startPreview(place, { command: preview.command ?? '' }))}>
               {preview.state === 'ended' ? 'Start again' : 'Start the app'}
             </button>
           )}
