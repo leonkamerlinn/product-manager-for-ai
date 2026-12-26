@@ -14,6 +14,7 @@ import { defaultConfig, saveConfig } from '../../../../runner/config.ts';
 import { startServer } from '../../../../server/app.ts';
 import { fakeGh, type FakeGh } from '../../../../tests/support/fake-gh.ts';
 import { commit, isolateGit, makeRepoWithRemote, sh, tmp } from '../../../../tests/support/git.ts';
+import { until } from '../../../../tests/support/runner.ts';
 
 const ROOT = join(import.meta.dirname, '../../../..');
 
@@ -230,6 +231,11 @@ export async function startDesk(o: { port?: number; runner?: boolean; password?:
       },
       stdio: ['ignore', 'ignore', 'inherit'],
     });
+    // Plan desk knows the projects only when the runner has told it of them.
+    await until(async () => {
+      const known = ((await api('GET', '/api/projects')) as { name: string }[]).map((p) => p.name);
+      return Object.keys(more).every((name) => known.includes(name));
+    }, 'the runner to say what it serves');
   }
   const stopRunner = async () => {
     if (!runner || runner.exitCode !== null) return;
