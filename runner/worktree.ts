@@ -215,7 +215,7 @@ export async function settleInReview(o: Pick<WorktreeRequest, 'home' | 'project'
   const copy = worktreePath(o.home, o.project, o.taskId);
   return withRepoLock(o.home, o.repoPath, async () => {
     const branch = notedBranch(copy);
-    const setAside = branch && (await settle({ ...o, copy }, fetchOnce(o.repoPath)));
+    const setAside = branch && (await settle({ ...o, copy }, fetchOnce(o.repoPath, await safeGitArgs(o.repoPath))));
     if (!setAside) return null;
     const there = await hasBranch(o.repoPath, branch);
     // The next copy goes on from it.

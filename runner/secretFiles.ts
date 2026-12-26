@@ -41,13 +41,13 @@ const ENV_EXAMPLE = /(^|\/)\.env\.(?:example|sample|template|dist)$/i;
 /** Names that count only before files go out to GitHub: there a warning too many costs a look, and one too few a secret. */
 const ALSO_SECRET = new RegExp(
   String.raw`(?:^|/)(?:${[
-    String.raw`(?!(?:example|sample|template|dist)\.)[^/]+\.env`,
-    String.raw`\.env-(?!example|sample|template|dist)[^/]+`,
+    String.raw`(?!(?:example|sample|template|dist)\.env$)[^/]+\.env`,
+    String.raw`\.env-(?!(?:example|sample|template|dist)$)[^/]+`,
     String.raw`\.envrc|\.dev\.vars`,
     String.raw`[^/]*service[-_]?account[^/]*\.json`,
     String.raw`\.git-credentials|\.pypirc|\.htpasswd`,
     String.raw`[^/]+\.p8`,
-    String.raw`[^/]*\.tfstate(?:\.[^/]+)?|[^/]*\.tfvars`,
+    String.raw`[^/]*\.tfstate(?:\.[^/]+)?|[^/]*\.tfvars(?:\.json)?`,
   ].join('|')})$`,
   'i',
 );

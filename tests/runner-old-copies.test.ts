@@ -309,6 +309,10 @@ test('work in review whose branch is on the remote goes on from there', async (t
   sh(w.repo, 'push', '-q', 'origin', branch);
   writeFileSync(join(w.worktree(id), 'not-pushed.txt'), 'mine\n');
   cloneAgain(w.repo, w.remote);
+  // The remote has news, and a hook of the repository's own would run when it is asked.
+  const ran = join(tmp('hook'), 'ran');
+  writeFileSync(join(w.repo, '.git', 'hooks', 'reference-transaction'), `#!/bin/sh\ntouch '${ran}'\n`, { mode: 0o755 });
+  sh(w.remote, 'branch', 'news', branch);
   const before = starts(w.record).length;
   const runner = w.make();
   await runner.start();
@@ -316,6 +320,7 @@ test('work in review whose branch is on the remote goes on from there', async (t
   assert.match((await notes(w, id))[0], /another clone now/);
   assert.equal(readFileSync(join(place, 'not-pushed.txt'), 'utf8'), 'mine\n');
   assert.deepEqual(runner.lostWork(), []);
+  assert.equal(existsSync(ran), false, 'no hook ran');
   await sendBack(w, id);
   await until(() => starts(w.record)[before], 'it to start');
   assert.equal(sh(w.worktree(id), 'branch', '--show-current'), branch);

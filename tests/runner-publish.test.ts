@@ -52,8 +52,9 @@ test('what would be published is said before', async () => {
 
 test('files that look like secrets', () => {
   const secret = ['.env', 'api/.env.production', 'certs/server.pem', 'keys/id_rsa', 'config/credentials.json', '.npmrc', 'secrets/db.txt', 'secrets/.env.example',
-    'prod.env', 'config/production.env', '.env-production', '.envrc', '.dev.vars', 'service-account.json', 'keys/serviceAccountKey.json', 'my_service_account.json', '.git-credentials', '.pypirc', '.htpasswd', 'AuthKey_ABC123.p8', 'infra/terraform.tfstate', 'terraform.tfstate.backup', 'prod.tfvars'];
-  const not = ['.env.example', 'api/.env.sample', '.env.template', '.env.dist', 'src/env.ts', 'env', 'set', 'README.md', 'src/keyboard.ts', 'example.env', 'env/sample.env', 'src/service-account.ts', 'terraform.tf', 'environment.ts', 'docs/environment.md'];
+    'prod.env', 'config/production.env', '.env-production', '.envrc', '.dev.vars', 'service-account.json', 'keys/serviceAccountKey.json', 'my_service_account.json', '.git-credentials', '.pypirc', '.htpasswd', 'AuthKey_ABC123.p8', 'infra/terraform.tfstate', 'terraform.tfstate.backup', 'prod.tfvars',
+    'prod.tfvars.json', '.env-example-live', 'example.prod.env', 'template.live.env'];
+  const not = ['.env.example', 'api/.env.sample', '.env.template', '.env.dist', 'src/env.ts', 'env', 'set', 'README.md', 'src/keyboard.ts', 'example.env', '.env-example', 'env/sample.env', 'src/service-account.ts', 'terraform.tf', 'environment.ts', 'docs/environment.md'];
   assert.deepEqual(secretPaths([...not, ...secret]), secret);
 });
 
