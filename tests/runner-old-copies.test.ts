@@ -2,7 +2,7 @@
 // touch the new one, and nothing that was only in them is lost or believed to be there.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { copyState, repairCopies, settleCopy } from '../runner/oldCopies.ts';
 import { ensureWorktree, WorkGone, worktreePath } from '../runner/worktree.ts';
@@ -110,6 +110,26 @@ test('a copy whose .git an agent made into a link or a folder is set aside, and 
   unlinkSync(join(path, '.git'));
   mkdirSync(join(path, '.git'));
   assert.equal(await copyState(moved, path), 'foreign');
+});
+
+test('a copy whose folder is a link: the link is moved, and the repository it leads to is not touched', async () => {
+  const { repo } = makeRepoWithRemote();
+  const mine = makeRepoWithRemote().repo;
+  const home = tmp('home');
+  const { path } = await ask(home, repo);
+  rmSync(path, { recursive: true });
+  symlinkSync(mine, path);
+  assert.equal(await copyState(repo, path), 'foreign');
+  await repairCopies(home, 'alpha', repo);
+  const { setAside } = await ask(home, repo);
+  assert.equal(readlinkSync(setAside!), mine);
+  assert.equal(lstatSync(path).isSymbolicLink(), false);
+  assert.equal(sh(mine, 'status', '--porcelain'), '', 'still a repository, and nothing new in it');
+  // Also one that leads to a copy of this repository: only its own folder is the task's.
+  const other = await ask(home, repo, { taskId: 6 });
+  rmSync(path, { recursive: true });
+  symlinkSync(other.path, path);
+  assert.equal(await copyState(repo, path), 'foreign');
 });
 
 test('a copy that another repository still has is not taken from it', async () => {

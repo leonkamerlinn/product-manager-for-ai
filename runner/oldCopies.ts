@@ -33,6 +33,8 @@ const read = (file: string) => {
   }
 };
 
+const isLink = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
+
 /** Does this record of a repository's (`.git/worktrees/<name>`) name the copy? */
 const names = (record: string, copy: string) => {
   const at = read(join(record, 'gitdir'));
@@ -43,6 +45,8 @@ const names = (record: string, copy: string) => {
 async function look(repoPath: string, copy: string): Promise<{ state: CopyState; record: string | null }> {
   // Also when there is no copy: a repository that is not there says nothing about one.
   const records = join(await git(repoPath, ['rev-parse', '--path-format=absolute', '--git-common-dir']), 'worktrees');
+  // The runner makes a folder. A link in its place leads to something that is not the runner's.
+  if (isLink(copy)) return { state: 'foreign', record: null };
   const pointer = lstatSync(join(copy, '.git'), { throwIfNoEntry: false });
   if (!pointer) return { state: 'none', record: null };
   // Git writes a plain file there. An agent can put anything in its place, a link to a file of the owner's too.
@@ -73,9 +77,10 @@ export async function settleCopy(o: { home: string; project: string; repoPath: s
   const { copy } = o;
   const { state, record } = await look(o.repoPath, copy);
   if (state === 'moved') repair(copy, record!);
-  // Git first: from then on nothing that is done in the folder reaches a repository.
-  if (state === 'foreign') renameSync(join(copy, '.git'), join(copy, OFF));
-  else if (state !== 'none' || !existsSync(join(copy, OFF))) return null;
+  // Of a link nothing but the link is moved. Of a folder git first: from then on nothing that is done in it reaches a repository.
+  if (state === 'foreign') {
+    if (!isLink(copy)) renameSync(join(copy, '.git'), join(copy, OFF));
+  } else if (state !== 'none' || !existsSync(join(copy, OFF))) return null;
   const day = join(o.home, 'set-aside', `${basename(copiesOf(o.home, o.project))}-${new Date().toISOString().slice(0, 10)}`);
   mkdirSync(day, { recursive: true });
   const name = basename(copy);
