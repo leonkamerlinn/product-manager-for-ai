@@ -107,9 +107,34 @@ export async function originUrl(repoPath: string): Promise<string | null> {
   return (await tryGit(repoPath, ['remote', 'get-url', '--push', 'origin']))?.trim() || null;
 }
 
+/** Where the repository's remote `origin` is fetched from; null when it has no `origin`. */
+export async function fetchUrl(repoPath: string): Promise<string | null> {
+  return (await tryGit(repoPath, ['remote', 'get-url', 'origin'])) || null;
+}
+
+/** `owner/name`, for an address on GitHub itself and nowhere else. */
+export const nameOnGitHub = (address: string): string | null =>
+  /^(?:https:\/\/(?:[^@/\s]+@)?github\.com\/|(?:ssh:\/\/)?(?:[^@/\s]+@)?github\.com[:/])([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(address)?.[1] ?? null;
+
+/** The folder is there, and it is a git repository or a folder in one. */
+export function repoIsThere(path: string): boolean {
+  try {
+    if (!statSync(path).isDirectory()) return false;
+  } catch {
+    return false;
+  }
+  for (let at = resolve(path); ; at = dirname(at)) {
+    if (existsSync(join(at, '.git'))) return true;
+    if (at === dirname(at)) return false;
+  }
+}
+
+/** Why nothing of a project can be worked on. */
+export const awayReason = (project: string) => `The folder of ${project} is not on this Mac.`;
+
 /** `pr` when the repository's remote is on GitHub; otherwise `branch`: nothing is pushed. */
 export async function deliveryOf(repoPath: string): Promise<'pr' | 'branch'> {
-  const url = await tryGit(repoPath, ['remote', 'get-url', 'origin']);
+  const url = await fetchUrl(repoPath);
   return url && /^(https?:\/\/|ssh:\/\/)?([^@/\s]+@)?github\.com[:/]/.test(url) ? 'pr' : 'branch';
 }
 

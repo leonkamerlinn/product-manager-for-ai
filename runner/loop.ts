@@ -15,7 +15,8 @@ import { schedule, type PlannedRun, type Schedule } from './scheduler.ts';
 import { noteServers } from './servers.ts';
 import { watchRun } from './watch.ts';
 import { clearStatus, writeStatus, type RunnerStatus } from './status.ts';
-import { deliveryOf, prState, removeIfFinished, worktreeTaskIds, type PrState } from './worktree.ts';
+import { lookAtPlaces, readPlaces } from './places.ts';
+import { awayReason, deliveryOf, prState, removeIfFinished, repoIsThere, worktreeTaskIds, type PrState } from './worktree.ts';
 
 /** A runner counts as connected for 90 seconds after a hello. */
 export const HELLO_MS = 30_000;
@@ -150,8 +151,10 @@ export function createRunner(deps: RunnerDeps): Runner {
   let drivers: Record<string, AgentDriver> = {};
   let health: Record<string, { ok: boolean; detail: string }> = {};
   let checkedAt = 0;
-  /** By repository path: how its work is delivered, as its remote says. */
+  /** By repository path: how its work is delivered, as its remote said last. It is asked each time, and this is for a folder that is gone. */
   const deliveries = new Map<string, Delivery>();
+  /** The projects as the last hello said them. */
+  let helloProjects = '';
 
   const active = new Map<number, ActiveRun>();
   const limited: Record<string, number> = {};
@@ -326,18 +329,20 @@ export function createRunner(deps: RunnerDeps): Runner {
 
   // ---------- calls to Plan desk ----------
   async function projects(): Promise<HelloBody['projects']> {
-    const out: HelloBody['projects'] = [];
-    for (const [name, repo] of Object.entries(config.repos)) {
-      const path = expandHome(repo.path);
-      let deliver = repo.deliver ?? deliveries.get(path);
-      if (!deliver) {
-        deliver = await deliveryOf(path).catch((): Delivery => 'branch');
-        deliveries.set(path, deliver);
-      }
-      out.push({ name, deliver });
-    }
-    return out;
+    return Promise.all(
+      Object.entries(config.repos).map(async ([name, repo]) => {
+        if (repo.deliver) return { name, deliver: repo.deliver };
+        const path = expandHome(repo.path);
+        if (repoIsThere(path)) deliveries.set(path, await deliveryOf(path));
+        return { name, deliver: deliveries.get(path) ?? (readPlaces(home)[name]?.github ? 'pr' : 'branch') };
+      }),
+    );
   }
+
+  const notePlaces = () => lookAtPlaces(home, config).catch((e: Error) => log(`Where the projects are could not be written down: ${e.message}`));
+
+  /** The projects whose folder is not there now. */
+  const away = () => new Set(Object.entries(config.repos).flatMap(([name, repo]) => (repoIsThere(expandHome(repo.path)) ? [] : [name])));
 
   /**
    * Also the heartbeat. True when Plan desk took it. Until it took one, every hello is the same
@@ -356,11 +361,12 @@ export function createRunner(deps: RunnerDeps): Runner {
   async function sayHello(more: { stopping?: boolean; starting?: boolean }): Promise<boolean> {
     const running = more.stopping ? 0 : [...active.values()].filter((r) => !r.outcome).length;
     try {
+      const serves = await projects();
       await client.hello({
         id: runnerId,
         host,
         version,
-        projects: await projects(),
+        projects: serves,
         drivers: Object.keys(health).map((name) => ({ name, ...stateOf(name) })),
         max_active_tasks: config.max_active_tasks,
         running,
@@ -368,6 +374,7 @@ export function createRunner(deps: RunnerDeps): Runner {
         ...more,
       });
       helloRunning = running;
+      helloProjects = JSON.stringify(serves);
       up();
       return true;
     } catch (e) {
@@ -716,6 +723,11 @@ export function createRunner(deps: RunnerDeps): Runner {
       saveStatus();
       return;
     }
+    // A folder came back, or got a remote: the agents are told how to hand their work in by what the hello says.
+    if (JSON.stringify(await projects()) !== helloProjects) {
+      await hello();
+      await notePlaces();
+    }
     let queue: Queue;
     try {
       queue = await withHello(() => client.queue(runnerId, [...trees.keys()]));
@@ -731,6 +743,8 @@ export function createRunner(deps: RunnerDeps): Runner {
     forgetStopped(queue.items);
     const held = await heldBack(queue.items);
     for (const id of ownerStopped.keys()) held[id] = BY_OWNER;
+    const gone = away();
+    for (const i of queue.items) if (gone.has(i.project)) held[i.task_id] = awayReason(i.project);
     const plan = schedule({ items: queue.items, running: [...active.keys()], config, limited, notBefore, unusable: unusable(), held, now: now() });
     for (const h of plan.held) await sayWaiting(h.item, h.reason);
     for (const planned of plan.start) {
@@ -747,6 +761,7 @@ export function createRunner(deps: RunnerDeps): Runner {
     saveStatus();
     if (!stopping && now() - tidiedAt >= tidyMs) {
       tidiedAt = now();
+      await notePlaces();
       await tidy(queue.tasks, trees);
     }
   }
@@ -786,7 +801,8 @@ export function createRunner(deps: RunnerDeps): Runner {
     }
     config = next;
     configError = null;
-    deliveries.clear();
+    // A project that is new here is noted at once.
+    tidiedAt = 0;
     // What was wrong with a profile may be what the file now puts right.
     for (const name of Object.keys(down)) delete down[name];
     log('The config file changed. Using it.');

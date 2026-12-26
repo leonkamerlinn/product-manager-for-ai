@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { homedir } from 'node:os';
 import { gitSnapshot, type GitView } from '../../../../runner/gitView.ts';
 import { safeGitArgs } from '../../../../runner/safeGit.ts';
-import { baseRef, deliveryOf, originUrl } from '../../../../runner/worktree.ts';
+import { baseRef, deliveryOf, nameOnGitHub, originUrl } from '../../../../runner/worktree.ts';
 import type { Delivery, Pair, PullRequest } from '../shared/bridge.ts';
 import { files } from './files.ts';
 import type { Folder } from './folders.ts';
@@ -33,10 +33,6 @@ function run(program: string, args: string[], cwd: string, timeout = 60_000): Pr
     });
   });
 }
-
-/** `owner/name`, for an address on GitHub itself and nowhere else. */
-const nameOnGitHub = (address: string): string | null =>
-  /^(?:https:\/\/(?:[^@/\s]+@)?github\.com\/|(?:ssh:\/\/)?(?:[^@/\s]+@)?github\.com[:/])([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(address)?.[1] ?? null;
 
 export function ownersGit(o: { gh?: string }): OwnersGit {
   const gh = o.gh ?? 'gh';

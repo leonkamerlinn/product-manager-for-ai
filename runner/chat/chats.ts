@@ -14,7 +14,7 @@ import { ClaudeDriver } from '../drivers.ts';
 import { entriesOf, shownSummary, type FeedEntry, type FeedKind, type FeedState } from '../feed.ts';
 import { ensureGuardHooks, guardEnv } from '../guard.ts';
 import { allowedServersOf, runSettings } from '../runSettings.ts';
-import { copyInto, ensureChatWorktree, git, notIgnored, originUrl, removeChatWorktree } from '../worktree.ts';
+import { awayReason, copyInto, ensureChatWorktree, git, notIgnored, originUrl, removeChatWorktree, repoIsThere } from '../worktree.ts';
 import { startCli, type Cli, type CliEnd } from './cli.ts';
 import { answerLine, cancelLine, chatArgs, initializeLine, interruptLine, readLine, refuseLine, userLine, type ChatQuestion, type Image } from './protocol.ts';
 import { allOf, changedPaths, discardFiles, dropSnapshots, keepFiles, restoreSnapshot, takeSnapshot } from './snapshot.ts';
@@ -358,6 +358,10 @@ export function createChats(deps: ChatsDeps): Chats {
     const repo = deps.config().repos[project];
     if (!repo) throw new Error(`No repository for project "${project}" in the runner's settings.`);
     return { ...repo, path: expandHome(repo.path) };
+  }
+  /** Before anything of a message is kept: it could not be worked on. */
+  function checkCode(project: string): void {
+    if (!repoIsThere(repoOf(project).path)) throw new Error(awayReason(project));
   }
 
   /** Runs the repository's setup command in a new copy. Gives what it said last when it failed. */
@@ -742,7 +746,7 @@ export function createChats(deps: ChatsDeps): Chats {
 
     create(o) {
       checkMessage(o);
-      repoOf(o.project);
+      checkCode(o.project);
       const account = o.account ?? deps.config().default_profile;
       checkAccount(account);
       const at = iso();
@@ -780,6 +784,7 @@ export function createChats(deps: ChatsDeps): Chats {
     send(id, o) {
       const l = live(id);
       const { chat } = l;
+      checkCode(chat.project);
       // An empty one sends again what the agent never got.
       if (o.text.trim() || o.images?.length || !chat.queued.length || BUSY.has(chat.state)) checkMessage(o);
       const account = o.account ?? chat.account;
