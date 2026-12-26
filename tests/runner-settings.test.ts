@@ -177,3 +177,10 @@ test('how a new copy is set up, from the command line and back', () => {
   assert.equal('copy_files' in set('repos.shop.copy_files', null, listed.config).config.repos.shop, false);
   assert.throws(() => set('repos.shop.copy_files', '../secrets'), /inside the repository/);
 });
+
+test('where the page of a project is can be set and taken out', () => {
+  const set1 = set('repos.shop.dev_address', 'http://localhost:4200');
+  assert.equal(set1.config.repos.shop.dev_address, 'http://localhost:4200');
+  assert.equal('dev_address' in set('repos.shop.dev_address', null, set1.config).config.repos.shop, false);
+  assert.throws(() => set('repos.shop.dev_address', 'https://example.com'), /a page on this Mac/);
+});

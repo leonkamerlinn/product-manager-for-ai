@@ -21,7 +21,7 @@ const TOP = ['server', 'max_active_tasks', 'default_profile', 'paused', 'run_tim
 /** The settings of one account and of one repository. A repository's `path` is not among them. */
 const FIELDS = {
   drivers: ['command', 'config_dir', 'permission_mode', 'mcp_server', 'strict_mcp', 'mcp_servers'],
-  repos: ['test_command', 'deliver', 'setup_command', 'dev_command', 'copy_files'],
+  repos: ['test_command', 'deliver', 'setup_command', 'dev_command', 'dev_address', 'copy_files'],
 };
 type Group = keyof typeof FIELDS;
 const KIND: Record<Group, string> = { drivers: 'account', repos: 'repository' };

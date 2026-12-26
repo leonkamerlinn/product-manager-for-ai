@@ -183,7 +183,7 @@ A profile is one Claude Code settings folder on the Mac. Two come ready: `claude
 | `paused` | `false` | `true` starts nothing new; what runs goes on |
 | `run_timeout_minutes` | `120` | The longest one run may take |
 | `drivers` | `claude`, `claude2` | By profile name: `command` (`claude`), `config_dir` (the profile's settings folder; leave it out for the CLI's own), `permission_mode` (`auto`), `mcp_server` (`pm`, the name of the Plan desk connection in that profile), `mcp_servers` (left out: every tool server the profile has; a list: Plan desk's plus those; `[]`: Plan desk's only), `strict_mcp` (`false`) |
-| `repos` | none | By project name: `path`, `test_command` (for example `"npm test"`), `deliver` (`"pr"` or `"branch"`; left out, the remote decides), and for the desktop app `setup_command` (runs once in each new copy, for example `"npm ci"`), `dev_command` (the preview runs it, for example `"npm run dev"`) and `copy_files` (files git does not have that a new copy gets, for example `".env"`; none unless you name them) |
+| `repos` | none | By project name: `path`, `test_command` (for example `"npm test"`), `deliver` (`"pr"` or `"branch"`; left out, the remote decides), and for the desktop app `setup_command` (runs once in each new copy, for example `"npm ci"`), `dev_command` (the preview runs it, for example `"npm run dev"`), `dev_address` (its page, for example `"http://localhost:3000"`; left out, the first address on this Mac that the command prints) and `copy_files` (files git does not have that a new copy gets, for example `".env"`; none unless you name them) |
 
 Change a setting without opening the file:
 
