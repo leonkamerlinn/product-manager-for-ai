@@ -153,7 +153,7 @@ locateProject(project: string, folder: string | null, anyway?: boolean): { proje
 deletion(project: string): Deletion;
 deleteProject(project: string, tasks: number): string;
 publishLook(project: string): PublishLook;
-publish(project: string, owner: string): { name: string; url: string };
+publish(project: string, o: { owner: string; branch: string; head: string }): { name: string; url: string };
 ```
 - `RunnerLink.command(args, o?: { signal?: AbortSignal })`
 - `deleting.ts`: `deleteProject(o: { home; name; tasks; server: { look(name); remove(name, tasks) }; takeOut(name): Promise<void>; chats(): Chat[]; closeChat(id): Promise<void>; trash(path): Promise<void>; waitMs?; log? }): Promise<string>`; `finishDeletes(same): Promise<void>` at the app's start; journal `<home>/deleting.json` `{ name, at, repo, tasks, step: 'server' | 'clean' }[]`

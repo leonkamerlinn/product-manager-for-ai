@@ -197,7 +197,7 @@ test('another folder than the project’s is asked about first, or refused', asy
 test('an agent’s shell is refused by each of them', async () => {
   const d = desk();
   for (const env of [{ PLANDESK_HOOKS: '/x' }, { PLANDESK_CHAT: '1' }] as Record<string, string>[]) {
-    for (const args of [['github'], ['clone', 'someone/alpha', join(d.folder, 'alpha')], ['locate', 'alpha', d.seed], ['publish', 'alpha', '--look'], ['publish', 'alpha', '--owner', 'someone']]) {
+    for (const args of [['github'], ['clone', 'someone/alpha', join(d.folder, 'alpha')], ['locate', 'alpha', d.seed], ['publish', 'alpha', '--look'], ['publish', 'alpha', '--owner', 'someone', '--branch', 'main', '--head', 'x']]) {
       const { code, err } = await d.start(args, env).done;
       assert.deepEqual([code, err], [1, 'Only you can do this, in Plan desk.'], args[0]);
     }

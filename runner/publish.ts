@@ -1,6 +1,9 @@
 // A project that is on this Mac only gets a repository on GitHub, always a private one. Each step
 // leaves something that can be gone on from: the repository, then the branch in it, then the
 // remote here. Only with all three do agents hand in their work there.
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { account, find, owners, REPOSITORY, run } from './github.ts';
 import { withRepoLock } from './lock.ts';
 import { notePlace, readPlaces } from './places.ts';
@@ -20,6 +23,8 @@ export interface PublishLook {
   /** Who it can belong to, the account first. */
   owners: string[];
   branch: string;
+  /** The branch's newest commit. What is published is this, or nothing. */
+  head: string;
   commits: number;
   /** Files that are not committed: they stay on this Mac. */
   uncommitted: number;
@@ -46,21 +51,22 @@ async function ready({ project, path }: Project): Promise<{ branch: string; head
 }
 
 export async function lookBeforePublish(o: Project): Promise<PublishLook> {
-  const { branch } = await ready(o);
+  const { branch, head } = await ready(o);
   const who = await account(o.gh);
   if (!who.ok) throw new Error(who.said);
   const safe = await safeGitArgs(o.path);
   const [commits, status, files, all] = await Promise.all([
-    git(o.path, ['rev-list', '--count', 'HEAD']),
+    git(o.path, ['rev-list', '--count', head]),
     git(o.path, [...safe, 'status', '--porcelain', '-z', '--untracked-files=all', '--no-renames']),
     // Every file that any commit brought in: what was deleted since is published with the rest.
-    git(o.path, [...safe, '-c', 'log.showRoot=true', 'log', '-m', '--no-renames', '--diff-filter=A', '--name-only', '--format=', '-z', 'HEAD']),
+    git(o.path, [...safe, '-c', 'log.showRoot=true', 'log', '-m', '--no-renames', '--diff-filter=A', '--name-only', '--format=', '-z', head]),
     owners(o.gh),
   ]);
   const named = (text: string) => text.split('\0').map((s) => s.trim()).filter(Boolean);
   return {
     owners: all,
     branch,
+    head,
     commits: Number(commits),
     uncommitted: named(status).length,
     secrets: secretPaths([...new Set(named(files))].sort()),
@@ -76,11 +82,32 @@ export function addressOf(name: string, protocol: string, gh: string): { address
   return { address: `https://github.com/${name}.git`, args: ['-c', `${key}=`, '-c', `${key}=${helper}`] };
 }
 
+/**
+ * Pushes a commit from an empty repository that only borrows the project's commits. An agent can
+ * write the project's git settings, and there they could name a program that connects or another
+ * address to push to. Here only the owner's own settings (global and system) are in force.
+ */
+async function pushFrom(path: string, o: { address: string; args: string[]; head: string; branch: string }): Promise<void> {
+  const objects = resolve(path, await git(path, ['rev-parse', '--git-path', 'objects']));
+  const format = await git(path, ['rev-parse', '--show-object-format']);
+  const empty = mkdtempSync(join(tmpdir(), 'plandesk-push-'));
+  try {
+    await git(empty, ['init', '--quiet', '--bare', '--template=', `--object-format=${format}`, '.']);
+    // As JSON: git reads a line that begins with a quote that way, whatever is in the path.
+    writeFileSync(join(empty, 'objects', 'info', 'alternates'), `${JSON.stringify(objects)}\n`);
+    await run('git', [...(await safeGitArgs(empty)), ...o.args, 'push', '--quiet', o.address, `${o.head}:refs/heads/${o.branch}`], { cwd: empty, timeout: PUSH_MS });
+  } finally {
+    rmSync(empty, { recursive: true, force: true });
+  }
+}
+
 /** The new repository, or the one an earlier try made. */
 async function repositoryFor(o: Project, wanted: string, gh: string): Promise<string> {
   const { created } = readPlaces(o.home)[o.project] ?? {};
-  // It may have been deleted on GitHub since.
-  if (created?.toLowerCase() === wanted.toLowerCase() && (await find(created, gh)).length) return created;
+  // It may have been deleted on GitHub since, or shown to everyone.
+  const [there] = created?.toLowerCase() === wanted.toLowerCase() ? await find(created, gh) : [];
+  if (there && !there.private) throw new Error(`The repository ${there.name} is public on GitHub now, so nothing was pushed to it. Make it private there first, or delete it.`);
+  if (there) return there.name;
   let said: string;
   try {
     said = await run(gh, ['repo', 'create', wanted, '--private'], { timeout: 60_000 });
@@ -95,24 +122,26 @@ async function repositoryFor(o: Project, wanted: string, gh: string): Promise<st
   return name;
 }
 
-export async function publish(o: Project & { owner: string }): Promise<{ name: string; url: string }> {
+/** `branch` and `head`: what the owner was shown by `lookBeforePublish`. */
+export async function publish(o: Project & { owner: string; branch: string; head: string }): Promise<{ name: string; url: string }> {
   const { home, project, path } = o;
   const gh = o.gh ?? 'gh';
   const wanted = `${o.owner}/${project}`;
   if (!REPOSITORY.test(wanted)) throw new Error(`"${wanted}" is no repository's name on GitHub.`);
   const { branch, head } = await ready(o);
+  if (branch !== o.branch || head !== o.head) throw new Error(`${project} has changed since you looked. Look again before you publish it.`);
   const name = await repositoryFor(o, wanted, gh);
   try {
     const protocol = await run(gh, ['config', 'get', 'git_protocol', '--host', 'github.com'], { timeout: 10_000 }).catch(() => 'https');
     const { address, args } = addressOf(name, protocol, gh);
-    // An agent can write the repository's settings: no program that is named there runs here.
-    await run('git', [...(await safeGitArgs(path)), ...args, 'push', '--quiet', address, `${head}:refs/heads/${branch}`], { cwd: path, timeout: PUSH_MS });
+    await pushFrom(path, { address, args, head, branch });
+    const safe = await safeGitArgs(path);
     await withRepoLock(home, path, async () => {
       // What is there now is known: nothing after the push needs the network.
-      await git(path, ['update-ref', `refs/remotes/origin/${branch}`, head]);
-      await git(path, ['symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${branch}`]);
-      await git(path, ['remote', 'add', 'origin', address]);
-      await git(path, ['branch', '--quiet', `--set-upstream-to=origin/${branch}`, branch]);
+      await git(path, [...safe, 'update-ref', `refs/remotes/origin/${branch}`, head]);
+      await git(path, [...safe, 'symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${branch}`]);
+      await git(path, [...safe, 'remote', 'add', 'origin', address]);
+      await git(path, [...safe, 'branch', '--quiet', `--set-upstream-to=origin/${branch}`, branch]);
     });
   } catch (e) {
     throw new Error(`The repository ${name} was created, and the push failed: ${(e as Error).message}`);

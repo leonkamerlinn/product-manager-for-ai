@@ -37,7 +37,7 @@ const USAGE = `Usage: npm run runner -- <command>
                    Clone a repository from GitHub and serve it, or bring a project back whose folder is gone.
   locate <project> <folder> [--anyway]
                    Say where a project's folder is now. One of another repository on GitHub needs --anyway.
-  publish <project> (--look | --owner <owner>)
+  publish <project> (--look | --owner <owner> --branch <branch> --head <commit>)
                    Publish a project without a remote to a new, private repository on GitHub. --look: what that would publish.
   remove <project> Stop serving a repository. Its folder, its branches and its worktrees stay.
   config           The settings in use, as JSON: what the config file says, and the default for the rest.
@@ -328,15 +328,17 @@ async function locate(args: string[]): Promise<number> {
   return 0;
 }
 
-/** `publish <project> (--look | --owner <owner>)`: to a new, private repository on GitHub. */
+/** `publish <project> --look`, then with `--owner`, and the branch and commit that were shown: to a new, private repository on GitHub. */
 async function toGitHub(args: string[]): Promise<number> {
-  const [project, what, owner] = args;
-  if (!(what === '--look' && args.length === 2) && !(what === '--owner' && args.length === 3)) throw new WrongUse();
+  const [project, ...rest] = args;
+  const look = rest.length === 1 && rest[0] === '--look';
+  const [a, owner, b, branch, c, head] = rest;
+  if (!look && !(rest.length === 6 && a === '--owner' && b === '--branch' && c === '--head')) throw new WrongUse();
   const home = plandeskHome();
   const repo = loadConfig(home).repos[project];
   if (!repo) throw new Fail(`No project "${project}" is on this Mac.`);
   const o = { home, project, path: expandHome(repo.path) };
-  say(JSON.stringify(what === '--look' ? await lookBeforePublish(o) : await publish({ ...o, owner })));
+  say(JSON.stringify(look ? await lookBeforePublish(o) : await publish({ ...o, owner, branch, head })));
   return 0;
 }
 

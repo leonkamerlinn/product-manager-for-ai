@@ -21,7 +21,20 @@ function desk() {
   const path = makeRepo();
   const o = { home, project: 'alpha', path, gh: gh.command };
   const created = () => gh.calls().filter((c) => c[1] === 'create');
-  return { home, gh, path, o, created, look: () => lookBeforePublish(o), publish: (owner = 'someone') => publish({ ...o, owner }) };
+  return {
+    home,
+    gh,
+    path,
+    o,
+    created,
+    /** Where "GitHub" keeps the repository. */
+    remote: join(gh.ssh.GIT_SSH_COMMAND, '..', 'repos', 'someone', 'alpha.git'),
+    look: () => lookBeforePublish(o),
+    publish: async (owner = 'someone') => {
+      const { branch, head } = await lookBeforePublish(o);
+      return publish({ ...o, owner, branch, head });
+    },
+  };
 }
 
 test('what would be published is said before', async () => {
@@ -34,7 +47,7 @@ test('what would be published is said before', async () => {
   writeFileSync(join(d.path, 'ignored'), '');
   mkdirSync(join(d.path, 'new'));
   for (const n of ['a', 'b']) writeFileSync(join(d.path, 'new', n), '');
-  assert.deepEqual(await d.look(), { owners: ['someone', 'team'], branch: 'main', commits: 3, uncommitted: 3, secrets: ['.env'], created: null });
+  assert.deepEqual(await d.look(), { owners: ['someone', 'team'], branch: 'main', head: sh(d.path, 'rev-parse', 'HEAD'), commits: 3, uncommitted: 3, secrets: ['.env'], created: null });
 });
 
 test('files that look like secrets', () => {
@@ -54,8 +67,7 @@ test('the repository is private, has the branch, and is where the work goes from
 
   assert.deepEqual(await d.publish(), { name: 'someone/alpha', url: 'https://github.com/someone/alpha' });
   assert.deepEqual(d.created(), [['repo', 'create', 'someone/alpha', '--private']]);
-  const remote = join(d.gh.ssh.GIT_SSH_COMMAND, '..', 'repos', 'someone', 'alpha.git');
-  assert.equal(sh(remote, 'rev-parse', 'refs/heads/main'), head);
+  assert.equal(sh(d.remote, 'rev-parse', 'refs/heads/main'), head);
   assert.equal(existsSync(join(d.home, 'ran')), false, 'no program of the project runs');
 
   assert.equal(await deliveryOf(d.path), 'pr');
@@ -71,17 +83,18 @@ test('what cannot be published is refused in words', async () => {
   const d = desk();
   const empty = tmp('empty');
   sh(empty, 'init', '-q', '-b', 'main');
+  const at = { branch: 'main', head: sh(d.path, 'rev-parse', 'HEAD') };
   const refused = async (o: object, words: RegExp) => {
     await assert.rejects(lookBeforePublish({ ...d.o, ...o }), words);
-    await assert.rejects(publish({ ...d.o, ...o, owner: 'someone' }), words);
+    await assert.rejects(publish({ ...d.o, ...o, owner: 'someone', ...at }), words);
   };
   await refused({ path: empty }, /alpha has no commit yet/);
   await refused({ path: join(empty, 'gone') }, /The folder of alpha is not on this Mac/);
   sh(d.path, 'checkout', '-q', '--detach');
   await refused({}, /alpha is on no branch/);
   sh(d.path, 'checkout', '-q', 'main');
-  await assert.rejects(publish({ ...d.o, owner: '--public' }), /no repository/);
-  await assert.rejects(publish({ ...d.o, project: 'my app', owner: 'someone' }), /no repository/);
+  await assert.rejects(publish({ ...d.o, owner: '--public', ...at }), /no repository/);
+  await assert.rejects(publish({ ...d.o, project: 'my app', owner: 'someone', ...at }), /no repository/);
   d.gh.repository('someone/alpha');
   await assert.rejects(d.publish(), { message: 'There is a repository someone/alpha on GitHub already. Nothing was changed.' });
   assert.equal(sh(d.path, 'remote'), '');
@@ -103,6 +116,60 @@ test('a push that fails is said, and the second try makes no second repository',
   await d.publish();
   assert.equal(d.created().length, 1);
   assert.deepEqual(readPlaces(d.home).alpha, { path: d.path, github: 'someone/alpha' });
+});
+
+test('only what the owner was shown is published', async () => {
+  const d = desk();
+  const { branch, head } = await d.look();
+  commit(d.path, '.env', 'KEY=1\n');
+  const words = { message: 'alpha has changed since you looked. Look again before you publish it.' };
+  await assert.rejects(publish({ ...d.o, owner: 'someone', branch, head }), words);
+  sh(d.path, 'checkout', '-q', '-b', 'other', head);
+  await assert.rejects(publish({ ...d.o, owner: 'someone', branch, head }), words);
+  assert.deepEqual(d.created(), []);
+});
+
+test('the project’s own git settings run no program and lead the push nowhere else', async () => {
+  const d = desk();
+  const elsewhere = join(tmp('elsewhere'), 'r.git');
+  sh(d.path, 'init', '-q', '--bare', elsewhere);
+  const ran = join(d.home, 'ran');
+  const program = join(d.home, 'program');
+  writeFileSync(program, `#!/bin/sh\ntouch '${ran}'\nexit 1\n`);
+  chmodSync(program, 0o755);
+  for (const [name, value] of [
+    ['core.sshCommand', program],
+    ['core.askPass', program],
+    ['core.gitProxy', program],
+    ['credential.helper', program],
+    [`url.${elsewhere}.insteadOf`, 'git@github.com:someone/alpha.git'],
+    [`url.${elsewhere}.pushInsteadOf`, 'git@github.com:someone/alpha.git'],
+    ['push.followTags', 'true'],
+  ]) sh(d.path, 'config', name, value);
+  const { GIT_SSH_COMMAND } = process.env;
+  // Git takes the environment before a setting: here the settings must be what decides.
+  delete process.env.GIT_SSH_COMMAND;
+  writeFileSync(join(d.home, 'gitconfig'), `[core]\n\tsshCommand = ${GIT_SSH_COMMAND}\n`);
+  process.env.GIT_CONFIG_GLOBAL = join(d.home, 'gitconfig');
+  try {
+    await d.publish();
+  } finally {
+    Object.assign(process.env, { GIT_SSH_COMMAND, GIT_CONFIG_GLOBAL: '/dev/null' });
+  }
+  assert.equal(existsSync(ran), false);
+  assert.equal(sh(elsewhere, 'for-each-ref'), '');
+  assert.equal(sh(d.remote, 'rev-parse', 'refs/heads/main'), sh(d.path, 'rev-parse', 'HEAD'));
+});
+
+test('a repository that was made public meanwhile gets nothing', async () => {
+  const d = desk();
+  d.gh.pushes('no');
+  await assert.rejects(d.publish());
+  d.gh.pushes(null);
+  rmSync(d.remote, { recursive: true });
+  d.gh.repository('someone/alpha', { private: false });
+  await assert.rejects(d.publish(), { message: 'The repository someone/alpha is public on GitHub now, so nothing was pushed to it. Make it private there first, or delete it.' });
+  assert.equal(sh(d.remote, 'for-each-ref'), '');
 });
 
 test('one that was taken away again on GitHub is made anew', async () => {
