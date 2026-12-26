@@ -50,16 +50,49 @@ async function ready({ project, path }: Project): Promise<{ branch: string; head
   return { branch, head };
 }
 
+/**
+ * An empty repository that only borrows the project's commits, and what goes between `git` and its
+ * command there. What is published is looked at and pushed from here, so both see the same. An agent
+ * can write the project's own git settings and records: there they could name a program that
+ * connects or another address to push to, or hide a part of the history. Here only the owner's own
+ * settings (global and system) are in force.
+ */
+async function borrowed<T>(path: string, use: (cwd: string, safe: string[]) => Promise<T>): Promise<T> {
+  const objects = resolve(path, await git(path, ['rev-parse', '--git-path', 'objects']));
+  const format = await git(path, ['rev-parse', '--show-object-format']);
+  const cwd = mkdtempSync(join(tmpdir(), 'plandesk-publish-'));
+  try {
+    await git(cwd, ['init', '--quiet', '--bare', '--template=', `--object-format=${format}`, '.']);
+    // As JSON: git reads a line that begins with a quote that way, whatever is in the path.
+    writeFileSync(join(cwd, 'objects', 'info', 'alternates'), `${JSON.stringify(objects)}\n`);
+    // The summary of the history that git keeps beside the commits is a file like any other.
+    return await use(cwd, [...(await safeGitArgs(cwd)), '-c', 'core.commitGraph=false']);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
+/** How many commits there are, and every file that any of them brought in: what was deleted since is published with the rest. */
+async function history({ project, path }: Project, head: string): Promise<{ commits: number; files: string }> {
+  try {
+    return await borrowed(path, async (cwd, safe) => ({
+      commits: Number(await git(cwd, [...safe, 'rev-list', '--count', head])),
+      files: await git(cwd, [...safe, '-c', 'log.showRoot=true', 'log', '--diff-merges=separate', '--no-renames', '--diff-filter=A', '--name-only', '--format=', '-z', head]),
+    }));
+  } catch (e) {
+    if ((await git(path, ['rev-parse', '--is-shallow-repository'])) !== 'true') throw e;
+    throw new Error(`${project} has only the newest part of its history on this Mac, and GitHub takes a new repository only with all of it.`);
+  }
+}
+
 export async function lookBeforePublish(o: Project): Promise<PublishLook> {
   const { branch, head } = await ready(o);
   const who = await account(o.gh);
   if (!who.ok) throw new Error(who.said);
   const safe = await safeGitArgs(o.path);
-  const [commits, status, files, all] = await Promise.all([
-    git(o.path, ['rev-list', '--count', head]),
+  const [{ commits, files }, status, all] = await Promise.all([
+    history(o, head),
     git(o.path, [...safe, 'status', '--porcelain', '-z', '--untracked-files=all', '--no-renames']),
-    // Every file that any commit brought in: what was deleted since is published with the rest.
-    git(o.path, [...safe, '-c', 'log.showRoot=true', 'log', '-m', '--no-renames', '--diff-filter=A', '--name-only', '--format=', '-z', head]),
     owners(o.gh),
   ]);
   const named = (text: string) => text.split('\0').map((s) => s.trim()).filter(Boolean);
@@ -67,7 +100,7 @@ export async function lookBeforePublish(o: Project): Promise<PublishLook> {
     owners: all,
     branch,
     head,
-    commits: Number(commits),
+    commits,
     uncommitted: named(status).length,
     secrets: secretPaths([...new Set(named(files))].sort()),
     created: readPlaces(o.home)[o.project]?.created ?? null,
@@ -80,25 +113,6 @@ export function addressOf(name: string, protocol: string, gh: string): { address
   const helper = `!'${gh.replace(/'/g, `'\\''`)}' auth git-credential`;
   const key = 'credential.https://github.com.helper';
   return { address: `https://github.com/${name}.git`, args: ['-c', `${key}=`, '-c', `${key}=${helper}`] };
-}
-
-/**
- * Pushes a commit from an empty repository that only borrows the project's commits. An agent can
- * write the project's git settings, and there they could name a program that connects or another
- * address to push to. Here only the owner's own settings (global and system) are in force.
- */
-async function pushFrom(path: string, o: { address: string; args: string[]; head: string; branch: string }): Promise<void> {
-  const objects = resolve(path, await git(path, ['rev-parse', '--git-path', 'objects']));
-  const format = await git(path, ['rev-parse', '--show-object-format']);
-  const empty = mkdtempSync(join(tmpdir(), 'plandesk-push-'));
-  try {
-    await git(empty, ['init', '--quiet', '--bare', '--template=', `--object-format=${format}`, '.']);
-    // As JSON: git reads a line that begins with a quote that way, whatever is in the path.
-    writeFileSync(join(empty, 'objects', 'info', 'alternates'), `${JSON.stringify(objects)}\n`);
-    await run('git', [...(await safeGitArgs(empty)), ...o.args, 'push', '--quiet', o.address, `${o.head}:refs/heads/${o.branch}`], { cwd: empty, timeout: PUSH_MS });
-  } finally {
-    rmSync(empty, { recursive: true, force: true });
-  }
 }
 
 /** The new repository, or the one an earlier try made. */
@@ -134,7 +148,7 @@ export async function publish(o: Project & { owner: string; branch: string; head
   try {
     const protocol = await run(gh, ['config', 'get', 'git_protocol', '--host', 'github.com'], { timeout: 10_000 }).catch(() => 'https');
     const { address, args } = addressOf(name, protocol, gh);
-    await pushFrom(path, { address, args, head, branch });
+    await borrowed(path, (cwd, safe) => run('git', [...safe, ...args, 'push', '--quiet', address, `${head}:refs/heads/${branch}`], { cwd, timeout: PUSH_MS }));
     const safe = await safeGitArgs(path);
     await withRepoLock(home, path, async () => {
       // What is there now is known: nothing after the push needs the network.

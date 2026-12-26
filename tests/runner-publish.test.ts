@@ -161,6 +161,39 @@ test('the project’s own git settings run no program and lead the push nowhere 
   assert.equal(sh(d.remote, 'rev-parse', 'refs/heads/main'), sh(d.path, 'rev-parse', 'HEAD'));
 });
 
+test('nothing in the project’s git hides from the look what would be pushed', async () => {
+  const hides: Record<string, (path: string, first: string, last: string) => void> = {
+    'a commit that stands in for another': (path, first, last) => sh(path, 'replace', '--graft', last, first),
+    'an end of the history that is none': (path, _, last) => writeFileSync(join(path, '.git', 'shallow'), `${last}\n`),
+    'a setting for merges': (path) => sh(path, 'config', 'log.diffMerges', 'off'),
+  };
+  for (const [what, hide] of Object.entries(hides)) {
+    const d = desk();
+    const first = sh(d.path, 'rev-parse', 'HEAD');
+    // The keys came in with a merge, and are gone again.
+    sh(d.path, 'checkout', '-q', '-b', 'side');
+    commit(d.path, 'b.txt', 'b\n');
+    sh(d.path, 'checkout', '-q', 'main');
+    commit(d.path, 'a.txt', 'a\n');
+    sh(d.path, 'merge', '-q', '--no-commit', 'side');
+    commit(d.path, '.env', 'KEY=1\n');
+    sh(d.path, 'rm', '-q', '.env');
+    sh(d.path, 'commit', '-q', '-m', 'take the keys out');
+    hide(d.path, first, sh(d.path, 'rev-parse', 'HEAD'));
+    const { secrets, commits } = await d.look();
+    assert.deepEqual([secrets, commits], [['.env'], 5], what);
+  }
+});
+
+test('a clone without its older history is refused in words', async () => {
+  const d = desk();
+  commit(d.path, 'a.txt', 'a\n');
+  const path = join(tmp('part'), 'alpha');
+  sh(d.path, 'clone', '-q', '--depth', '1', `file://${d.path}`, path);
+  sh(path, 'remote', 'remove', 'origin');
+  await assert.rejects(lookBeforePublish({ ...d.o, path }), { message: 'alpha has only the newest part of its history on this Mac, and GitHub takes a new repository only with all of it.' });
+});
+
 test('a repository that was made public meanwhile gets nothing', async () => {
   const d = desk();
   d.gh.pushes('no');
