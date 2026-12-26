@@ -8,7 +8,7 @@ import { ensureGuardHooks, guardEnv } from './guard.ts';
 import { allowedServersOf, runSettings } from './runSettings.ts';
 import type { PlannedRun } from './scheduler.ts';
 import type { RunWatch } from './watch.ts';
-import { baseRef, ensureWorktree, originUrl } from './worktree.ts';
+import { baseRef, ensureWorktree, originUrl, WorkGone } from './worktree.ts';
 
 /** A planned run with its session decided: a new id to start, or the one to go on in. */
 export interface StepRun extends PlannedRun {
@@ -46,6 +46,10 @@ export interface RunOutcome {
   failure: string | null;
   worktree: string | null;
   branch: string | null;
+  /** The task's copy was of a folder that is gone, and is here now. No agent was started: the next run makes a new copy its own, in a new session. */
+  fresh: string | null;
+  /** As `fresh`, and the task's work was only in that copy: its next run would not find it. */
+  workGone: string | null;
 }
 
 const NO_FACTS: StreamFacts = { init: false, mcpConnected: null, signedOut: false, limitedUntil: null, error: null, servers: [] };
@@ -71,7 +75,7 @@ const span = (ms: number) => (ms >= 60_000 ? `${Math.round(ms / 60_000)} minutes
 
 /** The outcome of a run that never started. */
 export function noRun(sessionId: string, failure: string | null = null): RunOutcome {
-  return { exitCode: null, facts: { ...NO_FACTS }, timedOut: false, gatePassed: false, sessionId, logPath: '', started: false, failure, worktree: null, branch: null };
+  return { exitCode: null, facts: { ...NO_FACTS }, timedOut: false, gatePassed: false, sessionId, logPath: '', started: false, failure, worktree: null, branch: null, fresh: null, workGone: null };
 }
 
 export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> {
@@ -84,7 +88,7 @@ export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> 
   // Beside the run's log: the settings that attach the gate, and the marker the gate leaves.
   const settings = logPath.replace(/\.jsonl$/, '.settings.json');
   const marker = logPath.replace(/\.jsonl$/, '.gate.json');
-  let tree: { path: string; branch: string };
+  let tree: { path: string; branch: string; setAside: string | null };
   let env: Record<string, string>;
   let gateBase = '';
   try {
@@ -98,7 +102,10 @@ export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> 
       taskId: item.task_id,
       title: item.title,
       recordedBranch: item.git?.branch ?? null,
+      // A plan may be changed in the middle of a build: the branch on record says that one began.
+      hasWork: !!item.git?.branch || item.status === 'in_progress' || item.status === 'needs_review',
     });
+    if (tree.setAside) return { ...outcome, fresh: tree.setAside };
     mkdirSync(dirname(settings), { recursive: true });
     gateBase = await baseRef(repoPath);
     const gate = { home: deps.home, repo: repoPath, worktree: tree.path, branch: tree.branch, base: gateBase, deliver: item.deliver, marker, test: repo.test_command ?? null };
@@ -107,6 +114,7 @@ export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> 
     // The agent's git pushes only the task's branch to the task's repository (guard.ts).
     env = guardEnv({ hooks, branch: tree.branch, origin: await originUrl(repoPath) });
   } catch (e) {
+    if (e instanceof WorkGone) return { ...outcome, workGone: e.setAside };
     return { ...outcome, failure: `The task's worktree could not be made: ${(e as Error).message}` };
   }
 

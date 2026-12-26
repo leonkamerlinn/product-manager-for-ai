@@ -185,7 +185,7 @@ test('an ordinary output is shown as it is: secret shapes are not blanked on the
   assert.equal(r.data.text, 'password=hunter2');
 });
 
-const OUTCOME: RunOutcome = { exitCode: 0, facts: { init: true, mcpConnected: true, signedOut: false, limitedUntil: null, error: null, servers: [] }, timedOut: false, gatePassed: false, sessionId: 's', logPath: '', started: true, failure: null, worktree: '/w', branch: 'pm/7' };
+const OUTCOME: RunOutcome = { exitCode: 0, facts: { init: true, mcpConnected: true, signedOut: false, limitedUntil: null, error: null, servers: [] }, timedOut: false, gatePassed: false, sessionId: 's', logPath: '', started: true, failure: null, worktree: '/w', branch: 'pm/7', fresh: null, workGone: null };
 const runOf = (home: string) =>
   watchRun({ home, taskId: 7, runId: 'r1', step: 'build:2', profile: 'claude2', model: 'opus', effort: 'high', resumed: true, title: 'Fix the chart', project: 'shop', taskUrl: 'https://desk.example/#/t/7' });
 

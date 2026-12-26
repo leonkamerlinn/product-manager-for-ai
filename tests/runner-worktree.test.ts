@@ -9,7 +9,7 @@ import { commit, isolateGit, makeRepo, makeRepoWithRemote, pushFromElsewhere, sh
 isolateGit();
 
 const ask = (home: string, repoPath: string, more: Partial<Parameters<typeof ensureWorktree>[0]> = {}) =>
-  ensureWorktree({ home, project: 'alpha', repoPath, taskId: 12, title: 'Add CSV export', recordedBranch: null, ...more });
+  ensureWorktree({ home, project: 'alpha', repoPath, taskId: 12, title: 'Add CSV export', recordedBranch: null, hasWork: false, ...more });
 
 test('slug on emoji, slashes, 300 characters and an empty result', () => {
   assert.equal(slug('Add CSV export'), 'add-csv-export');
@@ -42,7 +42,7 @@ test("a new worktree is on pm/<id>-<slug>, cut from the remote's default branch 
   assert.notEqual(sh(repo, 'rev-parse', 'origin/main'), newest);
 
   const w = await ask(home, repo);
-  assert.deepEqual(w, { path: join(home, 'worktrees', 'alpha', 'task-12'), branch: 'pm/12-add-csv-export', created: true });
+  assert.deepEqual(w, { path: join(home, 'worktrees', 'alpha', 'task-12'), branch: 'pm/12-add-csv-export', created: true, setAside: null });
   assert.equal(w.path, worktreePath(home, 'alpha', 12));
   assert.equal(sh(w.path, 'rev-parse', '--abbrev-ref', 'HEAD'), 'pm/12-add-csv-export');
   assert.equal(sh(w.path, 'rev-parse', 'HEAD'), newest, 'cut from what the remote has now');
@@ -143,7 +143,7 @@ test("a worktree that left its branch: the task's branch is still the one the ru
   assert.equal(made.branch, 'pm/12-add-csv-export');
   // A run was cut in the middle of a rebase: the folder is on no branch.
   sh(made.path, 'checkout', '-q', '--detach');
-  assert.deepEqual(await ask(home, repo), { path: made.path, branch: 'pm/12-add-csv-export', created: false });
+  assert.deepEqual(await ask(home, repo), { path: made.path, branch: 'pm/12-add-csv-export', created: false, setAside: null });
   // An agent switched the folder to the default branch, which the user's own checkout had left.
   sh(repo, 'switch', '-q', '-c', 'my-own-work');
   sh(made.path, 'switch', '-q', 'main');
@@ -188,7 +188,7 @@ test("a chat has a copy of its own, cut from the remote's newest default branch,
   const home = tmp('home');
   const newest = pushFromElsewhere(remote, 'main', 'newer.txt');
   const c = await chat(home, repo);
-  assert.deepEqual(c, { path: join(home, 'worktrees', 'alpha', 'chat-7'), branch: 'pm/chat-7-login-page-loops', base: 'origin/main', created: true });
+  assert.deepEqual(c, { path: join(home, 'worktrees', 'alpha', 'chat-7'), branch: 'pm/chat-7-login-page-loops', base: 'origin/main', created: true, setAside: null });
   assert.equal(sh(c.path, 'rev-parse', 'HEAD'), newest);
   assert.throws(() => sh(c.path, 'rev-parse', '--abbrev-ref', '@{upstream}'));
   assert.deepEqual(worktreeTaskIds(home, 'alpha'), []);

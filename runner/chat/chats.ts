@@ -14,6 +14,7 @@ import { ClaudeDriver } from '../drivers.ts';
 import { entriesOf, shownSummary, type FeedEntry, type FeedKind, type FeedState } from '../feed.ts';
 import { ensureGuardHooks, guardEnv } from '../guard.ts';
 import { allowedServersOf, runSettings } from '../runSettings.ts';
+import { copyState, repairCopies } from '../oldCopies.ts';
 import { awayReason, copyInto, ensureChatWorktree, git, notIgnored, originUrl, removeChatWorktree, repoIsThere } from '../worktree.ts';
 import { startCli, type Cli, type CliEnd } from './cli.ts';
 import { answerLine, cancelLine, chatArgs, initializeLine, interruptLine, readLine, refuseLine, userLine, type ChatQuestion, type Image } from './protocol.ts';
@@ -396,6 +397,12 @@ export function createChats(deps: ChatsDeps): Chats {
     chat.branch = tree.branch;
     chat.base ??= tree.base;
     if (tree.created) chat.set_up = false;
+    if (tree.setAside) {
+      // The files as they were before each message are in the old folder's repository.
+      chat.checkpoints = [];
+      add(l, 'note', { text: `The folder of ${chat.project} is another one now, so this chat goes on in a new copy. Its old files are in ${tree.setAside}.` });
+      chat.tell.push(`The project's folder was deleted and is there again as another clone, so you work in a new copy of the code now. What you changed before is not in it, unless it is on the remote. The old files are in ${tree.setAside}, without git. Read a file again before you change it.`);
+    }
     changed(l);
     if (l.halted) throw new Halted();
     if (!chat.set_up) {
@@ -436,8 +443,17 @@ export function createChats(deps: ChatsDeps): Chats {
   /** The CLI, started and ready for a message. */
   async function open(l: Live, again = false): Promise<void> {
     const { chat } = l;
-    // It is there. Nothing of the repository is needed, which a task may hold for as long as a fetch takes.
-    if (l.cli && l.startedWith === wanted(chat) && chat.worktree && existsSync(chat.worktree)) return;
+    if (l.cli && chat.worktree && existsSync(chat.worktree)) {
+      const ours = l.inTurn || (await copyState(repoOf(chat.project).path, chat.worktree)) === 'ours';
+      // It is there. Nothing of the repository is changed, which a task may hold for as long as a fetch takes.
+      if (ours && l.startedWith === wanted(chat)) return;
+      if (!ours) {
+        // Before the copy is moved from under it.
+        leave(l);
+        await l.leaving;
+        if (l.halted) throw new Halted();
+      }
+    }
     const { cwd, repoPath } = await ensureCopy(l);
     leave(l);
     // The session is one file: never two processes on it.
@@ -690,8 +706,17 @@ export function createChats(deps: ChatsDeps): Chats {
     };
     return inTurnOf(l, async () => {
       check();
-      if (!l.chat.worktree) throw new Error('This chat has no copy of the code yet.');
-      return fn(l, l.chat.worktree);
+      const { project, worktree } = l.chat;
+      if (!worktree) throw new Error('This chat has no copy of the code yet.');
+      // A repository taken out of the settings has nothing to compare it with.
+      if (deps.config().repos[project]) {
+        checkCode(project);
+        const { path } = repoOf(project);
+        const state = await copyState(path, worktree);
+        if (state === 'moved') await repairCopies(home, project, path);
+        else if (state !== 'ours') throw new Error("This chat's copy belongs to a folder that is gone. Send a message: the chat goes on in a new copy.");
+      }
+      return fn(l, worktree);
     });
   }
 
@@ -900,6 +925,7 @@ export function createChats(deps: ChatsDeps): Chats {
     async close(id) {
       const l = live(id);
       if (BUSY.has(l.chat.state)) throw new Error('The agent is working. Wait until it is done, or stop it.');
+      if (l.chat.worktree && deps.config().repos[l.chat.project]) checkCode(l.chat.project);
       await inTurnOf(l, async () => {
         const { cli, chat } = l;
         l.cli = null;

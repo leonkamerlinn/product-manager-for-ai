@@ -77,7 +77,7 @@ export const runnerAnswers = (home: string) => answers(socketPath(home));
 
 export async function startLocalApi(o: {
   home: string;
-  runner: Pick<Runner, 'status' | 'stopRun' | 'startRun' | 'stoppedByOwner' | 'sync'>;
+  runner: Pick<Runner, 'status' | 'stopRun' | 'startRun' | 'stoppedByOwner' | 'lostWork' | 'sync'>;
   chats: Chats;
   log?: (line: string) => void;
 }): Promise<LocalApi> {
@@ -96,7 +96,7 @@ export async function startLocalApi(o: {
     const call = `${req.method} ${area}`;
     if (rest.length) throw new NotFound();
 
-    if (call === 'GET state' && id === undefined) return json({ runner: runner.status(), chats: chats.list(), stopped: runner.stoppedByOwner() });
+    if (call === 'GET state' && id === undefined) return json({ runner: runner.status(), chats: chats.list(), stopped: runner.stoppedByOwner(), lost: runner.lostWork() });
     if (call === 'GET events' && id === undefined) {
       res.writeHead(200, { 'content-type': 'application/x-ndjson' });
       res.write('\n');

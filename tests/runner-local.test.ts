@@ -64,11 +64,12 @@ async function local(t: TestContext) {
   saveConfig(home, { ...base, default_profile: 'claude', drivers: { claude: driver, claude2: driver }, repos: { alpha: { path: repo } } });
   const asked: string[] = [];
   const status = { version: 1, running: [], paused: false } as unknown as RunnerStatus;
-  const runner: Pick<Runner, 'status' | 'stopRun' | 'startRun' | 'stoppedByOwner' | 'sync'> = {
+  const runner: Pick<Runner, 'status' | 'stopRun' | 'startRun' | 'stoppedByOwner' | 'lostWork' | 'sync'> = {
     status: () => status,
     stopRun: (id) => (asked.push(`stop ${id}`), id === 3),
     startRun: async (id) => void asked.push(`start ${id}`),
-    stoppedByOwner: () => [5],
+    stoppedByOwner: () => [5, 6],
+    lostWork: () => [6],
     sync: async () => void asked.push('sync'),
   };
   let api: LocalApi | null = null;
@@ -187,7 +188,8 @@ test('pictures go in with a message and come out as they were', async (t) => {
 test("the tasks' runs, and a look at the queue", async (t) => {
   const l = await local(t);
   const events = await listen(t, l.at);
-  assert.deepEqual((await l.get('/state')).data.stopped, [5]);
+  assert.deepEqual((await l.get('/state')).data.stopped, [5, 6]);
+  assert.deepEqual((await l.get('/state')).data.lost, [6]);
   assert.deepEqual((await l.post('/runs/3/stop')).data, { ok: true });
   assert.equal((await l.post('/runs/4/stop')).status, 409, 'it does not run');
   assert.deepEqual((await l.post('/runs/3/start')).data, { ok: true });

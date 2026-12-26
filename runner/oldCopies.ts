@@ -1,0 +1,91 @@
+// The agents' copies of a repository name it by its path. When the folder was deleted and cloned
+// again to the same place, an old copy and a new one can share one record in the new repository,
+// and a commit made in the old copy lands on the new one's branch. So before a copy is used or
+// made, the runner looks whether the one that is there belongs to the repository that is there now.
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { withRepoLock } from './lock.ts';
+import { branchNote, copiesOf, git } from './worktree.ts';
+
+/**
+ * `ours`: the repository and the copy name each other. `moved`: the repository has the copy on
+ * record, and the copy names a place where nothing of it is any more. `foreign`: it is of another
+ * repository, there or gone. `none`: there is no copy, or git is off in it.
+ */
+export type CopyState = 'ours' | 'moved' | 'foreign' | 'none';
+
+/** What `.git` is called in a copy that was set aside: no git takes the folder for a copy then. */
+const OFF = '.git-of-the-deleted-folder';
+
+const real = (path: string) => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+};
+const read = (file: string) => {
+  try {
+    return readFileSync(file, 'utf8').trim();
+  } catch {
+    return null;
+  }
+};
+
+/** Does this record of a repository's (`.git/worktrees/<name>`) name the copy? */
+const names = (record: string, copy: string) => {
+  const at = read(join(record, 'gitdir'));
+  return at !== null && real(dirname(resolve(record, at))) === real(copy);
+};
+
+/** How a copy stands to the repository, and the repository's record of it. */
+async function look(repoPath: string, copy: string): Promise<{ state: CopyState; record: string | null }> {
+  // Also when there is no copy: a repository that is not there says nothing about one.
+  const records = join(await git(repoPath, ['rev-parse', '--path-format=absolute', '--git-common-dir']), 'worktrees');
+  if (!existsSync(join(copy, '.git'))) return { state: 'none', record: null };
+  const named = read(join(copy, '.git'))?.match(/^gitdir: (.+)$/m)?.[1];
+  const holder = named === undefined ? null : resolve(copy, named);
+  if (holder && names(holder, copy)) return { state: real(dirname(holder)) === real(records) ? 'ours' : 'foreign', record: null };
+  const record = (existsSync(records) ? readdirSync(records) : []).map((name) => join(records, name)).find((r) => names(r, copy)) ?? null;
+  return { state: record ? 'moved' : 'foreign', record };
+}
+
+export const copyState = async (repoPath: string, copy: string): Promise<CopyState> => (await look(repoPath, copy)).state;
+
+/** As `git worktree repair` does it, for this copy only. */
+const repair = (copy: string, record: string) => writeFileSync(join(copy, '.git'), `gitdir: ${record}\n`);
+
+/**
+ * Makes sure that a copy which is there is the repository's own. One of a repository that was only
+ * moved is told where that is now. One of another repository is moved to `set-aside`, with git
+ * switched off in it, and its new place is given; nothing of it is deleted. The caller holds the
+ * repository's lock.
+ */
+export async function settleCopy(o: { home: string; project: string; repoPath: string; copy: string }): Promise<string | null> {
+  const { copy } = o;
+  const { state, record } = await look(o.repoPath, copy);
+  if (state === 'moved') repair(copy, record!);
+  // Git first: from then on nothing that is done in the folder reaches a repository.
+  if (state === 'foreign') renameSync(join(copy, '.git'), join(copy, OFF));
+  else if (state !== 'none' || !existsSync(join(copy, OFF))) return null;
+  const day = join(o.home, 'set-aside', `${basename(copiesOf(o.home, o.project))}-${new Date().toISOString().slice(0, 10)}`);
+  mkdirSync(day, { recursive: true });
+  const name = basename(copy);
+  let place = join(day, name);
+  for (let n = 2; existsSync(place); n++) place = join(day, `${name}-${n}`);
+  renameSync(copy, place);
+  rmSync(branchNote(copy), { force: true });
+  return place;
+}
+
+/** The project's folder was moved: every copy is told where it is now. */
+export async function repairCopies(home: string, project: string, repoPath: string): Promise<void> {
+  const copies = copiesOf(home, project);
+  if (!existsSync(copies)) return;
+  await withRepoLock(home, repoPath, async () => {
+    for (const name of readdirSync(copies)) {
+      const { state, record } = await look(repoPath, join(copies, name));
+      if (state === 'moved') repair(join(copies, name), record!);
+    }
+  });
+}

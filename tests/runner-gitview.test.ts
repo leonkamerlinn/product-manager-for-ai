@@ -151,7 +151,7 @@ test('watchRun writes a snapshot after an edit at most every few seconds and one
   w.event({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'r1', content: 'x' }] } });
   await new Promise((r) => setTimeout(r, 400));
   assert.equal(views.length, 2);
-  await w.ended({ exitCode: 0, facts: { init: true, mcpConnected: true, signedOut: false, limitedUntil: null, error: null, servers: [] }, timedOut: false, gatePassed: false, sessionId: 's', logPath: '', started: true, failure: null, worktree: tree, branch: 'pm/3-x' });
+  await w.ended({ exitCode: 0, facts: { init: true, mcpConnected: true, signedOut: false, limitedUntil: null, error: null, servers: [] }, timedOut: false, gatePassed: false, sessionId: 's', logPath: '', started: true, failure: null, worktree: tree, branch: 'pm/3-x', fresh: null, workGone: null });
   assert.equal(views.length, 3, 'one at the end');
 });
 
@@ -214,7 +214,7 @@ test("a slow snapshot does not hold up the run's end", async () => {
   });
   w.started({ worktree: tree, branch: 'pm/3-x', base: 'origin/main' });
   const began = Date.now();
-  await w.ended({ exitCode: 0, facts: { init: true, mcpConnected: true, signedOut: false, limitedUntil: null, error: null, servers: [] }, timedOut: false, gatePassed: false, sessionId: 's', logPath: '', started: true, failure: null, worktree: tree, branch: 'pm/3-x' });
+  await w.ended({ exitCode: 0, facts: { init: true, mcpConnected: true, signedOut: false, limitedUntil: null, error: null, servers: [] }, timedOut: false, gatePassed: false, sessionId: 's', logPath: '', started: true, failure: null, worktree: tree, branch: 'pm/3-x', fresh: null, workGone: null });
   assert.ok(Date.now() - began < 5000, `${Date.now() - began} ms`);
 });
 

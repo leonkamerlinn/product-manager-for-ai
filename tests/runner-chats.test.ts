@@ -3,7 +3,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createChats, type Chats, type ChatEvent, type Limits } from '../runner/chat/chats.ts';
 import { defaultConfig, type RepoConfig, type RunnerConfig } from '../runner/config.ts';
@@ -529,4 +529,49 @@ test('what the agent left running in the background ends with its process', asyn
   assert.equal(alive(pid), true);
   await until(() => !alive(d.starts()[0].pid), 'the quiet process to end');
   await until(() => !alive(pid), 'what it started to end', 5000);
+});
+
+test('a chat of a folder that was cloned again goes on in a new copy, says where its old files are and tells the agent', async (t) => {
+  const d = desk(t);
+  const { id, worktree, branch } = await d.begin('write a.txt one');
+  await d.chats.keep(id, null, null);
+  sh(worktree!, 'push', '-q', 'origin', branch!);
+  await d.say(id, 'write b.txt two');
+  const [first] = d.starts();
+  rmSync(d.repo, { recursive: true });
+  sh(tmp('cwd'), 'clone', '-q', d.remote, d.repo);
+
+  for (const refused of [() => d.chats.keep(id, null, null), () => d.chats.discard(id, null), () => d.chats.undo(id, 1)]) {
+    await assert.rejects(refused(), { message: "This chat's copy belongs to a folder that is gone. Send a message: the chat goes on in a new copy." });
+  }
+  assert.equal(readFileSync(join(worktree!, 'b.txt'), 'utf8'), 'two\n');
+
+  // Its process is still there, in the old copy.
+  await d.say(id, 'recall');
+  const chat = d.chats.list()[0];
+  const place = join(d.home, 'set-aside', `alpha-${new Date().toISOString().slice(0, 10)}`, `chat-${id}`);
+  assert.equal(readFileSync(join(place, 'b.txt'), 'utf8'), 'two\n');
+  assert.deepEqual([chat.worktree, chat.branch], [worktree, branch]);
+  assert.equal(readFileSync(join(worktree!, 'a.txt'), 'utf8'), 'one\n', 'what is on the remote is there');
+  assert.equal(existsSync(join(worktree!, 'b.txt')), false);
+  assert.equal(alive(first.pid), false);
+  const { feed } = d.chats.view(id);
+  assert.ok(last(texts(feed, 'note')).includes(place));
+  assert.match(last(texts(feed, 'text')), new RegExp(`From Plan desk: .*new copy.*${place}`));
+  await assert.rejects(d.chats.undo(id, 1), /nothing to go back to/);
+  await d.say(id, 'write c.txt three');
+  await d.chats.keep(id, null, null);
+});
+
+test('a chat of a folder that was cloned again can be closed; one whose folder is not there says so', async (t) => {
+  const d = desk(t);
+  const { id, worktree } = await d.begin('write a.txt one');
+  const other = await d.begin('write b.txt two');
+  renameSync(d.repo, `${d.repo}-away`);
+  await assert.rejects(d.chats.close(id), { message: 'The folder of alpha is not on this Mac.' });
+  assert.equal(readFileSync(join(worktree!, 'a.txt'), 'utf8'), 'one\n');
+  sh(tmp('cwd'), 'clone', '-q', d.remote, d.repo);
+  await d.chats.close(id);
+  assert.deepEqual(d.chats.list().map((c) => c.id), [other.id]);
+  assert.equal(existsSync(worktree!), false);
 });

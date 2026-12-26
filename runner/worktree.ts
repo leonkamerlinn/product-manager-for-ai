@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { withRepoLock } from './lock.ts';
+import { copyState, settleCopy } from './oldCopies.ts';
 import { safeGitArgs } from './safeGit.ts';
 
 /** Well under the ten minutes after which a repository's lock is taken over. */
@@ -70,7 +71,7 @@ export function branchFor(taskId: number, title: string): string {
 }
 
 /** Where the copies of a project's repository are. */
-const copiesOf = (home: string, project: string) => join(home, 'worktrees', project.replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '_') || '_');
+export const copiesOf = (home: string, project: string) => join(home, 'worktrees', project.replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '_') || '_');
 
 export function worktreePath(home: string, project: string, taskId: number): string {
   return join(copiesOf(home, project), `task-${taskId}`);
@@ -163,7 +164,7 @@ async function worktrees(repoPath: string): Promise<{ path: string; branch: stri
  * not in it. What the folder is on says nothing: a run cut in the middle of a rebase leaves it on
  * no branch, and an agent may have switched it, even to the default branch.
  */
-const branchNote = (path: string) => `${path}.branch`;
+export const branchNote = (path: string) => `${path}.branch`;
 const notedBranch = (path: string): string | null => {
   try {
     return readFileSync(branchNote(path), 'utf8').trim() || null;
@@ -180,18 +181,56 @@ export interface WorktreeRequest {
   title: string;
   /** The branch Plan desk has on record for the task, if any. */
   recordedBranch: string | null;
+  /** The task has been built, in part at least: a new copy without its branch would lack that. */
+  hasWork: boolean;
+}
+
+/** The task's work was only in a copy of a repository that is gone. Its files are in `setAside`. */
+export class WorkGone extends Error {
+  setAside: string;
+  constructor(setAside: string) {
+    super(`Its work was only in the deleted folder. The files are in ${setAside}.`);
+    this.setAside = setAside;
+  }
+}
+
+/**
+ * Sets a copy of another repository aside (oldCopies.ts) and gives its new place. The remote is
+ * asked first: when it cannot be, nothing is moved, and the next try finds everything as it was.
+ */
+async function settle(o: { home: string; project: string; repoPath: string; copy: string }, fetch: () => Promise<void>): Promise<string | null> {
+  if ((await copyState(o.repoPath, o.copy)) === 'foreign') await fetch();
+  return settleCopy(o);
+}
+
+/** Asks the remote `origin`, if there is one, for what is new: once, however often it is called. */
+function fetchOnce(repoPath: string, safe: string[] = []): () => Promise<void> {
+  let asked = false;
+  return async () => {
+    if (!asked && (await hasOrigin(repoPath))) await git(repoPath, [...safe, 'fetch', '--quiet', 'origin'], { timeoutMs: FETCH_TIMEOUT_MS });
+    asked = true;
+  };
 }
 
 /**
  * The task's worktree: made if it is not there yet. A new one is on the branch Plan desk has on
  * record when that branch exists and no other worktree has it, else on a branch of the task's own
  * (`pm/<id>-<slug>`), cut from the default branch as the remote has it now. The branch is made
- * with no upstream, so a plain `git push` cannot aim at the default branch.
+ * with no upstream, so a plain `git push` cannot aim at the default branch. `setAside`: where the
+ * copy of another repository went that was in its place.
  */
-export async function ensureWorktree(req: WorktreeRequest): Promise<{ path: string; branch: string; created: boolean }> {
+export async function ensureWorktree(req: WorktreeRequest): Promise<{ path: string; branch: string; created: boolean; setAside: string | null }> {
   const { home, repoPath, taskId } = req;
   const path = worktreePath(home, req.project, taskId);
   return withRepoLock(home, repoPath, async () => {
+    const fetch = fetchOnce(repoPath);
+    const noted = notedBranch(path);
+    const setAside = await settle({ home, project: req.project, repoPath, copy: path }, fetch);
+    if (setAside && req.hasWork) {
+      const work = req.recordedBranch ?? noted;
+      const there = work && ((await refExists(repoPath, `refs/heads/${work}`)) || (await refExists(repoPath, `refs/remotes/origin/${work}`)));
+      if (!there) throw new WorkGone(setAside);
+    }
     // Forget worktrees whose folders are gone, or git refuses to make them again.
     await git(repoPath, ['worktree', 'prune']);
     const trees = await worktrees(repoPath);
@@ -209,30 +248,29 @@ export async function ensureWorktree(req: WorktreeRequest): Promise<{ path: stri
         }
         writeFileSync(branchNote(path), `${branch}\n`);
       }
-      return { path, branch, created: false };
+      return { path, branch, created: false, setAside };
     }
     mkdirSync(dirname(path), { recursive: true });
     const taken = new Set(trees.map((t) => t.branch).filter((b): b is string => b !== null));
-    const remote = await hasOrigin(repoPath);
-    if (remote) await git(repoPath, ['fetch', '--quiet', 'origin'], { timeoutMs: FETCH_TIMEOUT_MS });
+    await fetch();
 
     const onExisting = async (branch: string) => {
       await git(repoPath, ['worktree', 'add', '--quiet', path, branch]);
       writeFileSync(branchNote(path), `${branch}\n`);
-      return { path, branch, created: true };
+      return { path, branch, created: true, setAside };
     };
     const onNew = async (branch: string, from: string) => {
       await git(repoPath, ['worktree', 'add', '--quiet', '--no-track', '-b', branch, path, from]);
       writeFileSync(branchNote(path), `${branch}\n`);
-      return { path, branch, created: true };
+      return { path, branch, created: true, setAside };
     };
 
     // The branch on record is used when it can be. Never the default branch: work on it would not be the task's own.
     const base = await baseRef(repoPath);
-    const recorded = req.recordedBranch;
+    const recorded = req.recordedBranch ?? (setAside && noted);
     if (recorded && recorded !== base.replace(/^origin\//, '') && !taken.has(recorded) && (await tryGit(repoPath, ['check-ref-format', '--branch', recorded])) === recorded) {
       if (await refExists(repoPath, `refs/heads/${recorded}`)) return onExisting(recorded);
-      if (remote && (await refExists(repoPath, `refs/remotes/origin/${recorded}`))) return onNew(recorded, `origin/${recorded}`);
+      if (await refExists(repoPath, `refs/remotes/origin/${recorded}`)) return onNew(recorded, `origin/${recorded}`);
     }
     // A branch the runner made for this task before (its folder was removed since): the work on it goes on.
     const earlier = await taskBranches(repoPath, taskId);
@@ -276,17 +314,20 @@ export interface ChatWorktreeRequest {
 /**
  * A chat's own copy of the repository: made from the default branch as the remote has it now, on a
  * branch of its own (`pm/chat-<id>-<slug>`) with no upstream. A copy whose folder is gone is made
- * again on the chat's branch.
+ * again on the chat's branch, as the repository or else the remote has it. `setAside`: where the
+ * copy of another repository went that was in its place.
  */
-export async function ensureChatWorktree(req: ChatWorktreeRequest): Promise<{ path: string; branch: string; base: string; created: boolean }> {
+export async function ensureChatWorktree(req: ChatWorktreeRequest): Promise<{ path: string; branch: string; base: string; created: boolean; setAside: string | null }> {
   const { home, repoPath, chatId } = req;
   const path = chatWorktreePath(home, req.project, chatId);
   return withRepoLock(home, repoPath, async () => {
     // An agent of an earlier chat could have set hooks and filters in the repository: none of them runs here.
     const safe = await safeGitArgs(repoPath);
+    const fetch = fetchOnce(repoPath, safe);
+    const setAside = await settle({ home, project: req.project, repoPath, copy: path }, fetch);
     await git(repoPath, [...safe, 'worktree', 'prune']);
     const there = existsSync(path) && (await worktrees(repoPath)).some((t) => t.path === real(path));
-    if (there && req.branch) return { path, branch: req.branch, base: await baseRef(repoPath, safe), created: false };
+    if (there && req.branch) return { path, branch: req.branch, base: await baseRef(repoPath, safe), created: false, setAside };
     if (!req.branch && existsSync(path)) {
       // Half made by a runner that ended meanwhile: the chat never had it, so nothing of it is anybody's.
       if (there) await git(repoPath, [...safe, 'worktree', 'remove', '--force', '--force', path]).catch(() => {});
@@ -294,11 +335,13 @@ export async function ensureChatWorktree(req: ChatWorktreeRequest): Promise<{ pa
       await git(repoPath, [...safe, 'worktree', 'prune']);
     }
     mkdirSync(dirname(path), { recursive: true });
-    if (await hasOrigin(repoPath)) await git(repoPath, [...safe, 'fetch', '--quiet', 'origin'], { timeoutMs: FETCH_TIMEOUT_MS });
+    await fetch();
     const base = await baseRef(repoPath, safe);
     let branch = req.branch;
     if (branch && (await refExists(repoPath, `refs/heads/${branch}`))) {
       await git(repoPath, [...safe, 'worktree', 'add', '--quiet', '--no-checkout', path, branch]);
+    } else if (branch && (await refExists(repoPath, `refs/remotes/origin/${branch}`))) {
+      await git(repoPath, [...safe, 'worktree', 'add', '--quiet', '--no-checkout', '--no-track', '-b', branch, path, `origin/${branch}`]);
     } else {
       const s = slug(req.title);
       const wanted = s ? `pm/chat-${chatId}-${s}` : `pm/chat-${chatId}`;
@@ -314,14 +357,15 @@ export async function ensureChatWorktree(req: ChatWorktreeRequest): Promise<{ pa
       await git(repoPath, [...safe, 'worktree', 'remove', '--force', path]).catch(() => {});
       throw e;
     }
-    return { path, branch, base, created: true };
+    return { path, branch, base, created: true, setAside };
   });
 }
 
-/** Removes a chat's copy, whatever is in it: the caller has asked the owner. The branch, with all that was kept, stays. */
+/** Removes a chat's copy, whatever is in it: the caller has asked the owner. The branch, with all that was kept, stays. A copy of another repository is set aside. */
 export async function removeChatWorktree(req: Pick<ChatWorktreeRequest, 'home' | 'project' | 'repoPath' | 'chatId'>): Promise<void> {
   const path = chatWorktreePath(req.home, req.project, req.chatId);
   await withRepoLock(req.home, req.repoPath, async () => {
+    await settleCopy({ home: req.home, project: req.project, repoPath: req.repoPath, copy: path });
     const safe = await safeGitArgs(existsSync(path) ? path : req.repoPath);
     if (existsSync(path)) await git(req.repoPath, [...safe, 'worktree', 'remove', '--force', path]);
     await git(req.repoPath, [...safe, 'worktree', 'prune']);

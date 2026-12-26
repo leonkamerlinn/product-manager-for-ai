@@ -15,8 +15,10 @@ import { schedule, type PlannedRun, type Schedule } from './scheduler.ts';
 import { noteServers } from './servers.ts';
 import { watchRun } from './watch.ts';
 import { clearStatus, writeStatus, type RunnerStatus } from './status.ts';
+import { withRepoLock } from './lock.ts';
+import { settleCopy } from './oldCopies.ts';
 import { lookAtPlaces, readPlaces } from './places.ts';
-import { awayReason, deliveryOf, prState, removeIfFinished, repoIsThere, worktreeTaskIds, type PrState } from './worktree.ts';
+import { awayReason, deliveryOf, prState, removeIfFinished, repoIsThere, worktreePath, worktreeTaskIds, type PrState } from './worktree.ts';
 
 /** A runner counts as connected for 90 seconds after a hello. */
 export const HELLO_MS = 30_000;
@@ -98,8 +100,10 @@ export interface Runner {
   /** The owner stops a task's run: no failed attempt, and the step waits until `startRun`. False when it does not run. */
   stopRun(taskId: number): boolean;
   startRun(taskId: number): Promise<void>;
-  /** The tasks that wait because the owner stopped them. */
+  /** The tasks that wait until the owner starts them: they stopped them, or their work is gone. */
   stoppedByOwner(): number[];
+  /** Of those, the ones whose work was only in a folder that is gone. */
+  lostWork(): number[];
   stats(): { events: number; syncs: number };
 }
 
@@ -129,9 +133,22 @@ const short = (text: string, max: number) => (text.length > max ? `${text.slice(
 const sameServer = (a: string, b: string) => a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
 const sentence = (text: string) => (/[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`);
 
-function readStopped(file: string): [number, string][] {
+/** A task that waits for the owner's start. */
+interface Stopped {
+  /** The step they stopped. */
+  key: string;
+  /** Its work is gone, in words; null when the owner stopped it. */
+  why: string | null;
+}
+
+/** By task: the step's key, or `{ key, why }`. */
+function readStopped(file: string): [number, Stopped][] {
   try {
-    return Object.entries(JSON.parse(readFileSync(file, 'utf8')) as Record<string, string>).filter(([id, key]) => /^\d+$/.test(id) && typeof key === 'string').map(([id, key]) => [Number(id), key]);
+    return Object.entries(JSON.parse(readFileSync(file, 'utf8')) as Record<string, string | Partial<Stopped> | null>).flatMap(([id, s]): [number, Stopped][] => {
+      if (!/^\d+$/.test(id)) return [];
+      if (typeof s === 'string') return [[Number(id), { key: s, why: null }]];
+      return typeof s?.key === 'string' && typeof s.why === 'string' ? [[Number(id), { key: s.key, why: s.why }]] : [];
+    });
   } catch {
     return [];
   }
@@ -165,9 +182,9 @@ export function createRunner(deps: RunnerDeps): Runner {
   const notBefore: Record<number, number> = {};
   /** By task: what kept its run from starting, as the owner was last told. */
   const couldNotStart = new Map<number, string>();
-  /** By task: the step the owner stopped. On file, so a runner that starts again leaves it alone too. */
+  /** By task: what waits for the owner's start. On file, so a runner that starts again leaves it alone too. */
   const stoppedFile = join(home, 'stopped.json');
-  const ownerStopped = new Map<number, string>(readStopped(stoppedFile));
+  const ownerStopped = new Map<number, Stopped>(readStopped(stoppedFile));
   /** What GitHub said of a pull request, and when. */
   const prSeen = new Map<string, { state: PrState; at: number }>();
   let tidiedAt = 0;
@@ -258,7 +275,7 @@ export function createRunner(deps: RunnerDeps): Runner {
   // ---------- what the owner stopped ----------
   function saveStopped(): void {
     try {
-      writeFileSync(`${stoppedFile}.tmp`, `${JSON.stringify(Object.fromEntries(ownerStopped))}\n`);
+      writeFileSync(`${stoppedFile}.tmp`, `${JSON.stringify(Object.fromEntries([...ownerStopped].map(([id, s]) => [id, s.why === null ? s.key : s])))}\n`);
       renameSync(`${stoppedFile}.tmp`, stoppedFile);
     } catch (e) {
       log(`What you stopped could not be written down: ${(e as Error).message}`);
@@ -269,7 +286,7 @@ export function createRunner(deps: RunnerDeps): Runner {
     const run = active.get(taskId);
     if (!run || run.outcome) return false;
     run.byOwner = true;
-    ownerStopped.set(taskId, run.item.key);
+    ownerStopped.set(taskId, { key: run.item.key, why: null });
     saveStopped();
     log(`Task #${taskId}: you stopped step ${run.item.key}.`);
     run.agent?.stop();
@@ -281,9 +298,9 @@ export function createRunner(deps: RunnerDeps): Runner {
     await sync();
   }
 
-  /** A step that is done, or that the owner has answered since, is another step now: that one runs. */
+  /** A step that is done, or that the owner has answered since, is another step now: that one runs. Work that is gone is as gone in the next step. */
   function forgetStopped(items: RunnerItem[]): void {
-    const over = [...ownerStopped].filter(([id, key]) => !items.some((i) => i.task_id === id && i.key === key));
+    const over = [...ownerStopped].filter(([id, s]) => !items.some((i) => i.task_id === id && (i.key === s.key || s.why !== null)));
     for (const [id] of over) ownerStopped.delete(id);
     if (over.length) saveStopped();
   }
@@ -513,6 +530,11 @@ export function createRunner(deps: RunnerDeps): Runner {
       .catch((e: Error): RunOutcome => noRun(sessionId, `The run could not be started: ${e.message}`))
       .then((outcome) => {
         run.outcome = outcome;
+        if (outcome.workGone) {
+          // On file at once: the next run would find no old copy, and begin as if nothing had been there.
+          ownerStopped.set(item.task_id, { key: item.key, why: `Its work was only in the deleted folder. The files are in ${outcome.workGone}. Start it to build it again.` });
+          saveStopped();
+        }
         forget(run.agent?.pid);
         done();
         // Whether the step got done is read from the queue.
@@ -523,6 +545,8 @@ export function createRunner(deps: RunnerDeps): Runner {
   /** The session the next run of the task goes on in: none when this run's never came to be. */
   const sessionAfter = (run: ActiveRun): string | null => {
     const o = run.outcome;
+    // It knows a copy that is no longer there.
+    if (o?.fresh || o?.workGone) return null;
     if (!o?.started) return run.resume ? run.sessionId : null;
     // Stopped by the owner before it said a word: the session is as it was.
     return o.facts.init || (run.byOwner && run.resume) ? run.sessionId : null;
@@ -581,9 +605,18 @@ export function createRunner(deps: RunnerDeps): Runner {
           context,
         );
       }
+    } else if (o.workGone) {
+      body.state = 'waiting';
+      body.attempts = run.attempts - 1;
+      body.detail = ownerStopped.get(item.task_id)?.why ?? '';
+      log(`Task #${item.task_id}: ${body.detail}`);
     } else if (run.byOwner) {
       body.attempts = run.attempts - 1;
       body.detail = BY_OWNER;
+    } else if (o.fresh) {
+      body.attempts = run.attempts - 1;
+      body.detail = `The folder of ${item.project} is another one now. The files of the old copy are in ${o.fresh}. The step goes on in a new copy.`;
+      log(`Task #${item.task_id}: ${body.detail}`);
     } else if (atLimit) {
       // Not a failed attempt: the step was cut short, and goes on in the same session.
       body.attempts = run.attempts - 1;
@@ -702,8 +735,12 @@ export function createRunner(deps: RunnerDeps): Runner {
       const project = trees.get(task.id);
       const repo = project === undefined ? undefined : config.repos[project];
       if (project === undefined || !repo || active.has(task.id) || (task.status !== 'done' && task.status !== 'closed')) continue;
+      const repoPath = expandHome(repo.path);
+      if (!repoIsThere(repoPath)) continue;
       try {
-        const removed = await removeIfFinished({ home, project, repoPath: expandHome(repo.path), taskId: task.id, status: task.status, prUrl: task.pr_url, prStateOf });
+        const setAside = await withRepoLock(home, repoPath, () => settleCopy({ home, project, repoPath, copy: worktreePath(home, project, task.id) }));
+        if (setAside) log(`Task #${task.id} is ${task.status}, and its worktree is of another folder: it is in ${setAside} now.`);
+        const removed = await removeIfFinished({ home, project, repoPath, taskId: task.id, status: task.status, prUrl: task.pr_url, prStateOf });
         if (removed) log(`Task #${task.id} is ${task.status}: its worktree was removed. Its branch stays.`);
       } catch (e) {
         log(`The worktree of task #${task.id} could not be removed: ${(e as Error).message}`);
@@ -742,7 +779,7 @@ export function createRunner(deps: RunnerDeps): Runner {
     if (now() - checkedAt > CHECK_DRIVERS_MS) await checkDrivers();
     forgetStopped(queue.items);
     const held = await heldBack(queue.items);
-    for (const id of ownerStopped.keys()) held[id] = BY_OWNER;
+    for (const [id, s] of ownerStopped) held[id] = s.why ?? BY_OWNER;
     const gone = away();
     for (const i of queue.items) if (gone.has(i.project)) held[i.task_id] = awayReason(i.project);
     const plan = schedule({ items: queue.items, running: [...active.keys()], config, limited, notBefore, unusable: unusable(), held, now: now() });
@@ -915,5 +952,5 @@ export function createRunner(deps: RunnerDeps): Runner {
     },
   };
 
-  return { start, stop, sync, idle, status, config: () => config, limits, stopRun, startRun, stoppedByOwner: () => [...ownerStopped.keys()], stats: () => ({ ...counts }) };
+  return { start, stop, sync, idle, status, config: () => config, limits, stopRun, startRun, stoppedByOwner: () => [...ownerStopped.keys()], lostWork: () => [...ownerStopped].filter(([, s]) => s.why !== null).map(([id]) => id), stats: () => ({ ...counts }) };
 }
