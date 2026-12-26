@@ -3,7 +3,7 @@
 import { mkdirSync, mkdtempSync, readdirSync, writeFileSync, chmodSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import assert from 'node:assert/strict';
 import { _electron, type ElectronApplication, type Page } from 'playwright-core';
 import type { Desk } from './desk.ts';
@@ -39,9 +39,9 @@ export async function drive(desk: Desk, password: string): Promise<Driven> {
   const own = mkdtempSync(join(tmpdir(), 'plandesk-app-'));
   const trash = join(own, 'trash');
   mkdirSync(trash);
-  // A shell without the settings of whoever runs the test.
+  // A shell without the settings of whoever runs the test. Asked for its environment, it knows node and nothing else of this Mac.
   const shell = join(own, 'shell');
-  writeFileSync(shell, '#!/bin/sh\ncase "$*" in *-c*) exec /bin/sh "$@" ;; esac\nPS1="ready> " exec /bin/sh -i\n');
+  writeFileSync(shell, `#!/bin/sh\ncase "$*" in "-l -c env") exec echo "PATH=${dirname(process.execPath)}" ;; esac\n` + 'case "$*" in *-c*) exec /bin/sh "$@" ;; esac\nPS1="ready> " exec /bin/sh -i\n');
   chmodSync(shell, 0o755);
   const app = await _electron.launch({
     executablePath: createRequire(import.meta.url)('electron') as unknown as string,

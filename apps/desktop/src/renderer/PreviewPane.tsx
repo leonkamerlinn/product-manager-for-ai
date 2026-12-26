@@ -3,8 +3,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Place, PreviewState } from '../shared/bridge.ts';
 import { give } from './Composer.tsx';
-import { attempt, desk, keyOf, tell, useDesk } from './desk.ts';
+import { attempt, desk, keyOf, soon, tell, useDesk } from './desk.ts';
 import { Empty, Icon, over } from './parts.tsx';
+import { Changing, Ended, Found, NoCommand, Notes, Reading, SetUp, Start } from './PreviewSetup.tsx';
 import { to } from './route.ts';
 
 // Colours and other signs for a terminal, which this is not.
@@ -15,22 +16,27 @@ export function PreviewPane({ place, chat, visible }: { place: Place; chat: numb
   const key = keyOf(place);
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const [address, setAddress] = useState<string | null>(null);
-  const [command, setCommand] = useState('');
+  const [changing, setChanging] = useState(false);
   const covered = over.use() > 0;
   const site = useRef<HTMLDivElement>(null);
   const running = preview?.state === 'running';
 
+  const look = useRef(() => {});
   useEffect(() => {
     let gone = false;
     setPreview(null);
-    void attempt(() => desk.preview(place)).then((p) => !gone && p && setPreview(p));
+    const ask = () => void attempt(() => desk.preview(place)).then((p) => !gone && p && setPreview(p));
+    look.current = soon(() => !gone && ask(), 100);
+    ask();
     return () => void (gone = true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   useDesk((e) => {
-    if (e.type !== 'preview' || keyOf(e.place) !== key) return;
-    setPreview(e.preview.state === 'off' && !e.preview.command ? { ...e.preview, state: 'none' } : e.preview);
+    if (e.type === 'preview' && keyOf(e.place) === key) setPreview(e.preview);
+    // The settings changed, or a file: the command may be another one, and so may what is in its way.
+    else if ((e.type === 'state' || (e.type === 'files' && keyOf(e.place) === key)) && (preview?.state === 'none' || preview?.state === 'off' || preview?.state === 'found' || preview?.state === 'ended')) look.current();
   });
+  useEffect(() => setChanging(false), [preview?.state]);
 
   useLayoutEffect(() => {
     const el = site.current;
@@ -52,38 +58,20 @@ export function PreviewPane({ place, chat, visible }: { place: Place; chat: numb
   }, [key, running, visible, covered]);
 
   if (!preview) return <div className="empty" />;
-  if (preview.state === 'none')
-    return (
-      <Empty title={`How does ${place.project} start?`}>
-        <p>Give the command that starts its app on this Mac. It runs in the folder you are looking at, and the page it serves shows here.</p>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void attempt(async () => {
-              await desk.changeSettings({ repos: { [place.project]: { dev_command: command.trim() } } });
-              await desk.startPreview(place);
-            });
-          }}
-        >
-          <input type="text" className="mono" aria-label="Command that starts the app" placeholder="npm run dev" value={command} spellCheck={false} onChange={(e) => setCommand(e.target.value)} />
-          <button className="btn ink" disabled={!command.trim()}>
-            Save and start
-          </button>
-        </form>
-      </Empty>
-    );
+  if (preview.state === 'none') return <NoCommand place={place} now={preview} />;
+  if (preview.state === 'reading') return <Reading place={place} now={preview} output={plain(preview.output)} />;
+  if (preview.state === 'found') return <Found place={place} now={preview} />;
+  if (changing) return <Changing place={place} now={preview} onDone={() => setChanging(false)} />;
   if (!running)
     return (
       <div className="starting">
         <div className="row sub">
-          <span className="grow mono cut">{preview.command}</span>
-          {preview.state === 'starting' ? (
+          <span className="grow mono cut" title={preview.command ?? undefined}>
+            {preview.command}
+          </span>
+          {preview.state === 'starting' && (
             <button type="button" className="btn" onClick={() => void attempt(() => desk.stopPreview(place))}>
               Stop
-            </button>
-          ) : (
-            <button type="button" className="btn ink" onClick={() => void attempt(() => desk.startPreview(place))}>
-              {preview.state === 'ended' ? 'Start again' : 'Start the app'}
             </button>
           )}
         </div>
@@ -92,10 +80,18 @@ export function PreviewPane({ place, chat, visible }: { place: Place; chat: numb
             <p>
               It starts in {place.chat !== undefined || place.task !== undefined ? "the agent's copy, so you see its changes" : 'your own folder'}. You can change the command in <a href={to.settings}>Settings</a>.
             </p>
+            {preview.said && <p className="note wrong">{preview.said}</p>}
+            <Notes now={preview} />
+            <div className="row wrap">
+              <Start place={place} now={preview}>
+                Start the app
+              </Start>
+              <SetUp place={place}>Set up again…</SetUp>
+            </div>
           </Empty>
         ) : (
           <>
-            <p className="muted note">{preview.state === 'ended' ? 'The command ended. This is what it said last.' : 'Waiting for it to say its address.'}</p>
+            {preview.state === 'ended' ? <Ended place={place} now={preview} onChange={() => setChanging(true)} /> : <p className="muted note">{preview.address ? `Waiting for ${preview.address} to answer.` : 'Waiting for it to say its address.'}</p>}
             <pre className="term" tabIndex={0}>
               {plain(preview.output)}
             </pre>
@@ -141,6 +137,15 @@ export function PreviewPane({ place, chat, visible }: { place: Place; chat: numb
           Stop
         </button>
       </div>
+      {preview.suggested && (!preview.answered || preview.said) && (
+        <div className="row sub wrap">
+          <span className="grow">{preview.said ?? (preview.status === null ? 'Its page has not answered yet. The command is saved when it does.' : `The page answers with an error (${preview.status}).`)}</span>
+          <button type="button" className="btn" onClick={() => void attempt(() => desk.keepPreview(place))}>
+            Keep this command
+          </button>
+          {!preview.answered && <SetUp place={place}>Let Claude fix it</SetUp>}
+        </div>
+      )}
       <div ref={site} className="site" />
     </div>
   );

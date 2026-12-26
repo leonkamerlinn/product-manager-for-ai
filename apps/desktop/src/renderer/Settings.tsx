@@ -243,7 +243,10 @@ export function Settings() {
                   <Text mono value={r.test_command} hint="npm test" onChange={(v) => repo(name, { test_command: v })} />
                 </Field>
                 <Field label="Starts the app" hint="For Preview">
-                  <Text mono value={r.dev_command} hint="npm run dev" onChange={(v) => repo(name, { dev_command: v })} />
+                  <textarea className="mono" rows={Math.min(16, r.dev_command?.split('\n').length ?? 1)} value={r.dev_command ?? ''} placeholder="npm run dev" spellCheck={false} onChange={(e) => repo(name, { dev_command: e.target.value || undefined })} />
+                </Field>
+                <Field label="Its page" hint="Empty: the first address the command prints">
+                  <Text mono value={r.dev_address} hint="http://localhost:3000" onChange={(v) => repo(name, { dev_address: v })} />
                 </Field>
                 <Field label="Prepares a chat's copy" hint="Run once when a chat starts">
                   <Text mono value={r.setup_command} hint="npm ci" onChange={(v) => repo(name, { setup_command: v })} />

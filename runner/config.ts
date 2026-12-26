@@ -35,6 +35,8 @@ export interface RepoConfig {
   setup_command?: string;
   /** Starts the project's app, for the desktop editor's preview. */
   dev_command?: string;
+  /** The page of that app. Left out: the first address on this Mac that the command prints. */
+  dev_address?: string;
   /** Files git ignores (such as `.env`) that a chat's new copy gets too. None unless listed: an agent can read them there. */
   copy_files?: string[];
 }
@@ -82,12 +84,21 @@ const inside = (path: string) => {
 };
 const FILES = 'must be a list of files, each by its path inside the repository.';
 
+/** The address of a page that this Mac serves itself. */
+export function onThisMac(address: string): boolean {
+  if (!URL.canParse(address)) return false;
+  const { protocol, hostname, username } = new URL(address);
+  return /^https?:$/.test(protocol) && !username && /^(?:localhost|.+\.localhost|127(?:\.\d+){3}|\[::1\])$/.test(hostname);
+}
+const PAGE = 'must be the address of a page on this Mac, like http://localhost:3000.';
+
 const repo = z.looseObject({
   path: text('must be the folder of a git repository.'),
   test_command: text('must be a command, or left out.').optional(),
   deliver: z.enum(['pr', 'branch'], 'must be pr or branch.').optional(),
   setup_command: text('must be a command, or left out.').optional(),
   dev_command: text('must be a command, or left out.').optional(),
+  dev_address: z.string(PAGE).trim().refine(onThisMac, PAGE).optional(),
   copy_files: z.array(z.string(FILES).trim().refine(inside, FILES), FILES).max(50, 'must name 50 files at most.').optional(),
 });
 

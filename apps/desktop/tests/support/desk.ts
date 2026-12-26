@@ -4,7 +4,7 @@
 //
 //   node apps/desktop/tests/support/desk.ts [port] [password]     stays until it is stopped
 import { spawn, type ChildProcess } from 'node:child_process';
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -100,6 +100,10 @@ export interface Desk {
   code: string;
   /** What the app and the runner are started with. */
   env: Record<string, string>;
+  /** What Claude answers when it is asked how a project starts, from now on (tests/support/fake-claude.ts). */
+  claudeSays(answers: object[]): void;
+  /** What it was asked since. */
+  asked(): { prompt: string; cwd: string }[];
   api(method: string, path: string, body?: unknown): Promise<any>;
   stopRunner(): Promise<void>;
   stopServer(): Promise<unknown>;
@@ -127,8 +131,9 @@ async function allow(server: string, password: string, url: string): Promise<voi
 /** With a `password` it is a Plan desk on the internet as the owner has one: nobody is let in without
  * signing in, the runner neither. A task's stand-in agent then only works until it is stopped.
  * `onGitHub`: more projects, each cloned from a repository of its name; `local`: with no remote.
+ * `bare`: like these, and nobody said how they start; each gets the files given.
  * `elsewhere`: known to Plan desk, and never on this Mac. */
-export async function startDesk(o: { port?: number; runner?: boolean; password?: string; onGitHub?: string[]; local?: string[]; elsewhere?: string[] } = {}): Promise<Desk> {
+export async function startDesk(o: { port?: number; runner?: boolean; password?: string; onGitHub?: string[]; local?: string[]; bare?: Record<string, Record<string, string>>; elsewhere?: string[] } = {}): Promise<Desk> {
   isolateGit();
   const { repo, remote } = makeRepoWithRemote();
   for (const [file, text] of Object.entries(FILES)) {
@@ -140,10 +145,11 @@ export async function startDesk(o: { port?: number; runner?: boolean; password?:
 
   const ghDir = tmp('gh');
   const gh = fakeGh(ghDir);
-  const env = { ...gh.ssh, PATH: `${ghDir}:${process.env.PATH}` };
+  const preview = tmp('preview');
+  const env = { ...gh.ssh, PATH: `${ghDir}:${process.env.PATH}`, FAKE_PREVIEW: preview };
   const code = tmp('code');
-  const more: Record<string, { path: string; test_command: string; dev_command: string }> = {};
-  for (const name of [...(o.onGitHub ?? []), ...(o.local ?? [])]) {
+  const more: Record<string, { path: string; test_command?: string; dev_command?: string }> = {};
+  for (const name of [...(o.onGitHub ?? []), ...(o.local ?? []), ...Object.keys(o.bare ?? {})]) {
     const path = join(code, name);
     sh(code, 'init', '-q', '-b', 'main', path);
     commit(path, 'README.md', `# ${name}\n`);
@@ -152,7 +158,8 @@ export async function startDesk(o: { port?: number; runner?: boolean; password?:
       sh(path, 'remote', 'add', 'origin', `git@github.com:someone/${name}.git`);
       sh(path, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
     }
-    more[name] = { path, test_command: `test ${name}`, dev_command: `start ${name}` };
+    for (const [file, text] of Object.entries(o.bare?.[name] ?? {})) commit(path, file, text);
+    more[name] = o.bare?.[name] ? { path } : { path, test_command: `test ${name}`, dev_command: `start ${name}` };
   }
 
   const dataDir = tmp('data');
@@ -251,6 +258,11 @@ export async function startDesk(o: { port?: number; runner?: boolean; password?:
     gh,
     code,
     env,
+    claudeSays(answers) {
+      writeFileSync(join(preview, 'answers.json'), JSON.stringify(answers));
+      writeFileSync(join(preview, 'asked.jsonl'), '');
+    },
+    asked: () => readFileSync(join(preview, 'asked.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)),
     tasks: { plan, review, draft },
     api,
     stopRunner,

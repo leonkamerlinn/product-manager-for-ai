@@ -227,3 +227,11 @@ test('a repository may say how a new copy is set up, how its app is started, and
   }
   assert.throws(() => repo({ copy_files: Array.from({ length: 51 }, (_, i) => `f${i}`) }), /50/);
 });
+
+test("the address of a project's page is one on this Mac", () => {
+  const repo = (dev_address: unknown) => checkConfig({ repos: { shop: { path: '/code/shop', dev_address } } }).repos.shop.dev_address;
+  for (const good of ['http://localhost:4200', 'http://127.0.0.1:8079/', 'https://shop.localhost:3000/en?x=1', 'http://[::1]:5173']) assert.equal(repo(good), good);
+  for (const wrong of ['https://example.com', 'http://localhost.example.com', 'http://localhost@example.com', 'http://127.example.com', 'localhost:4200', 'file:///etc/hosts', 'http://', '', 4200]) {
+    assert.throws(() => repo(wrong), /repos\.shop\.dev_address must be the address of a page on this Mac, like http:\/\/localhost:3000\./, JSON.stringify(wrong));
+  }
+});

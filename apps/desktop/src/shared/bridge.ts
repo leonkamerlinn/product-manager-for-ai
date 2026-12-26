@@ -2,6 +2,7 @@
 // no Node and sees no path of this Mac that it did not get from here.
 import type { Chat, ChatView } from '../../../../runner/chat/chats.ts';
 import type { Image } from '../../../../runner/chat/protocol.ts';
+import type { Elsewhere } from '../../../../runner/databases.ts';
 import type { FeedEntry } from '../../../../runner/feed.ts';
 import type { GitView } from '../../../../runner/gitView.ts';
 import type { Account, Repository } from '../../../../runner/github.ts';
@@ -10,7 +11,7 @@ import type { PublishLook } from '../../../../runner/publish.ts';
 import type { shownSettings } from '../../../../runner/settings.ts';
 import type { RunnerStatus } from '../../../../runner/status.ts';
 
-export type { Account, Chat, ChatView, FeedEntry, GitView, Image, PublishLook, Repository, RunnerStatus };
+export type { Account, Chat, ChatView, Elsewhere, FeedEntry, GitView, Image, PublishLook, Repository, RunnerStatus };
 export type Settings = Awaited<ReturnType<typeof shownSettings>>;
 
 /** An agent is at work in a chat in one of these, or waits for the owner's word to go on. */
@@ -134,15 +135,45 @@ export interface Setup {
   effort?: string | null;
 }
 
-/** The app started for a place, to look at. */
+/** A command that is not saved: Claude's, or one that the owner typed. */
+export interface Suggested {
+  command: string;
+  address: string | null;
+  /** What starts, in Claude's words; empty for the owner's own. */
+  summary: string;
+  /** What it makes on this Mac that stays. */
+  creates: string[];
+  /** What the owner should look at first, each a sentence. */
+  marks: string[];
+  /** It uses a database on this Mac, which every copy of the project then shares. */
+  sharesDatabase: boolean;
+}
+
+/** The app of a place: how it starts, and what it shows. */
 export interface PreviewState {
-  /** `none`: the project has no command for it. */
-  state: 'none' | 'off' | 'starting' | 'running' | 'ended';
+  /** `none`: the project has no command for it. `reading`: Claude looks how it starts. `found`: a command waits for Start. */
+  state: 'none' | 'reading' | 'found' | 'off' | 'starting' | 'running' | 'ended';
   command: string | null;
+  /** The page it is waited for; null for the first address that the command prints. */
+  address: string | null;
   /** Where it is shown now. */
   url: string | null;
   /** The end of what the command printed. */
   output: string;
+  /** What is wrong, or why there is nothing to start. */
+  said: string | null;
+  /** The command, while it is not saved. */
+  suggested: Suggested | null;
+  /** The project has a command that is saved. */
+  saved: boolean;
+  /** What leads to a database that is not on this Mac, without the owner's word yet. */
+  elsewhere: Elsewhere[];
+  /** Another preview that has its port, in a sentence. */
+  inTheWay: string | null;
+  /** The error that its page answers with. */
+  status: number | null;
+  /** Its page answered without an error since it was started. */
+  answered: boolean;
 }
 
 export interface Rect {
@@ -252,7 +283,17 @@ export interface DeskCalls {
   closeTerminal(id: number): void;
 
   preview(place: Place): PreviewState;
-  startPreview(place: Place): void;
+  /** Claude reads the project, and suggests a command. After a start that failed it is told of that. */
+  setUpPreview(place: Place): void;
+  /** Another command to start, by the owner. It is saved when its page is there. */
+  changePreview(place: Place, o: { command: string; address: string | null }): void;
+  /** `command`: the one that is shown; another one is not started. `anyway`: the ids of `elsewhere` that the owner saw. `instead`: ends the preview that has the port. */
+  startPreview(place: Place, o: { command: string; anyway?: string[]; instead?: boolean }): void;
+  /** Saves the command although its page answers with an error. */
+  keepPreview(place: Place): void;
+  /** Back to the saved command, or to none. */
+  dropPreview(place: Place): void;
+  /** Ends the app, or Claude's reading. */
   stopPreview(place: Place): void;
   /** Puts the page of a place there in the window; null takes it away. */
   showPreview(place: Place, at: Rect | null): void;
@@ -270,7 +311,7 @@ export const CALLS = [
   ...(['folder', 'watch', 'list', 'read', 'write', 'rename', 'trash', 'showInFinder', 'allFiles', 'search'] as const),
   ...(['changes', 'pair', 'delivery', 'pullRequest', 'openPullRequest', 'mergeIntoMain'] as const),
   ...(['terminals', 'openTerminal', 'terminalOutput', 'typeTerminal', 'sizeTerminal', 'closeTerminal'] as const),
-  ...(['preview', 'startPreview', 'stopPreview', 'showPreview', 'reloadPreview', 'goPreview', 'previewPicture'] as const),
+  ...(['preview', 'setUpPreview', 'changePreview', 'startPreview', 'keepPreview', 'dropPreview', 'stopPreview', 'showPreview', 'reloadPreview', 'goPreview', 'previewPicture'] as const),
 ] satisfies (keyof DeskCalls)[];
 
 /** Fails to compile when a call is left out of the list above. */
