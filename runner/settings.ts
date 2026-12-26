@@ -2,7 +2,7 @@
 // them the menu bar app's window, go through here: a change names settings the runner knows, of
 // accounts and repositories that are there, and the whole config is checked before it is written.
 import { isDeepStrictEqual } from 'node:util';
-import { PERMISSION_MODES, checkConfig, configPath, defaultConfig, expandHome, loadConfig, type RunnerConfig } from './config.ts';
+import { PERMISSION_MODES, checkConfig, configPath, defaultConfig, expandHome, loadConfig, type RepoConfig, type RunnerConfig } from './config.ts';
 import { serversSeen } from './servers.ts';
 import { isFresh, type RunnerStatus } from './status.ts';
 import { deliveryOf } from './worktree.ts';
@@ -149,6 +149,21 @@ export function withoutRepo(config: RunnerConfig, project: string, status: Runne
   }
   const copy = structuredClone(config);
   delete copy.repos[project];
+  return copy;
+}
+
+/**
+ * `config` with the repository. Of a project that is there, the other settings stay, and what `repo`
+ * says is new. `at`: its place in the list; left out, where it is, or at the end.
+ */
+export function withRepo(config: RunnerConfig, project: string, repo: RepoConfig, at?: number): RunnerConfig {
+  const copy = structuredClone(config);
+  const all = Object.entries(copy.repos);
+  const was = all.findIndex(([name]) => name === project);
+  const entry: [string, RepoConfig] = [project, { ...(was < 0 ? {} : all[was][1]), ...repo }];
+  if (was >= 0) all.splice(was, 1);
+  all.splice(at ?? (was < 0 ? all.length : was), 0, entry);
+  copy.repos = Object.fromEntries(all);
   return copy;
 }
 

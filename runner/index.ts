@@ -6,15 +6,20 @@ import { basename, join, resolve } from 'node:path';
 import { login, tokenSource } from './auth.ts';
 import { createChats } from './chat/chats.ts';
 import { ServerError, createClient } from './client.ts';
+import { cloneInto } from './clone.ts';
 import { configPath, expandHome, loadConfig, plandeskHome, runnerId, saveConfig, watchConfig, type RunnerConfig } from './config.ts';
 import { doctor } from './doctor.ts';
+import { account, find, repositories } from './github.ts';
+import { startedByAgent } from './guard.ts';
 import { install, uninstall } from './launchd.ts';
 import { runnerAnswers, socketPath, startLocalApi, type LocalApi } from './local/server.ts';
 import { createRunner } from './loop.ts';
-import { change, patchFor, shownSettings, withoutRepo } from './settings.ts';
+import { repairCopies } from './oldCopies.ts';
+import { notePlace, readPlaces } from './places.ts';
+import { change, patchFor, shownSettings, withoutRepo, withRepo } from './settings.ts';
 import { clearStatus, isFresh, readStatus, writeStatus, type RunnerStatus } from './status.ts';
-import { makeProject, newProjectProblem, suggestNames } from './projects.ts';
-import { deliveryOf, git } from './worktree.ts';
+import { makeProject, newProjectProblem, PROJECT_NAME, suggestNames } from './projects.ts';
+import { deliveryOf, fetchUrl, git, nameOnGitHub, repoIsThere } from './worktree.ts';
 
 const USAGE = `Usage: npm run runner -- <command>
 
@@ -25,6 +30,12 @@ const USAGE = `Usage: npm run runner -- <command>
                    Make a new project in a new or empty folder (git, README.md, PROMPT.md, a first commit) and serve it.
   names --description <file>
                    Names for a new project, suggested by the default account's Claude from its description (JSON).
+  github [--repositories | --find <name>]
+                   Who is signed in to GitHub (gh), and the repositories there, all or those called <name> (JSON).
+  clone <owner/name> <folder> [--project <name>]
+                   Clone a repository from GitHub and serve it, or bring a project back whose folder is gone.
+  locate <project> <folder> [--anyway]
+                   Say where a project's folder is now. One of another repository on GitHub needs --anyway.
   remove <project> Stop serving a repository. Its folder, its branches and its worktrees stay.
   config           The settings in use, as JSON: what the config file says, and the default for the rest.
   set <key> <value>  Change a setting. "set <key> --default" puts it back; "set --json <patch>" changes several at once.
@@ -183,13 +194,17 @@ async function run(): Promise<number> {
   }
 }
 
-async function add(args: string[]): Promise<number> {
-  if (args.length !== 1) throw new WrongUse();
-  const given = resolve(expandHome(args[0]));
-  const root = await git(given, ['rev-parse', '--show-toplevel']).catch(() => {
+/** The repository a folder is in. */
+async function rootOf(folder: string): Promise<string> {
+  const given = resolve(expandHome(folder));
+  return git(given, ['rev-parse', '--show-toplevel']).catch(() => {
     throw new Fail(`${given} is not inside a git repository.`);
   });
-  return serve(root);
+}
+
+async function add(args: string[]): Promise<number> {
+  if (args.length !== 1) throw new WrongUse();
+  return serve(await rootOf(args[0]));
 }
 
 /** Refuses a project name the config has for another folder. */
@@ -212,8 +227,8 @@ async function serve(root: string): Promise<number> {
     say(`"${name}" is already in the config (${there.path}).`);
     return 0;
   }
-  config.repos[name] = { path: root };
-  saveConfig(home, config);
+  saveConfig(home, withRepo(config, name, { path: root }));
+  notePlace(home, name, { path: root, github: nameOnGitHub((await fetchUrl(root)) ?? '') });
   const deliver = await deliveryOf(root);
   say(`Added "${name}" (${root}).`);
   say(deliver === 'pr' ? 'Its work is handed in as a pull request on GitHub.' : 'Its work stays on a branch here: nothing is pushed.');
@@ -235,6 +250,79 @@ async function newProject(args: string[]): Promise<number> {
   await makeProject(folder, description);
   say(`Created ${folder}: a git repository on main with README.md${description.trim() ? ' and PROMPT.md' : ''} in its first commit.`);
   return serve(real(folder));
+}
+
+/** `github`: who is signed in to GitHub, and the repositories there, as JSON. */
+async function gitHub(args: string[]): Promise<number> {
+  const [what, name] = args;
+  if (args.length && !(what === '--repositories' && args.length === 1) && !(what === '--find' && args.length === 2)) throw new WrongUse();
+  const who = await account();
+  // Without a sign-in there is nothing to ask for: the answer says what to do.
+  const found = !who.ok || !what ? undefined : what === '--find' ? await find(name) : await repositories();
+  say(JSON.stringify({ account: who, repositories: found }));
+  return 0;
+}
+
+/** `clone <owner/name> <folder> [--project <name>]`: a repository from GitHub, served under its folder's name or as the project it was. */
+async function clone(args: string[]): Promise<number> {
+  const at = args.indexOf('--project');
+  const rest = at === -1 ? args : args.filter((_, i) => i !== at && i !== at + 1);
+  if (rest.length !== 2 || (at !== -1 && !args[at + 1])) throw new WrongUse();
+  const [repository] = rest;
+  const target = resolve(expandHome(rest[1]));
+  const project = at === -1 ? basename(target) : args[at + 1];
+  const home = plandeskHome();
+  let cloned = false;
+  const check = () => {
+    if (at === -1 && !PROJECT_NAME.test(project)) throw new Fail(`"${project}" cannot be a project's name: use letters, digits, dots, dashes or underscores (100 at most), starting with a letter or digit.`);
+    if (at === -1) return checkFree(home, project, target);
+    const there = loadConfig(home).repos[project];
+    const path = there && expandHome(there.path);
+    // The second time, what is at `target` is the clone.
+    if (path && repoIsThere(path) && !(cloned && resolve(path) === target)) throw new Fail(`${project} is on this Mac already (${there!.path}).`);
+  };
+  check();
+  const stop = new AbortController();
+  const onSignal = () => stop.abort();
+  process.once('SIGTERM', onSignal);
+  process.once('SIGINT', onSignal);
+  await cloneInto({ repository, target, signal: stop.signal });
+  cloned = true;
+  // A clone takes its time, and the settings may be others by now.
+  check();
+  const config = loadConfig(home);
+  const there = config.repos[project];
+  // Written by hand, a path may begin with ~: when it is the same place, it stays as it is.
+  const path = there && resolve(expandHome(there.path)) === target ? there.path : real(target);
+  saveConfig(home, withRepo(config, project, { path }));
+  notePlace(home, project, { path: real(target), github: nameOnGitHub((await fetchUrl(target)) ?? '') ?? repository });
+  say(JSON.stringify({ project, path: real(target) }));
+  return 0;
+}
+
+/** `locate <project> <folder> [--anyway]`: the project's folder is there now. */
+async function locate(args: string[]): Promise<number> {
+  const rest = args.filter((a) => a !== '--anyway');
+  if (rest.length !== 2) throw new WrongUse();
+  const [project] = rest;
+  const home = plandeskHome();
+  const root = await rootOf(rest[1]);
+  const config = loadConfig(home);
+  const other = Object.entries(config.repos).find(([name, repo]) => name !== project && real(expandHome(repo.path)) === real(root));
+  if (other) throw new Fail(`${root} is the folder of "${other[0]}" already.`);
+  const github = nameOnGitHub((await fetchUrl(root)) ?? '');
+  const was = readPlaces(home)[project]?.github;
+  if (was && was.toLowerCase() !== github?.toLowerCase() && !args.includes('--anyway')) {
+    say(JSON.stringify({ other: { folder: github, project: was } }));
+    return 0;
+  }
+  // First the agents' copies: the runner takes up the new path as soon as it is saved.
+  await repairCopies(home, project, root);
+  saveConfig(home, withRepo(config, project, { path: root }));
+  notePlace(home, project, { path: root, github });
+  if (basename(root) !== project) say(`The folder is called "${basename(root)}", and the project stays "${project}". An agent you start in it by hand goes by the folder's name, and would make a project of its own.`);
+  say(JSON.stringify({ project, path: root }));
+  return 0;
 }
 
 /** `names --description <file>`: names for a new project, from the default account's Claude, as JSON. */
@@ -414,6 +502,11 @@ async function main(argv: string[]): Promise<number> {
     if (command === 'add') return await add(args);
     if (command === 'new') return await newProject(args);
     if (command === 'names') return await names(args);
+    if (command === 'github' || command === 'clone' || command === 'locate') {
+      // Not on the runner's socket, not among Plan desk's tools, and not for an agent's shell: what is on GitHub and on this Mac is the owner's to say.
+      if (startedByAgent()) throw new Fail('Only you can do this, in Plan desk.');
+      return await { github: gitHub, clone, locate }[command](args);
+    }
     if (command === 'remove') return remove(args);
     if (command === 'config') return await settings(args);
     if (command === 'set') return set(args);

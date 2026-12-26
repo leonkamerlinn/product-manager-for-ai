@@ -198,6 +198,9 @@ export function ensureGuardHooks(home: string): string {
   return dir;
 }
 
+/** Is this environment one that the runner gave an agent? What only the owner may do looks for it. */
+export const startedByAgent = (env: NodeJS.ProcessEnv = process.env): boolean => !!env.PLANDESK_HOOKS || !!env.PLANDESK_CHAT;
+
 /**
  * What a run's environment adds: git's hooks folder set to the runner's (after any settings the
  * environment already gives this way), and what the hooks need to know.
