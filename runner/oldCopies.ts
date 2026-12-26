@@ -2,7 +2,8 @@
 // again to the same place, an old copy and a new one can share one record in the new repository,
 // and a commit made in the old copy lands on the new one's branch. So before a copy is used or
 // made, the runner looks whether the one that is there belongs to the repository that is there now.
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { withRepoLock } from './lock.ts';
 import { branchNote, copiesOf, git } from './worktree.ts';
@@ -42,7 +43,10 @@ const names = (record: string, copy: string) => {
 async function look(repoPath: string, copy: string): Promise<{ state: CopyState; record: string | null }> {
   // Also when there is no copy: a repository that is not there says nothing about one.
   const records = join(await git(repoPath, ['rev-parse', '--path-format=absolute', '--git-common-dir']), 'worktrees');
-  if (!existsSync(join(copy, '.git'))) return { state: 'none', record: null };
+  const pointer = lstatSync(join(copy, '.git'), { throwIfNoEntry: false });
+  if (!pointer) return { state: 'none', record: null };
+  // Git writes a plain file there. An agent can put anything in its place, a link to a file of the owner's too.
+  if (!pointer.isFile()) return { state: 'foreign', record: null };
   const named = read(join(copy, '.git'))?.match(/^gitdir: (.+)$/m)?.[1];
   const holder = named === undefined ? null : resolve(copy, named);
   if (holder && names(holder, copy)) return { state: real(dirname(holder)) === real(records) ? 'ours' : 'foreign', record: null };
@@ -52,8 +56,12 @@ async function look(repoPath: string, copy: string): Promise<{ state: CopyState;
 
 export const copyState = async (repoPath: string, copy: string): Promise<CopyState> => (await look(repoPath, copy)).state;
 
-/** As `git worktree repair` does it, for this copy only. */
-const repair = (copy: string, record: string) => writeFileSync(join(copy, '.git'), `gitdir: ${record}\n`);
+/** As `git worktree repair` does it, for this copy only. Moved into place: a link that is there by now is replaced, not followed. */
+function repair(copy: string, record: string): void {
+  const aside = join(copy, `.git-${randomUUID()}`);
+  writeFileSync(aside, `gitdir: ${record}\n`, { flag: 'wx' });
+  renameSync(aside, join(copy, '.git'));
+}
 
 /**
  * Makes sure that a copy which is there is the repository's own. One of a repository that was only
@@ -83,9 +91,12 @@ export async function repairCopies(home: string, project: string, repoPath: stri
   const copies = copiesOf(home, project);
   if (!existsSync(copies)) return;
   await withRepoLock(home, repoPath, async () => {
-    for (const name of readdirSync(copies)) {
-      const { state, record } = await look(repoPath, join(copies, name));
-      if (state === 'moved') repair(join(copies, name), record!);
+    for (const entry of readdirSync(copies, { withFileTypes: true })) {
+      // The runner's notes of the branches are beside them.
+      if (!entry.isDirectory()) continue;
+      const copy = join(copies, entry.name);
+      const { state, record } = await look(repoPath, copy);
+      if (state === 'moved') repair(copy, record!);
     }
   });
 }

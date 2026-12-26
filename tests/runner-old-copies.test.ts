@@ -2,7 +2,7 @@
 // touch the new one, and nothing that was only in them is lost or believed to be there.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { copyState, repairCopies, settleCopy } from '../runner/oldCopies.ts';
 import { ensureWorktree, WorkGone, worktreePath } from '../runner/worktree.ts';
@@ -87,6 +87,29 @@ test('a repository that was only moved keeps its copies', async () => {
   assert.equal(await copyState(moved, other.path), 'moved');
   await repairCopies(home, 'alpha', moved);
   assert.equal(sh(other.path, 'rev-parse', '--abbrev-ref', 'HEAD'), 'pm/6-other');
+});
+
+test('a copy whose .git an agent made into a link or a folder is set aside, and what it leads to is not written', async () => {
+  const { repo } = makeRepoWithRemote();
+  const home = tmp('home');
+  const mine = join(tmp('mine'), 'settings');
+  writeFileSync(mine, 'the owner’s\n');
+  const { path } = await ask(home, repo);
+  const moved = join(tmp('elsewhere'), 'alpha');
+  renameSync(repo, moved);
+  rmSync(join(path, '.git'));
+  symlinkSync(mine, join(path, '.git'));
+  assert.equal(await copyState(moved, path), 'foreign');
+  await repairCopies(home, 'alpha', moved);
+  assert.ok((await ask(home, moved)).setAside);
+  assert.equal(readFileSync(mine, 'utf8'), 'the owner’s\n');
+
+  rmSync(join(path, '.git'));
+  symlinkSync(join(home, 'nowhere'), join(path, '.git'));
+  assert.equal(await copyState(moved, path), 'foreign', 'a link that leads nowhere');
+  unlinkSync(join(path, '.git'));
+  mkdirSync(join(path, '.git'));
+  assert.equal(await copyState(moved, path), 'foreign');
 });
 
 test('a copy that another repository still has is not taken from it', async () => {
