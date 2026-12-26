@@ -14,6 +14,14 @@ export function setShare(value: number): void {
   share.set(Math.min(0.75, Math.max(0.25, value)));
   remember('share', String(share.get()));
 }
+/** The width of the list on the left, in pixels. */
+export const LIST = { usual: 252, least: 200, most: 480 };
+const listWidth = (value: number) => Math.round(Math.min(LIST.most, Math.max(LIST.least, value)));
+export const list = store(listWidth(Number(remembered('list')) || LIST.usual));
+export function setList(value: number): void {
+  list.set(listWidth(value));
+  remember('list', String(list.get()));
+}
 
 /** The folder of the code that is shown, for a link that names a file by its whole path. */
 export const root = store<string | null>(null);

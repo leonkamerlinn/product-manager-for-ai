@@ -572,6 +572,56 @@ test('a project’s tasks take the whole column, and a plan keeps a width that r
   await page.evaluate((was) => document.querySelector<HTMLElement>('#app')!.style.setProperty('--share', was), share);
 });
 
+test('the list is as wide as the owner makes it, on every page and the next time too', async () => {
+  const edge = page.getByRole('separator', { name: 'Width of the list' });
+  const width = () => page.locator('#left').evaluate((el) => Math.round(el.getBoundingClientRect().width));
+  const beside = () => page.locator('#mid').evaluate((el) => Math.round(el.getBoundingClientRect().left));
+  /** Takes the edge and lets go of it further on. */
+  const drag = async (by: number) => {
+    const box = (await edge.boundingBox())!;
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + by / 2, y);
+    await page.mouse.move(x + by, y);
+    await page.mouse.up();
+  };
+  await go('#/p/shop');
+  const usual = await width();
+
+  await drag(100);
+  assert.equal(await width(), usual + 100);
+  assert.equal(await beside(), usual + 100, 'the page begins where the list ends');
+  // The mouse moves on without the button: nothing follows it.
+  await page.mouse.move(700, 400);
+  assert.equal(await width(), usual + 100);
+
+  await app.evaluate(({ BrowserWindow }) => new Promise<void>((done) => {
+    const page = BrowserWindow.getAllWindows()[0].webContents;
+    page.once('did-finish-load', () => done());
+    page.reload();
+  }));
+  await edge.waitFor();
+  assert.equal(await width(), usual + 100, 'after the page is loaded again');
+  await go('#/settings');
+  await page.locator('#app.solo').waitFor();
+  assert.equal(await width(), usual + 100, 'on a page without the code beside it');
+
+  // It never goes away, and never takes the room of the rest.
+  await drag(-1000);
+  const least = await width();
+  assert.ok(least >= 180 && least < usual, `the least: ${least}`);
+  await drag(1000);
+  const most = await width();
+  assert.ok(most > usual + 100 && most <= 500, `the most: ${most}`);
+
+  await edge.focus();
+  await page.keyboard.press('ArrowLeft');
+  assert.ok((await width()) < most, 'the arrow keys move it');
+  await edge.dblclick();
+  assert.equal(await width(), usual, 'a double click puts it back');
+});
+
 test('loading the page again leaves nothing open at Plan desk', async () => {
   for (let i = 0; i < 8; i++) {
     await app.evaluate(({ BrowserWindow }) => new Promise<void>((done) => {

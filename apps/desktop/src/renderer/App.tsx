@@ -15,7 +15,7 @@ import { placeOf, to, useRoute, type Route } from './route.ts';
 import { Settings } from './Settings.tsx';
 import { Sidebar } from './Sidebar.tsx';
 import { RunsPane, TaskPane, WebPane } from './TaskPane.tsx';
-import { drawer, elsewhere, look, quickOpen, root, searching, setShare, share, tab, turnTo, wide } from './view.ts';
+import { drawer, elsewhere, LIST, list, look, quickOpen, root, searching, setList, setShare, share, tab, turnTo, wide } from './view.ts';
 
 /** Pages that take the whole room beside the list. */
 const alone = (route: Route) => ['settings', 'runs', 'new-project'].includes(route.page);
@@ -24,6 +24,7 @@ const fromDesk = (route: Route) => ['task', 'edit', 'project', 'new-task'].inclu
 
 function Note() {
   const now = said.use();
+  const left = list.use();
   useEffect(() => {
     if (!now || now.wrong) return;
     const timer = setTimeout(() => said.set((s) => (s === now ? null : s)), 6000);
@@ -31,7 +32,7 @@ function Note() {
   }, [now]);
   if (!now) return null;
   return (
-    <div className={now.wrong ? 'said wrong' : 'said'} role={now.wrong ? 'alert' : 'status'}>
+    <div className={now.wrong ? 'said wrong' : 'said'} role={now.wrong ? 'alert' : 'status'} style={{ '--list': `${left}px` } as React.CSSProperties}>
       <p>{now.text}</p>
       <button type="button" className="icon" aria-label="Close" onClick={() => said.set(null)}>
         <Icon name="close" />
@@ -40,29 +41,40 @@ function Note() {
   );
 }
 
-function Divider() {
-  const now = share.use();
+/** The line between two columns: it is dragged, moved with the arrow keys, and put back with a double click. */
+function Line({ id, label, now, least, most, usual, step, set, at }: {
+  id: string;
+  label: string;
+  now: number;
+  least: number;
+  most: number;
+  usual: number;
+  step: number;
+  set: (value: number) => void;
+  /** What the mouse means there: `x` is counted from the window's left side. */
+  at: (x: number, room: number) => number;
+}) {
   return (
     <div
-      id="divider"
+      id={id}
+      className="line"
       role="separator"
       aria-orientation="vertical"
-      aria-label="Width of the conversation"
-      aria-valuenow={Math.round(now * 100)}
-      aria-valuemin={25}
-      aria-valuemax={75}
+      aria-label={label}
+      aria-valuenow={Math.round(now)}
+      aria-valuemin={least}
+      aria-valuemax={most}
       tabIndex={0}
       onKeyDown={(e) => {
-        if (e.key === 'ArrowLeft') setShare(now - 0.02);
-        if (e.key === 'ArrowRight') setShare(now + 0.02);
+        if (e.key === 'ArrowLeft') set(now - step);
+        if (e.key === 'ArrowRight') set(now + step);
       }}
-      onDoubleClick={() => setShare(0.47)}
+      onDoubleClick={() => set(usual)}
       onPointerDown={(e) => {
         const bar = e.currentTarget;
         const room = bar.parentElement!.getBoundingClientRect();
-        const left = document.getElementById('left')!.getBoundingClientRect().width;
         bar.setPointerCapture(e.pointerId);
-        const move = (m: PointerEvent) => setShare((m.clientX - room.left - left) / (room.width - left));
+        const move = (m: PointerEvent) => set(at(m.clientX - room.left, room.width));
         const end = () => {
           bar.removeEventListener('pointermove', move);
           bar.removeEventListener('pointerup', end);
@@ -82,6 +94,7 @@ export function App() {
   const full = wide.use();
   const open = drawer.use();
   const part = share.use();
+  const left = list.use();
   const quick = quickOpen.use();
   const [signedIn, setSignedIn] = useState(true);
   /** A new one after each sign-in: everything asks again. */
@@ -217,7 +230,7 @@ export function App() {
   const solo = alone(route);
   return (
     <ProjectsContext.Provider value={projects}>
-      <div id="app" className={`${full && !solo ? 'wide' : ''} ${solo ? 'solo' : ''} ${open ? 'nav' : ''}`} style={{ '--share': part } as React.CSSProperties}>
+      <div id="app" className={`${full && !solo ? 'wide' : ''} ${solo ? 'solo' : ''} ${open ? 'nav' : ''}`} style={{ '--share': part, '--list': `${left}px` } as React.CSSProperties}>
         <Guarded name="The list">
           <Sidebar key={session} route={route} projects={projects} problem={signedIn ? error : null} />
         </Guarded>
@@ -251,7 +264,8 @@ export function App() {
             )}
           </Guarded>
         </main>
-        {!solo && <Divider />}
+        <Line id="edge" label="Width of the list" now={left} least={LIST.least} most={LIST.most} usual={LIST.usual} step={16} set={setList} at={(x) => x} />
+        {!solo && <Line id="divider" label="Width of the conversation" now={part * 100} least={25} most={75} usual={47} step={2} set={(v) => setShare(v / 100)} at={(x, room) => ((x - left) / (room - left)) * 100} />}
         {!solo && <RightPane asked={place} onFolder={setFolder} />}
       </div>
       {quick && folder && <QuickOpen place={folder} onClose={() => quickOpen.set(false)} />}
