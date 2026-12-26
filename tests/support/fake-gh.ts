@@ -32,6 +32,8 @@ export interface FakeGh {
   organizations(names: string[]): void;
   /** A clone gets half of the files and then waits (`slow`), or ends with these words (`breaks`); null: as usual. */
   clones(how: 'slow' | { breaks: string } | null): void;
+  /** A push over `ssh` ends with these words; null: as usual. */
+  pushes(breaks: string | null): void;
   calls(): string[][];
 }
 
@@ -42,10 +44,10 @@ export function fakeGh(dir: string): FakeGh {
   const log = join(dir, 'gh-calls.jsonl');
   writeFileSync(command, `#!/bin/sh\nFAKE_GH_DIR='${dir}' exec "${process.execPath}" --disable-warning=ExperimentalWarning "${SELF}" "$@"\n`);
   chmodSync(command, 0o755);
-  writeFileSync(states, '{}');
+  if (!existsSync(states)) writeFileSync(states, '{}');
   const ssh = join(dir, 'ssh');
   // ssh <host> "git-upload-pack 'someone/alpha.git'"
-  writeFileSync(ssh, `#!/bin/sh\ncd '${join(dir, 'repos')}' && eval "exec $2"\n`);
+  writeFileSync(ssh, `#!/bin/sh\ncd '${join(dir, 'repos')}' || exit 1\ncase "$2" in git-receive-pack*) [ -f ../push-breaks ] && { cat ../push-breaks >&2; exit 1; } ;; esac\neval "exec $2"\n`);
   chmodSync(ssh, 0o755);
   mkdirSync(join(dir, 'repos'), { recursive: true });
   const flag = (name: string, on: boolean) => (on ? writeFileSync(join(dir, name), '') : rmSync(join(dir, name), { force: true }));
@@ -76,6 +78,10 @@ export function fakeGh(dir: string): FakeGh {
       flag('gh-slow', how === 'slow');
       if (how && how !== 'slow') writeFileSync(join(dir, 'gh-breaks'), how.breaks);
       else flag('gh-breaks', false);
+    },
+    pushes(breaks) {
+      if (breaks === null) flag('push-breaks', false);
+      else writeFileSync(join(dir, 'push-breaks'), `${breaks}\n`);
     },
     calls: () =>
       existsSync(log)
@@ -155,6 +161,20 @@ function main(): number {
   }
   if (args[0] === 'api') return api(dir, args);
   if (args[0] === 'repo' && args[1] === 'clone') return clone(dir, args[2], args[3]);
+  if (args.join(' ') === 'config get git_protocol --host github.com') {
+    console.log('ssh');
+    return 0;
+  }
+  if (args[0] === 'repo' && args[1] === 'create') {
+    const name = args[2];
+    if (reposOf(dir).some((r) => r.name.toLowerCase() === name.toLowerCase())) {
+      console.error('GraphQL: Name already exists on this account (createRepository)');
+      return 1;
+    }
+    fakeGh(dir).repository(name, { private: args.includes('--private'), pushed_at: null });
+    console.log(`https://github.com/${name}`);
+    return 0;
+  }
   if (args[0] === 'auth' && args[1] === 'status') {
     if (signedOut) {
       console.error('You are not logged into any GitHub hosts. To log in, run: gh auth login');

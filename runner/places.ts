@@ -10,9 +10,13 @@ export interface Place {
   path: string;
   /** `owner/name`; null when its remote is not on GitHub, or it has none. */
   github: string | null;
+  /** A repository that was made for it there and has nothing yet: the push to it failed (publish.ts). */
+  created?: string;
 }
 
 const fileOf = (home: string) => join(home, 'places.json');
+
+const placeOf = (path: string, github: string | null, created: unknown): Place => ({ path, github, ...(typeof created === 'string' && { created }) });
 
 /** By project. A file that is missing or broken reads as none. */
 export function readPlaces(home: string): Record<string, Place> {
@@ -24,7 +28,7 @@ export function readPlaces(home: string): Record<string, Place> {
   }
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
   return Object.fromEntries(
-    Object.entries(raw as Record<string, Partial<Place> | null>).flatMap(([name, p]) => (typeof p?.path === 'string' ? [[name, { path: p.path, github: typeof p.github === 'string' ? p.github : null }]] : [])),
+    Object.entries(raw as Record<string, Partial<Place> | null>).flatMap(([name, p]) => (typeof p?.path === 'string' ? [[name, placeOf(p.path, typeof p.github === 'string' ? p.github : null, p.created)]] : [])),
   );
 }
 
@@ -35,10 +39,12 @@ function write(home: string, places: Record<string, Place>): void {
   renameSync(aside, fileOf(home));
 }
 
-export function notePlace(home: string, project: string, place: Place): void {
+/** Notes where a project is. What was `created` for it stays noted until the project is on GitHub. */
+export function notePlace(home: string, project: string, { path, github, created }: Place): void {
   const places = readPlaces(home);
   const was = places[project];
-  if (was?.path === place.path && was.github === place.github) return;
+  const place = placeOf(path, github, github ? undefined : (created ?? was?.created));
+  if (was?.path === path && was.github === github && was.created === place.created) return;
   write(home, { ...places, [project]: place });
 }
 

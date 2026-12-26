@@ -35,6 +35,12 @@ export function namesSecretFile(text: string): boolean {
   return SECRET_FILE.test(t) || ENV_DUMP.test(t);
 }
 
+/** An example of an env file: it is there to be read, and holds no secret. */
+const ENV_EXAMPLE = /(^|\/)\.env\.(?:example|sample|template|dist)$/i;
+
+/** Of a repository's files, those whose names say that secrets are in them. */
+export const secretPaths = (files: string[]): string[] => files.filter((f) => SECRET_FILE.test(`/${f.replace(ENV_EXAMPLE, '$1example')}`));
+
 /**
  * Some output names a secret file anywhere (grep's `path:line:` and `path-line-`, a listing, a
  * diff header): its contents may be in it, so none of it is shown. As much is read as an entry keeps.

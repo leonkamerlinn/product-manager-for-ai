@@ -16,6 +16,7 @@ import { runnerAnswers, socketPath, startLocalApi, type LocalApi } from './local
 import { createRunner } from './loop.ts';
 import { repairCopies } from './oldCopies.ts';
 import { notePlace, readPlaces } from './places.ts';
+import { lookBeforePublish, publish } from './publish.ts';
 import { change, patchFor, shownSettings, withoutRepo, withRepo } from './settings.ts';
 import { clearStatus, isFresh, readStatus, writeStatus, type RunnerStatus } from './status.ts';
 import { makeProject, newProjectProblem, PROJECT_NAME, suggestNames } from './projects.ts';
@@ -36,6 +37,8 @@ const USAGE = `Usage: npm run runner -- <command>
                    Clone a repository from GitHub and serve it, or bring a project back whose folder is gone.
   locate <project> <folder> [--anyway]
                    Say where a project's folder is now. One of another repository on GitHub needs --anyway.
+  publish <project> (--look | --owner <owner>)
+                   Publish a project without a remote to a new, private repository on GitHub. --look: what that would publish.
   remove <project> Stop serving a repository. Its folder, its branches and its worktrees stay.
   config           The settings in use, as JSON: what the config file says, and the default for the rest.
   set <key> <value>  Change a setting. "set <key> --default" puts it back; "set --json <patch>" changes several at once.
@@ -325,6 +328,18 @@ async function locate(args: string[]): Promise<number> {
   return 0;
 }
 
+/** `publish <project> (--look | --owner <owner>)`: to a new, private repository on GitHub. */
+async function toGitHub(args: string[]): Promise<number> {
+  const [project, what, owner] = args;
+  if (!(what === '--look' && args.length === 2) && !(what === '--owner' && args.length === 3)) throw new WrongUse();
+  const home = plandeskHome();
+  const repo = loadConfig(home).repos[project];
+  if (!repo) throw new Fail(`No project "${project}" is on this Mac.`);
+  const o = { home, project, path: expandHome(repo.path) };
+  say(JSON.stringify(what === '--look' ? await lookBeforePublish(o) : await publish({ ...o, owner })));
+  return 0;
+}
+
 /** `names --description <file>`: names for a new project, from the default account's Claude, as JSON. */
 async function names(args: string[]): Promise<number> {
   if (args.length !== 2 || args[0] !== '--description') throw new WrongUse();
@@ -502,10 +517,10 @@ async function main(argv: string[]): Promise<number> {
     if (command === 'add') return await add(args);
     if (command === 'new') return await newProject(args);
     if (command === 'names') return await names(args);
-    if (command === 'github' || command === 'clone' || command === 'locate') {
+    if (command === 'github' || command === 'clone' || command === 'locate' || command === 'publish') {
       // Not on the runner's socket, not among Plan desk's tools, and not for an agent's shell: what is on GitHub and on this Mac is the owner's to say.
       if (startedByAgent()) throw new Fail('Only you can do this, in Plan desk.');
-      return await { github: gitHub, clone, locate }[command](args);
+      return await { github: gitHub, clone, locate, publish: toGitHub }[command](args);
     }
     if (command === 'remove') return remove(args);
     if (command === 'config') return await settings(args);
