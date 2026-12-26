@@ -435,7 +435,9 @@ test('what the owner should look at in a command', () => {
   assert.deepEqual(marksOf('curl https://example.com/x'), ['It names an address that is not on this Mac: example.com.']);
   assert.deepEqual(marksOf('sudo npm i; rm -rf dist && dropdb shop'), ['It uses sudo.', 'It deletes files (rm).', 'It deletes a database.']);
   assert.deepEqual(marksOf('npx concurrently "rm -rf x"'), ['It deletes files (rm).']);
-  for (const fine of ['npm run dev', 'docker run --rm shop', 'export A=http://localhost:3000 B=postgres://u@127.0.0.1/x; npm run confirm', 'HOST=http://[::1]:3 npm run farm', 'echo pseudo']) assert.deepEqual(marksOf(fine), [], fine);
+  assert.deepEqual(marksOf('curl http://[2001:db8::1]:8080/x'), ['It names an address that is not on this Mac: [2001:db8::1].']);
+  assert.deepEqual(marksOf('/usr/bin/sudo -n true; /bin/rm -r x'), ['It uses sudo.', 'It deletes files (rm).']);
+  for (const fine of ['npm run dev', 'docker run --rm shop', 'export A=http://localhost:3000 B=postgres://u@127.0.0.1/x; npm run confirm', 'HOST=http://[::1]:3 npm run farm', 'x --host http://[::]:3', 'cat /srv/rm x', 'echo pseudo']) assert.deepEqual(marksOf(fine), [], fine);
 });
 
 const server = createServer().listen(0, '127.0.0.1');

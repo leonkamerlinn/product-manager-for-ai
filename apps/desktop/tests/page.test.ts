@@ -96,7 +96,9 @@ test('who has a port is named', async () => {
   const who = await whoHas(mine);
   assert.ok(who);
   // Where lsof is not there, only that somebody has it.
-  if (who.pid !== null) assert.deepEqual([who.pid, /node/i.test(who.name)], [process.pid, true]);
+  if (who.pid !== null) assert.equal(who.pid, process.pid);
+  // On Linux node calls its own process after its thread, `MainThread`. Preview is for the Mac.
+  if (process.platform === 'darwin') assert.match(who.name, /node/i);
   const six = await serve(() => {}, 0, '::1').catch(() => null);
   if (six) assert.ok(await whoHas(six));
   assert.equal(await whoHas(await free()), null);

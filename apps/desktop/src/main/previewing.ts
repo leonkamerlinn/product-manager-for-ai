@@ -64,8 +64,9 @@ export function allowedIn(file: string): Allowed {
   };
 }
 
-const HERE = /^(?:localhost|.+\.localhost|127(?:\.\d+){3}|\[.*\]|0\.0\.0\.0|host\.docker\.internal|)$/i;
-const WORD = String.raw`(?:^|[\s;&|("'\`])`;
+const HERE = /^(?:localhost|.+\.localhost|127(?:\.\d+){3}|\[::1?\]|0\.0\.0\.0|host\.docker\.internal|)$/i;
+/** The start of a command's name, with or without its folder. */
+const WORD = String.raw`(?:^|[\s;&|("'\`])(?:/(?:usr/(?:local/)?)?bin/)?`;
 
 /** What the owner should look at in a command before it runs. The rules Claude has are no wall, and this is none either. */
 export function marksOf(command: string): string[] {
