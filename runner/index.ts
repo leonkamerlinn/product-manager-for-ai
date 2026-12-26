@@ -1,6 +1,6 @@
 // The runner's commands: `npm run runner -- <command>`, or `node runner/index.ts <command>`.
 import { spawn } from 'node:child_process';
-import { readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { login, tokenSource } from './auth.ts';
@@ -16,6 +16,7 @@ import { runnerAnswers, socketPath, startLocalApi, type LocalApi } from './local
 import { createRunner } from './loop.ts';
 import { repairCopies } from './oldCopies.ts';
 import { notePlace, readPlaces } from './places.ts';
+import { howItStarts, type Tried } from './preview.ts';
 import { lookBeforePublish, publish } from './publish.ts';
 import { change, patchFor, shownSettings, withoutRepo, withRepo } from './settings.ts';
 import { clearStatus, isFresh, readStatus, writeStatus, type RunnerStatus } from './status.ts';
@@ -39,6 +40,8 @@ const USAGE = `Usage: npm run runner -- <command>
                    Say where a project's folder is now. One of another repository on GitHub needs --anyway.
   publish <project> (--look | --owner <owner> --branch <branch> --head <commit>)
                    Publish a project without a remote to a new, private repository on GitHub. --look: what that would publish.
+  preview-setup <project> <folder> [--tried <file>]
+                   Ask the default account's Claude how the project in <folder> starts (JSON). It only reads. --tried: what did not work.
   remove <project> Stop serving a repository. Its folder, its branches and its worktrees stay.
   config           The settings in use, as JSON: what the config file says, and the default for the rest.
   set <key> <value>  Change a setting. "set <key> --default" puts it back; "set --json <patch>" changes several at once.
@@ -342,6 +345,20 @@ async function toGitHub(args: string[]): Promise<number> {
   return 0;
 }
 
+/** `preview-setup <project> <folder> [--tried <file>]`: the command that starts the project, as the usual account's Claude suggests it, as JSON. */
+async function previewSetup(args: string[]): Promise<number> {
+  const [project, given, flag, file] = args;
+  if (!(args.length === 2 || (args.length === 4 && flag === '--tried'))) throw new WrongUse();
+  const folder = resolve(expandHome(given));
+  if (!existsSync(folder)) throw new Fail(`${folder} is not there.`);
+  const config = loadConfig(plandeskHome());
+  const tried = file ? (JSON.parse(readFileSync(file, 'utf8')) as Tried) : null;
+  const stop = new AbortController();
+  for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => stop.abort());
+  say(JSON.stringify(await howItStarts(config.drivers[config.default_profile], { project, folder, tried, signal: stop.signal })));
+  return 0;
+}
+
 /** `names --description <file>`: names for a new project, from the default account's Claude, as JSON. */
 async function names(args: string[]): Promise<number> {
   if (args.length !== 2 || args[0] !== '--description') throw new WrongUse();
@@ -519,10 +536,10 @@ async function main(argv: string[]): Promise<number> {
     if (command === 'add') return await add(args);
     if (command === 'new') return await newProject(args);
     if (command === 'names') return await names(args);
-    if (command === 'github' || command === 'clone' || command === 'locate' || command === 'publish') {
+    if (command === 'github' || command === 'clone' || command === 'locate' || command === 'publish' || command === 'preview-setup') {
       // Not on the runner's socket, not among Plan desk's tools, and not for an agent's shell: what is on GitHub and on this Mac is the owner's to say.
       if (startedByAgent()) throw new Fail('Only you can do this, in Plan desk.');
-      return await { github: gitHub, clone, locate, publish: toGitHub }[command](args);
+      return await { github: gitHub, clone, locate, publish: toGitHub, 'preview-setup': previewSetup }[command](args);
     }
     if (command === 'remove') return remove(args);
     if (command === 'config') return await settings(args);

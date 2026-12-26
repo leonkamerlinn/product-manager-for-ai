@@ -10,6 +10,9 @@
 //   prUrl           for `work`: the pull request the build is handed in with
 //   ignoreSettings  for `work`: the hooks of `--settings` are not run, as when the CLI finds the file invalid
 //   said            for `names`: the text the model answers with
+// What `preview-setup` asks is answered from the folder FAKE_PREVIEW names, whatever the mode: its
+// answers.json is a list of forms, one for each time it is asked (`{ wait: true }`: never; `{ error }`:
+// it failed; `{ text }`: words instead of the form), and asked.jsonl gets the arguments and the folder.
 // `gone` is a session store that lost everything: a resumed session is not found, a new one works.
 // `nomcp` is a profile whose connection to Plan desk failed: the session starts, and nothing gets done.
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -42,6 +45,19 @@ const say = (event: Record<string, unknown>) => process.stdout.write(JSON.string
 if (args[0] === '--version') {
   console.log('9.9.9 (fake Claude Code)');
   process.exit(0);
+}
+
+if (process.env.FAKE_PREVIEW && args.includes('--json-schema')) {
+  const [asked, answers] = ['asked.jsonl', 'answers.json'].map((f) => join(process.env.FAKE_PREVIEW!, f));
+  const before = existsSync(asked) ? readFileSync(asked, 'utf8').split('\n').length - 1 : 0;
+  appendFileSync(asked, JSON.stringify({ args, prompt, cwd: process.cwd(), configDir: process.env.CLAUDE_CONFIG_DIR ?? null, pid: process.pid }) + '\n');
+  const all = JSON.parse(readFileSync(answers, 'utf8')) as Record<string, unknown>[];
+  const answer = all[Math.min(before, all.length - 1)];
+  if (answer.wait) await new Promise((r) => setTimeout(r, 60_000));
+  const form = { found: true, summary: '', creates: [], command: '', address: '', reason: '', ...answer };
+  const said = 'error' in answer ? { is_error: true, result: answer.error } : 'text' in answer ? { is_error: false, result: answer.text } : { is_error: false, result: JSON.stringify(form), structured_output: form };
+  process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', ...said }) + '\n');
+  process.exit('error' in answer ? 1 : 0);
 }
 
 // A pipe that nobody closes never ends; /dev/null ends at once.
