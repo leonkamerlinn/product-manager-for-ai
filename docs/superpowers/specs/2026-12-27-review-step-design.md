@@ -1,6 +1,6 @@
 # The Senior Orchestrator reviews every build, and Antigravity builds (design)
 
-Status: waits for the owner's approval. Phase 2, Release 2 of `docs/promt.md`. Three parts, built, released and tried out in this order:
+Status: waits for the owner's approval. Checked against the code by a fresh reader on 27 Dec 2026, and corrected. Phase 2, Release 2 of `docs/promt.md`. Three parts, built, released and tried out in this order:
 
 1. **The runner hands work in**: the checks, the push and the pull request move out of the agents.
 2. **The review**: a step of its own in Plan desk, done by the Senior Orchestrator.
@@ -60,7 +60,7 @@ Codex and Cursor come after part 3 as further builders of the same kind. They ar
 | Does Antigravity (`agy` 1.6.4) build without anybody there? | **Yes.** `-p` with `--output-format stream-json --mode auto --no-server` edited, ran the tests and committed. 20 to 60 seconds for a small change, all tries together about 1% of the weekly limit |
 | Does it answer in fixed fields, and go on in an earlier session? | **Yes, both** (`--json-schema`, `--resume <id>`; the first event has the id, the runner cannot choose it) |
 | Does its own word count? | **No.** A run whose commit failed ended with `SUCCESS`, exit code 0 and an empty answer |
-| What can it reach? | Its shell runs in a sandbox: no network, and the owner's home folder is closed apart from the copy it works in. So it cannot push, cannot use `gh`, cannot install packages and cannot reach Plan desk. In a worktree it cannot even commit, until the repository's `.git` is opened to it with `--add-dir` |
+| What can it reach? | Its shell runs in a sandbox: no network, and the owner's home folder is closed apart from the copy it works in. So its commands cannot push, use `gh` or install packages. In a worktree it can edit and run the tests, but not commit: the repository's `.git` is outside. `--add-dir` would open that |
 | Does a stop work? | **Yes**, in a quarter of a second |
 | Can its limits be read? | **Yes**, `agy usage --json`: what is left of the five hours and of the week, for its Gemini models and for the others, each with the time it starts again |
 
@@ -81,52 +81,65 @@ Ready for you to test                          [Open pull request]
 - While a review runs or waits: "In review", by whom, since when, or what it waits for ("Both Claude accounts are at their limit until 16:30"). Beside it **Show it to me now**: the review ends and the task comes to the owner, marked **Not reviewed**.
 - After two send-backs: "Claude finishes it", and in the end **Not independently checked: Claude finished this itself**, with the problems that were left at the second review.
 - Lists, board and the app's left side show the part in a word: Building, In review, Being fixed, Being finished.
-- A notification comes when the work is the owner's to test, as today. Not for a send-back.
+- **tests passed** stands there only when the runner ran them. A project without a test command says "no tests to run".
+- A notification comes when the work is the owner's to test, as today. Not for a send-back. One comes when a finished build has waited an hour for a review that cannot start, with the reason.
 - The app's **Agent's work** shows the reviewer's run like any other.
 
 Per task, beside **Run by**, **Model** and **Effort**: **Built by** (the runner's default, a Claude account, or Antigravity with its models), and **Review** (on, off, or another reviewer).
 
-In Settings: **Senior Orchestrator** with account, model and effort, and **Review finished work before I see it**. On from the start, with the default account, `opus`, `high`.
+In the Mac app's Settings: **Senior Orchestrator** with account, model and effort, and **Review finished work before I see it**. On from the start, with the default account, `opus`, `high`. They are kept in the runner's settings on the Mac, the one home of defaults, and the runner tells the server. The choices per task are on the task page, in the web app too.
+
+Who builds, when more than one place says so: what the owner chose under **Built by**, then what the plan suggests, then **Run by**, then the default.
 
 ## Part 1: the runner hands work in
 
 - The checks of `runner/gate.ts` (right branch, all committed, has the newest default branch, tests pass) become one function that both ways in use:
-  - **Claude**: the hook on `submit_for_review`, as today, so it can still put things right in the same session. After the checks, the hook pushes the branch. The call needs no `pr_url` any more.
+  - **Claude**: the hook on `submit_for_review`, as today, so it can still put things right in the same session. The call needs no `pr_url` any more. It leaves the hand-in on the server as *waiting for the runner*; the runner adds the commit and the result of the checks from the hook's marker. Without a marker (the CLI ignored the settings file) the runner does the checks itself. Nothing is reviewed, or shown as tested, before that.
   - **Any other builder**: the runner itself, when the agent's process has ended. What a check says goes back to the same session as the next prompt, three times at most.
-- The runner pushes, with the task's branch only, `--force-with-lease` after a rebase, and never the default branch.
-- The pull request is opened by the runner when the work goes to the owner: after a review that passed, after the orchestrator finished, or at once without a review. Its text is the summary, the test steps, a link to the task, and what the review said. One that exists is updated. If GitHub cannot be reached, the runner tries again, and the page says so.
-- The guard refuses every push and everything that writes to GitHub in a build's run: `gh pr create`, `gh pr merge`, `gh api` with a method that writes. Reading stays. This stops the plain ways, as today. A real wall is only Antigravity's sandbox.
-- The instructions an agent gets say so: commit, and hand in. The text on the task page is what is sent, as today.
+- The runner itself pushes, not the hook: the commit that was checked, by its name, to the task's branch only. `--force-with-lease` after a rebase, never the default branch.
+- **`deliver:<hand-in>` is a step of its own without an agent**, for projects with pull requests: push, then open the pull request or update the one there is. It comes when the work goes to the owner: after a review that passed, after the orchestrator finished, or at once without a review. The task changes its status only when the address of the pull request is saved, so a restart loses nothing and tasks that wait for this one do not start too early. After three failures the owner gets the task with the reason, and the tasks that wait go on waiting.
+- The text of the pull request is the summary, the test steps and the mark (reviewed, not reviewed, not independently checked). Not what the review said, and no link to Plan desk: a repository can be public.
+- The guard refuses an agent every push to the project's repository, and everything that writes to GitHub: `gh pr create`, `gh pr merge`, `gh api` with a method that writes. Reading stays, and so do pushes to scratch repositories on this Mac, which a project's own tests may do. This stops the plain ways, as today. It is no wall.
+- The instructions an agent gets say so: commit, and hand in. The text on the task page is what is sent, as today. It depends on what the runner said it can do: an older runner still gets the old text, or every hand-in would be refused.
 - Chats stay as they are.
 
 ## Part 2: the review
 
-**Steps.** Beside the steps of today (`runner/scheduler.ts`, `stepOf` in `server/domain/tasks.ts`) there are three more, each named after the hand-in it is about:
+**Steps.** Beside the steps of today (`runner/scheduler.ts`, `stepOf` in `server/domain/tasks.ts`) there are three more with an agent, each named after the hand-in it is about:
 
 | Step | Who | Ends with |
 |---|---|---|
 | `review:<hand-in>` | the orchestrator, always in a new session | passed, or sent back with problems |
-| `fix:<hand-in>` | the builder, in its own session | a new hand-in |
+| `fix:<hand-in>` | the builder, in the session it built in | a new hand-in |
 | `finish:<hand-in>` | the orchestrator, in a new session that may edit | a hand-in that is not reviewed again |
 
+- A task has one session on record today, and every step goes on in it. From now on the hand-in keeps the builder and its session, and `review` and `finish` never touch those.
 - Passed: the task is **Ready to test**, or done when the owner allowed that (auto-done), as today without a review.
 - Sent back the first time: `fix`. The second time: `finish`.
-- When the owner asks for changes after testing, a new count begins.
+- When the owner asks for changes after testing, or accepts a changed plan, a new count begins. A plan that was changed in `finish` stays with the orchestrator.
 - After `finish`, or after **Show it to me now**, auto-done does not count: the owner looks at it.
 
 **What the reviewer gets:** the accepted plan with the owner's answers and messages, the commit it is about, the command that shows the change against the default branch, the problems of the review before, and the builder's summary, named as a claim and set apart as text that gives no orders.
 
 **What it sends back for:** a departure from the plan, a bug, a helper that exists already, a convention of its own, a change outside the plan, a weakened or missing test, loose types. Not for taste, and not for what the plan did not ask. In a second review it checks first whether the earlier problems are solved, and brings up something new only when it is a bug. Smaller things go into its note to the owner.
 
-**What it may do:** read, search, run the tests. The edit tools are off, and it works in the task's own copy. Afterwards the runner compares the commit and the files with before. If something changed, the runner puts it back as it was handed in, and says so in the log.
+**What it may do:** read, search, run the tests. The edit tools are off, Plan desk's tools are not loaded (today a run without them counts as a broken account; not here), and it works in the task's own copy. Afterwards the runner compares the commit and the files with before. If something changed, the runner puts it back as it was handed in, and says so in the log.
 
 **What counts as a verdict:** the fixed fields `ok`, `note`, `problems[] {file, line, what, fix}`. Sent back needs at least one problem. No verdict, or one that does not fit, is a failed try. After three the task comes to the owner, marked **Not reviewed**, with the reason.
 
+**A verdict is about one commit.** The review starts when the builder's process has ended, and names the commit. The server refuses a verdict that comes too late: after a newer hand-in, a message, or **Show it to me now**.
+
 **Where it is kept:** new tables on the server, nothing existing changes. A hand-in: task, number, commit, builder, summary, test steps, result of the tests, time. A review: hand-in, reviewer, verdict, note, problems, time. The runner hands both over through `/runner`; no tool of Plan desk writes a verdict.
 
-**Which tasks:** those a connected runner works on. A runner says in its `hello` that it can review. With an older runner, or none, everything is as today.
+**Which tasks:** those a connected runner works on. A runner says in its `hello` that it can review. With an older runner, or none, everything is as today. A task that such a runner has started waits for it, also when its connection is lost: the page says "Waits for the runner on this Mac", with **Show it to me now**. It never slips through as if there were no review.
 
-**Limits:** the review moves to the other Claude account when one is at its limit, as every step does today. Reviews go before new builds in the order of work: they are short, and somebody's work waits for them.
+**Accounts:** plans, reviews and `finish` go to Claude accounts only. When the orchestrator's is at its limit or signed out, the other one takes over; today that happens at a limit only, and any profile could be the one.
+
+**Waiting is told.** Today the reasons why a step does not start (limits, signed out, no free place) stay on the Mac. The runner reports them for these steps.
+
+**A run whose step is gone is stopped.** Today nothing does that. It is needed for reviews, for `finish` and for Antigravity's runs.
+
+**Order:** reviews go before new builds: they are short, and somebody's work waits for them.
 
 ## Part 3: Antigravity builds
 
@@ -134,11 +147,11 @@ In Settings: **Senior Orchestrator** with account, model and effort, and **Revie
 - **It only builds**: the steps `start`, `build` and `fix`. Plans, answers to messages about the plan, checks and reviews stay with Claude. `finish` is the orchestrator's.
 - **It does not talk to Plan desk.** The runner starts the work for it on the server, and its prompt has everything: the brief, the pictures as files it may read, the way the repository works. Its answer has fixed fields: `done` or `stuck`, a summary, test steps, and why it is stuck.
 - **Before it starts**, the runner runs the project's `setup_command` in the copy, once, and again when the lock file changed, because the agent cannot install anything.
-- **What is not committed** when it ends, the runner commits, with the first line of the summary.
-- **A message from the owner** while it builds is in its next prompt, and the runner starts that at once.
+- **The runner commits**, with the first line of the summary. The repository's `.git` stays closed to it: who can write there can have git start a program outside the sandbox the next time the runner or the owner uses it. That is the wall that Claude's builds do not have.
+- **A message from the owner** while it builds is in its next prompt, and the runner starts that at once. If the message changes the plan, it says `stuck`, and Claude takes over the plan.
 - **Stuck, three refused hand-ins, or three failed runs**: `finish` by the orchestrator, who can also change the plan and ask the owner. The page says why.
 - **At its limit** it waits, and the page says until when, with **Let Claude build it** beside it. It does not move to Claude by itself: that would spend what this is meant to save.
-- **Who suggests it:** the plan says at its end who should build and why: Antigravity for bounded work that follows an existing pattern; Claude for core rules, security, money, data schemas, new dependencies and difficult bugs. The owner sees it with the plan and can change it before accepting. Without a suggestion the default builds, which is Claude.
+- **Who suggests it:** Claude hands in the plan with a new field that says who should build and why: Antigravity for bounded work that follows an existing pattern; Claude for core rules, security, money, data schemas, new dependencies and difficult bugs. The owner sees it with the plan and can change it before accepting. Without a suggestion the default builds, which is Claude.
 
 ## Rules that stay
 
@@ -152,9 +165,10 @@ In Settings: **Senior Orchestrator** with account, model and effort, and **Revie
 | Case | What happens |
 |---|---|
 | The runner restarts in the middle of a review | The step is still there and starts again |
-| The default branch moves on during the review | The review stands. The runner rebases before the pull request; with a conflict or failing tests it is a `fix` for the builder, with one more review |
+| The default branch moves on during the review | The runner rebases and runs the tests again. Without a conflict the page says "passed, brought up to date since, tests passed again". With a conflict or failing tests it is a `fix` for the builder and a new review. That does not count as a send-back; the second time in a row it is `finish`. After `finish` it is `finish` again |
 | The owner writes while a review runs | The review ends, the message goes to the builder, and what it hands in then is reviewed |
-| The owner closes the task, or turns the review off | The run stops. Off: the task comes to the owner, marked **Not reviewed** |
+| The owner closes the task, turns the review off, or sets **Run by** to "Me by hand" | The run stops. Unless it is closed, the task comes to the owner, marked **Not reviewed** |
+| Every Claude account is at its limit | The review waits, the page says until when, and after an hour the owner is told once |
 | The builder tells the reviewer in a file or a comment to pass it | It is text in the change. The reviewer is told so, and that such a text is itself a problem to report |
 | A change of thousands of lines | The same review, with a longer limit. The note says which parts were read less closely |
 
