@@ -147,8 +147,8 @@ const real = (path: string) => {
   }
 };
 
-/** The repository's worktrees: where each one is and which branch it is on (null: on no branch). */
-async function worktrees(repoPath: string): Promise<{ path: string; branch: string | null }[]> {
+/** The repository's worktrees: where each one is, which branch it is on (null: on no branch), and its commit (null: none yet). `bare`: the repository itself, without files. */
+export async function worktrees(repoPath: string): Promise<{ path: string; branch: string | null; head: string | null; bare: boolean }[]> {
   const out = await git(repoPath, ['worktree', 'list', '--porcelain']);
   return out
     .split(/\n\n+/)
@@ -156,6 +156,8 @@ async function worktrees(repoPath: string): Promise<{ path: string; branch: stri
     .map((block) => ({
       path: real(block.match(/^worktree (.+)$/m)?.[1] ?? ''),
       branch: block.match(/^branch refs\/heads\/(.+)$/m)?.[1] ?? null,
+      head: block.match(/^HEAD (?!0+$)(\S+)$/m)?.[1] ?? null,
+      bare: /^bare$/m.test(block),
     }));
 }
 

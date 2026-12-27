@@ -4,12 +4,15 @@ import { execFile } from 'node:child_process';
 import { homedir } from 'node:os';
 import { gitSnapshot, type GitView } from '../../../../runner/gitView.ts';
 import { safeGitArgs } from '../../../../runner/safeGit.ts';
-import { baseRef, deliveryOf, nameOnGitHub, originUrl } from '../../../../runner/worktree.ts';
-import type { Delivery, Pair, PullRequest } from '../shared/bridge.ts';
+import { baseRef, deliveryOf, nameOnGitHub, originUrl, worktrees } from '../../../../runner/worktree.ts';
+import type { Branch, Branches, Delivery, Pair, Place, PullRequest, Where } from '../shared/bridge.ts';
 import { files } from './files.ts';
 import type { Folder } from './folders.ts';
 
 export interface OwnersGit {
+  where(folder: Folder): Promise<Where>;
+  /** Null without git. `placeAt`: what the folder there is called. */
+  branches(folder: Folder, placeAt: (path: string) => Place | null): Promise<Branches | null>;
   /** Null for a folder without git, or without a commit. */
   changes(folder: Folder): Promise<GitView | null>;
   /** A file as it was and as it is; null where it is not there or no text. */
@@ -21,6 +24,9 @@ export interface OwnersGit {
   /** For a repository without a remote. Changes nothing unless all of it goes through. */
   mergeIntoMain(folder: Folder, title: string): Promise<void>;
 }
+
+/** As many letters of a commit's name as are shown. */
+const SHORT = 7;
 
 function run(program: string, args: string[], cwd: string, timeout = 60_000): Promise<string> {
   return new Promise((done, fail) => {
@@ -40,6 +46,8 @@ export function ownersGit(o: { gh?: string }): OwnersGit {
   const bases = new Map<string, Promise<string>>();
 
   const git = async (cwd: string, ...args: string[]) => run('git', [...(await safeGitArgs(cwd)), ...args], cwd);
+  /** For what only reads git's own notes, and has no use for a setting that names a program. */
+  const plain = (cwd: string, ...args: string[]) => run('git', args, cwd);
   const isRepo = (path: string) => git(path, 'rev-parse', '--verify', '--quiet', 'HEAD^{commit}').then(() => true, () => false);
   const branchOf = async (path: string) => (await git(path, 'symbolic-ref', '--quiet', '--short', 'HEAD').catch(() => '')).trim();
 
@@ -92,6 +100,35 @@ export function ownersGit(o: { gh?: string }): OwnersGit {
   }
 
   return {
+    async where({ path }) {
+      const branch = (await plain(path, 'symbolic-ref', '--quiet', '--short', 'HEAD').catch(() => '')).trim() || null;
+      if (!branch) return { branch, head: (await plain(path, 'rev-parse', '--verify', '--quiet', 'HEAD').catch(() => '')).slice(0, SHORT) || null, ahead: 0, behind: 0 };
+      const track = await plain(path, 'for-each-ref', '--format=%(upstream:track)', `refs/heads/${branch}`).catch(() => '');
+      const count = (word: string) => Number(new RegExp(`${word} (\\d+)`).exec(track)?.[1] ?? 0);
+      return { branch, head: null, ahead: count('ahead'), behind: count('behind') };
+    },
+    async branches({ path }, placeAt) {
+      if ((await plain(path, 'rev-parse', '--git-dir').catch(() => null)) === null) return null;
+      const [trees, refs, remotes] = await Promise.all([
+        worktrees(path),
+        plain(path, 'for-each-ref', '--sort=-committerdate', '--format=%(refname)%00%(committerdate:iso-strict)%00%(symref)', 'refs/heads', 'refs/remotes'),
+        plain(path, 'remote'),
+      ]);
+      // The longest first: `origin/two` may be the name of a remote beside `origin`.
+      const names = remotes.split('\n').filter(Boolean).sort((a, b) => b.length - a.length);
+      const all = refs.split('\n').filter(Boolean).flatMap((line): Branch[] => {
+        const [ref, at, points] = line.split('\0');
+        if (points) return [];
+        if (ref.startsWith('refs/heads/')) return [{ name: ref.slice('refs/heads/'.length), remote: null, at }];
+        const remote = names.find((n) => ref.startsWith(`refs/remotes/${n}/`));
+        return remote ? [{ name: ref.slice(`refs/remotes/${remote}/`.length), remote, at }] : [];
+      });
+      const here = new Set(all.filter((b) => b.remote === null).map((b) => b.name));
+      return {
+        trees: trees.filter((t) => !t.bare).map((t) => ({ place: placeAt(t.path), path: t.path, branch: t.branch, head: t.head?.slice(0, SHORT) ?? null })),
+        branches: all.filter((b) => b.remote === null || !here.has(b.name)),
+      };
+    },
     async changes(folder) {
       if (!(await isRepo(folder.path))) return null;
       return gitSnapshot({ worktree: folder.path, branch: (await branchOf(folder.path)) || 'no branch', base: await baseOf(folder), diffs: false });

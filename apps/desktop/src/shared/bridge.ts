@@ -26,6 +26,36 @@ export interface Place {
   tree?: string;
 }
 
+/** Where a folder is: its branch, and how far that is from the one it follows, as of the last fetch. */
+export interface Where {
+  branch: string | null;
+  /** Its commit, when it is on no branch. */
+  head: string | null;
+  ahead: number;
+  behind: number;
+}
+/** One of a repository's worktrees; the project's own folder is one too. */
+export interface Worktree {
+  /** Null when it cannot be looked at: its folder is gone, or was moved. */
+  place: Place | null;
+  /** To read, not to ask with. */
+  path: string;
+  branch: string | null;
+  head: string | null;
+}
+export interface Branch {
+  name: string;
+  /** The remote that has it, when there is none of its name here. */
+  remote: string | null;
+  /** When its newest commit was made. */
+  at: string;
+}
+export interface Branches {
+  trees: Worktree[];
+  /** The newest first. */
+  branches: Branch[];
+}
+
 export interface FileEntry {
   name: string;
   path: string;

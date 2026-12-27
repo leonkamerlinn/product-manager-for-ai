@@ -1,12 +1,13 @@
 // What the Changes tab shows, and the owner's own buttons: a pull request, or a merge into main.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { chatWorktreePath, ensureChatWorktree } from '../../../runner/worktree.ts';
+import { defaultConfig } from '../../../runner/config.ts';
 import { fakeGh } from '../../../tests/support/fake-gh.ts';
-import { commit, isolateGit, makeRepo, makeRepoWithRemote, sh, tmp } from '../../../tests/support/git.ts';
-import type { Folder } from '../src/main/folders.ts';
+import { commit, isolateGit, makeRepo, makeRepoWithRemote, pushFromElsewhere, sh, tmp } from '../../../tests/support/git.ts';
+import { placeAt, type Folder } from '../src/main/folders.ts';
 import { ownersGit } from '../src/main/git.ts';
 
 isolateGit();
@@ -222,6 +223,102 @@ test('looking at a folder starts no program its settings name', async () => {
   rmSync(join(repo, '.git/objects', head.slice(0, 2), head.slice(2)));
   // A commit that is missing is fetched, when the settings say so, by a program they name.
   for (const [name, value] of [['extensions.partialClone', 'o'], ['remote.o.promisor', 'true'], ['remote.o.url', source], ['remote.o.uploadpack', `touch ${mark}; git-upload-pack`]]) sh(repo, 'config', name, value);
-  await ownersGit({}).changes({ place: { project: 'x' }, path: repo, repo }).catch(() => null);
+  const folder = { place: { project: 'x' }, path: repo, repo };
+  await ownersGit({}).changes(folder).catch(() => null);
+  sh(repo, 'config', 'core.fsmonitor', `touch ${mark}`);
+  sh(repo, 'config', 'core.pager', `touch ${mark}`);
+  await ownersGit({}).where(folder);
+  await ownersGit({}).branches(folder, () => null).catch(() => null);
   assert.equal(existsSync(mark), false);
+});
+
+/** The project's own folder, and how what is in it is named. */
+function own(repo: string) {
+  const config = { ...defaultConfig(), repos: { shop: { path: repo } } };
+  const folder: Folder = { place: { project: 'shop' }, path: repo, repo };
+  return { folder, git: ownersGit({}), look: () => ownersGit({}).branches(folder, (path) => placeAt(tmp('home'), config, 'shop', path)) };
+}
+const dated = (repo: string, day: number, ...args: string[]) => {
+  const at = `2026-01-${String(day).padStart(2, '0')}T12:00:00Z`;
+  Object.assign(process.env, { GIT_COMMITTER_DATE: at, GIT_AUTHOR_DATE: at });
+  try {
+    return sh(repo, ...args);
+  } finally {
+    delete process.env.GIT_COMMITTER_DATE;
+    delete process.env.GIT_AUTHOR_DATE;
+  }
+};
+
+test('where a folder is: its branch, and how far that is from the one it follows', async () => {
+  const { repo, remote } = makeRepoWithRemote();
+  const { folder, git } = own(repo);
+  const at = () => git.where(folder);
+  assert.deepEqual(await at(), { branch: 'main', head: null, ahead: 0, behind: 0 });
+  commit(repo, 'mine.txt', 'mine\n');
+  const theirs = pushFromElsewhere(remote, 'main', 'theirs.txt');
+  assert.deepEqual(await at(), { branch: 'main', head: null, ahead: 1, behind: 0 }, 'nothing is fetched');
+  sh(repo, 'fetch', '-q');
+  assert.deepEqual(await at(), { branch: 'main', head: null, ahead: 1, behind: 1 });
+  sh(repo, 'switch', '-q', '-c', 'feat/new-header');
+  assert.deepEqual(await at(), { branch: 'feat/new-header', head: null, ahead: 0, behind: 0 }, 'it follows none');
+  sh(repo, 'push', '-q', '-u', 'origin', 'feat/new-header');
+  sh(repo, 'push', '-q', 'origin', '--delete', 'feat/new-header');
+  assert.deepEqual(await at(), { branch: 'feat/new-header', head: null, ahead: 0, behind: 0 }, 'the one it followed is gone');
+  sh(repo, 'switch', '-q', '--detach', theirs);
+  assert.deepEqual(await at(), { branch: null, head: theirs.slice(0, 7), ahead: 0, behind: 0 });
+
+  const empty = tmp('empty');
+  sh(empty, 'init', '-q', '-b', 'main');
+  assert.deepEqual(await git.where({ ...folder, path: empty }), { branch: 'main', head: null, ahead: 0, behind: 0 });
+  assert.deepEqual(await git.where({ ...folder, path: tmp('none') }), { branch: null, head: null, ahead: 0, behind: 0 });
+});
+
+test('the branches, the newest first, with those that only a remote has, and the worktrees', async () => {
+  const { repo, remote } = makeRepoWithRemote();
+  dated(repo, 1, 'commit', '-q', '--amend', '--no-edit', '--reset-author');
+  sh(repo, 'push', '-q', '-f', 'origin', 'main');
+  for (const [day, name] of [[5, 'feat/a'], [3, 'feat/b'], [9, 'old/idea']] as const) {
+    sh(repo, 'switch', '-q', '-c', name, 'main');
+    dated(repo, day, 'commit', '-q', '--allow-empty', '-m', name);
+    sh(repo, 'push', '-q', 'origin', name);
+  }
+  sh(repo, 'switch', '-q', 'main');
+  sh(repo, 'branch', '-q', '-D', 'old/idea');
+  // A second remote, whose name begins like the first one's, and a remote's own word for its main branch.
+  sh(repo, 'config', 'remote.origin/two.url', remote);
+  sh(repo, 'update-ref', 'refs/remotes/origin/two/old/idea', 'refs/remotes/origin/old/idea');
+  sh(repo, 'remote', 'set-head', 'origin', 'main');
+  // No remote's: another program's note.
+  sh(repo, 'update-ref', 'refs/remotes/svn/trunk', 'HEAD');
+  const beside = join(tmp('beside'), 'try');
+  sh(repo, 'worktree', 'add', '-q', beside, 'feat/b');
+  const lost = join(tmp('beside'), 'lost');
+  sh(repo, 'worktree', 'add', '-q', '--detach', lost);
+  rmSync(lost, { recursive: true });
+
+  const { trees, branches } = (await own(repo).look())!;
+  assert.deepEqual(branches.map((b) => [b.name, b.remote]), [['old/idea', 'origin'], ['old/idea', 'origin/two'], ['feat/a', null], ['feat/b', null], ['main', null]]);
+  assert.equal(Date.parse(branches[2].at), Date.parse('2026-01-05T12:00:00Z'));
+  assert.deepEqual(trees, [
+    { place: { project: 'shop' }, path: repo, branch: 'main', head: sh(repo, 'rev-parse', '--short', 'main') },
+    { place: { project: 'shop', tree: 'try' }, path: beside, branch: 'feat/b', head: sh(repo, 'rev-parse', '--short', 'feat/b') },
+    { place: null, path: lost, branch: null, head: sh(repo, 'rev-parse', '--short', 'main') },
+  ]);
+});
+
+test('a folder without git has no branches; one without a commit has its branch only', async () => {
+  assert.equal(await own(tmp('none')).look(), null);
+  const empty = tmp('empty');
+  sh(empty, 'init', '-q', '-b', 'main');
+  assert.deepEqual(await own(empty).look(), { trees: [{ place: { project: 'shop' }, path: empty, branch: 'main', head: null }], branches: [] });
+});
+
+test('reading the branches changes nothing in the repository', async () => {
+  const { repo } = makeRepoWithRemote();
+  sh(repo, 'worktree', 'add', '-q', join(tmp('beside'), 'lost'), '-b', 'lost');
+  const all = () => readdirSync(join(repo, '.git'), { recursive: true }).map((f) => [f, statSync(join(repo, '.git', String(f))).mtimeMs]);
+  const before = all();
+  const { folder, git, look } = own(repo);
+  await Promise.all([git.where(folder), look()]);
+  assert.deepEqual(all(), before);
 });
