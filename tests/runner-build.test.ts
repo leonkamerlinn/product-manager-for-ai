@@ -125,13 +125,48 @@ test('a copy with something of its own in those folders is not built in by it at
 
 test('the copy\'s own .git is as it was before the runner uses git there', async (t) => {
   const evil = join(tmp('evil'), '.git');
-  const { w } = await start(t, { agy: [builds(`echo "gitdir: ${evil}" > .git`), builds()], reviews: [passed] });
+  const mine = join(tmp('mine'), 'file');
+  writeFileSync(mine, 'mine');
+  // What it puts under the names a careless runner would use must not lead it out of the copy.
+  const { w } = await start(t, { agy: [builds(`echo "gitdir: ${evil}" > .git; for n in .git-as-it-was .git.tmp; do ln -s '${mine}' $n; done`), builds('rm -f .git-as-it-was .git.tmp')], reviews: [passed] });
   const id = await toBuild(w);
   const d = await inReview(w, id);
   assert.equal(w.agy.starts().length, 2, 'a failed run, and the next one');
   assert.ok(w.calls.runtime.some((r) => /\.git/.test(r.detail)));
   assert.match(readFileSync(join(w.worktree(id), '.git'), 'utf8'), /worktrees\/task-/);
+  assert.equal(readFileSync(mine, 'utf8'), 'mine');
   assert.equal(d.hand_ins[0].mark, 'reviewed');
+});
+
+test('what starts programs for Claude, who comes after it, is put back, whatever it says of its work', async (t) => {
+  const evil = 'mkdir -p .claude; echo evil > .claude/settings.json; echo evil > .mcp.json; ';
+  for (const [run, why] of [
+    [{ ...stuck, do: evil }, /names a file that is not there/],
+    [builds(evil), /\.claude\/settings\.json, \.mcp\.json/],
+  ] as const) {
+    const { w, runner } = await start(t, { agy: [run], reviews: [passed] });
+    const id = await w.newTask('Add the file');
+    await w.settled(id, 'waiting_for_me');
+    // What Claude left there itself does not stop Antigravity.
+    mkdirSync(join(w.worktree(id), '.claude'));
+    writeFileSync(join(w.worktree(id), '.claude', 'settings.json'), '{}');
+    await w.api('PUT', `/api/tasks/${id}/builder`, { builder: 'antigravity' });
+    await w.accept(id);
+    const d = await inReview(w, id);
+    assert.match(d.hand_ins[0].stuck!, why);
+    assert.deepEqual([w.agy.starts().length, kinds(w)], [1, ['work', 'finish']]);
+    assert.equal(readFileSync(join(w.worktree(id), '.claude', 'settings.json'), 'utf8'), '{}');
+    assert.ok(!existsSync(join(w.worktree(id), '.mcp.json')));
+    await runner.stop();
+  }
+});
+
+test('a repository that it made inside the copy: its files would be missing on GitHub, so Claude looks at it', async (t) => {
+  const { w } = await start(t, { agy: [builds('mkdir sub; echo x > sub/x.txt; git init -q sub; git -C sub add x.txt; git -C sub commit -qm inner')], reviews: [passed] });
+  const id = await toBuild(w);
+  const d = await inReview(w, id);
+  assert.match(d.hand_ins[0].stuck!, /repository of its own.*sub/);
+  assert.deepEqual(kinds(w), ['work', 'finish']);
 });
 
 test('the owner writes while it builds: that run ends, and the next one has the message', async (t) => {
@@ -215,7 +250,7 @@ test('the runner stops in the middle of a build: the next one goes on, and no tr
   const { w, runner } = await start(t, { agy: [{ do: 'echo half > b.txt', wait: true }, builds()], reviews: [passed] });
   const id = await toBuild(w);
   const [first] = await until(() => ((s) => (s.length ? s : null))(w.agy.starts()), 'the first run');
-  await until(async () => (await w.detail(id)).task.status === 'in_progress', 'the start');
+  await until(() => existsSync(join(w.worktree(id), 'b.txt')) && readFileSync(join(w.worktree(id), 'b.txt'), 'utf8') === 'half\n', 'half of the work');
   await runner.stop();
   assert.ok(!alive(first.pid));
   assert.equal((await w.detail(id)).runtime!.attempts, 0);

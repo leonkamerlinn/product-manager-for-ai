@@ -10,7 +10,7 @@ import { entriesOf, type FeedState } from '../runner/feed.ts';
 import { fakeAgyCommand } from './support/runner.ts';
 import { tmp } from './support/git.ts';
 
-const NAMES = ['.agents', '.agent', '_agents', '_agent', '.gemini', '.git'];
+const NAMES = ['.agents', '.agent', '_agents', '_agent', '.gemini', '.claude', '.mcp.json', '.git'];
 
 function cli(more: Record<string, unknown> = {}) {
   const dir = tmp('agy');

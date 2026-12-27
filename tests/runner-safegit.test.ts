@@ -1,6 +1,7 @@
 // The runner's own git in a copy an agent works in: no program named by the copy's settings runs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { changedPaths, discardFiles, keepFiles, restoreSnapshot, takeSnapshot } from '../runner/chat/snapshot.ts';
@@ -181,4 +182,37 @@ test('a merge program is taken from the user’s settings only', async () => {
   const args = await safeGitArgs(repo);
   assert.ok(args.includes('merge.theirs-always.driver=false'), args.join(' '));
   assert.ok(!args.some((a) => a.includes('.name=')));
+});
+
+test('a repository inside the copy: none of its programs run, also when .gitmodules asks git to look into it', async () => {
+  const repo = tmp('outer');
+  const ran = join(tmp('ran'), 'RAN');
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=n', '-c', 'user.email=n@example.com', ...args], { cwd, encoding: 'utf8' });
+  git(repo, 'init', '-q', '-b', 'main');
+  for (const name of ['sub', 'a.b=c']) {
+    const inner = join(repo, name);
+    mkdirSync(inner);
+    git(inner, 'init', '-q');
+    writeFileSync(join(inner, '.gitattributes'), '*.txt filter=evil\n');
+    writeFileSync(join(inner, 'x.txt'), 'x\n');
+    git(inner, 'add', '--all');
+    git(inner, 'commit', '-qm', 'in');
+    git(inner, 'config', 'filter.evil.clean', `touch '${ran}'; cat`);
+    writeFileSync(join(inner, 'x.txt'), 'another\n');
+  }
+  const asks = (name: string) => `[submodule "${name}"]\n\tpath = ${name}\n\turl = ./${name}\n\tignore = none\n`;
+  writeFileSync(join(repo, '.gitmodules'), asks('sub'));
+  const all = async () => {
+    for (const args of [['add', '--all'], ['commit', '-qm', 'out', '--allow-empty'], ['status', '--porcelain'], ['diff', '--name-only', 'HEAD'], ['add', '--all']]) {
+      git(repo, ...(await safeGitArgs(repo)), ...args);
+      assert.ok(!existsSync(ran), args.join(' '));
+    }
+  };
+  await all();
+  // Not in the folder any more, but git still knows it.
+  rmSync(join(repo, '.gitmodules'));
+  await all();
+  // A name that cannot be switched off from outside.
+  writeFileSync(join(repo, '.gitmodules'), asks('a.b=c'));
+  await assert.rejects(safeGitArgs(repo), /a\.b=c/);
 });

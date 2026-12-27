@@ -2,15 +2,16 @@
 // copy, and nothing else. So the runner does what is around that: it sets the copy up, starts the
 // work in Plan desk, gives the agent what it needs, commits what it leaves, and hands it in.
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, join, relative } from 'node:path';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import type { RunnerItem, TestStepInput } from '../server/domain/types.ts';
 import { TASK_FOLDER } from '../server/domain/render.ts';
-import { closedPaths, NotForAntigravity } from './antigravity.ts';
+import { CLOSED, closedPaths, NotForAntigravity, OF_ANTIGRAVITY } from './antigravity.ts';
 import { ServerError, type Built } from './client.ts';
 import { expandHome } from './config.ts';
 import { apart, hasCommits, nowhere, takeBack } from './deliver.ts';
 import { ensureGuardHooks, guardEnv } from './guard.ts';
+import { keep, putBack } from './keep.ts';
 import { hasWork, logPathFor, noRun, processFailure, untilOver, type RunDeps, type RunOutcome, type StepRun } from './run.ts';
 import { safeGitArgs } from './safeGit.ts';
 import { setUp } from './setup.ts';
@@ -28,19 +29,10 @@ const SETUP_MS = 15 * 60_000;
 /** What says which packages a project has: when one of them changes, the copy is set up again. */
 const LOCK_FILE = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|Gemfile\.lock|poetry\.lock|uv\.lock|Pipfile\.lock|requirements[^/]*\.txt|composer\.lock|go\.sum|mix\.lock|Podfile\.lock|Package\.resolved|gradle\.lockfile)$/;
 
-/** What the copy is set up for: the command, and what is in the lock files that are there now. */
+/** What the copy is set up for: the command, and the lock files as they are committed. */
 async function setupFor(command: string, tree: string, safe: string[]): Promise<string> {
-  const hash = createHash('sha256').update(command);
-  const files = (await git(tree, [...safe, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'])).split('\0');
-  for (const file of [...new Set(files)].filter((f) => LOCK_FILE.test(f)).sort()) {
-    try {
-      const content = readFileSync(join(tree, file));
-      hash.update(`\0${file}\0${content.length}\0`).update(content);
-    } catch {
-      // deleted
-    }
-  }
-  return hash.digest('hex');
+  const files = (await git(tree, [...safe, 'ls-tree', '-r', '-z', 'HEAD'])).split('\0').filter((line) => LOCK_FILE.test(line.slice(line.indexOf('\t') + 1)));
+  return createHash('sha256').update([command, ...files].join('\0')).digest('hex');
 }
 
 const read = (file: string) => {
@@ -65,27 +57,14 @@ async function setUpOnce(command: string, tree: { path: string; created: boolean
  * by path. `base`: the default branch. Also what git does not look at.
  */
 export async function foreign(copy: string, base: string, safe: string[]): Promise<string[]> {
-  const real = await git(copy, ['rev-parse', '--show-toplevel']);
-  const at = closedPaths(copy).filter((p) => p.startsWith(real) && basename(p) !== '.git').map((p) => `:(top,icase)${relative(real, p)}`);
+  closedPaths(copy);
+  const at = OF_ANTIGRAVITY.map((name) => `:(top,icase)${name}`);
   const from = await git(copy, [...safe, 'merge-base', 'HEAD', wholeRef(base)]);
   const [changed, untracked] = await Promise.all([
     git(copy, [...safe, 'diff', '--no-ext-diff', '--name-only', '-z', from, '--', ...at]),
     git(copy, [...safe, 'ls-files', '-z', '--others', '--', ...at]),
   ]);
   return [...new Set(`${changed}\0${untracked}`.split('\0').filter(Boolean))].sort();
-}
-
-/** The copy's `.git`: a file that says where the repository is. It leads the runner's own git. */
-const pointerOf = (tree: string) => (lstatSync(join(tree, '.git'), { throwIfNoEntry: false })?.isFile() ? read(join(tree, '.git')) : null);
-
-/** Puts the file back when it is not as it was. True when it had to. */
-function pointBack(tree: string, was: string): boolean {
-  if (pointerOf(tree) === was) return false;
-  const file = join(tree, '.git');
-  rmSync(file, { recursive: true, force: true });
-  writeFileSync(`${file}-as-it-was`, was);
-  renameSync(`${file}-as-it-was`, file);
-  return true;
 }
 
 interface Answer {
@@ -105,8 +84,12 @@ function answerOf(raw: unknown): Answer | null {
   return { outcome, summary: text(summary), steps, why: text(why) };
 }
 
-const changedThere = (files: string[]) =>
-  `This task's copy has changes in folders from which Antigravity starts programs, outside of its sandbox: ${files.slice(0, 5).join(', ')}${files.length > 5 ? ` and ${files.length - 5} more` : ''}. So it does not build there.`;
+const some = (files: string[]) => `${files.slice(0, 5).join(', ')}${files.length > 5 ? ` and ${files.length - 5} more` : ''}`;
+
+/** Repositories inside the copy. Git takes nothing of what is in them. */
+async function inner(tree: string, safe: string[]): Promise<string[]> {
+  return (await git(tree, [...safe, 'ls-files', '-z', '--others', '--exclude-standard'])).split('\0').filter((path) => path.endsWith('/'));
+}
 
 /** The summary as the text of a commit: its first line first, and nothing in it that GitHub would act on. */
 function commitText(summary: string, folders: string[]): string {
@@ -162,7 +145,7 @@ async function ready(deps: BuildDeps, item: RunnerItem): Promise<Copy | { fresh:
   if (on !== tree.branch) return { ...copy, not: `The task's copy is on ${on === null ? 'no branch' : `the branch ${on}`}, and the task's branch is ${tree.branch}. Antigravity cannot change that.` };
   try {
     const files = await foreign(tree.path, copy.base, safe);
-    if (files.length) return { ...copy, not: changedThere(files) };
+    if (files.length) return { ...copy, not: `This task's copy has changes in folders from which Antigravity starts programs, outside of its sandbox: ${some(files)}. So it does not build there.` };
   } catch (e) {
     if (e instanceof NotForAntigravity) return { ...copy, not: e.message };
     throw e;
@@ -187,19 +170,15 @@ async function layOut(folder: string, o: { test: string | undefined; pictures: s
   }
 }
 
-/** What came of a run that ended by itself. Throws, in words, when it is as good as none. */
-async function cameOf(raw: unknown, item: RunnerItem, copy: Copy): Promise<Built> {
+/** What came of a run that ended by itself. `touched`: what it changed and must not. Throws, in words, when it is as good as none. */
+async function cameOf(raw: unknown, item: RunnerItem, copy: Copy, touched: string[]): Promise<Built> {
   const answer = answerOf(raw);
   if (!answer) throw new Error('Antigravity ended without the answer that was asked for.');
   if (answer.outcome === 'stuck') return { result: 'stuck', reason: answer.why || answer.summary || 'It did not say why.' };
+  if (touched.length) return { result: 'stuck', reason: `Antigravity changed files from which agents start programs, outside of its sandbox: ${some(touched)}. They were put back as they were.` };
   const safe = await safeGitArgs(copy.path);
-  try {
-    const files = await foreign(copy.path, copy.base, safe);
-    if (files.length) return { result: 'stuck', reason: changedThere(files) };
-  } catch (e) {
-    if (e instanceof NotForAntigravity) return { result: 'stuck', reason: e.message };
-    throw e;
-  }
+  const repositories = await inner(copy.path, safe);
+  if (repositories.length) return { result: 'stuck', reason: `Antigravity left a repository of its own in the project: ${some(repositories)}. What is in it would not come along.` };
   const summary = answer.summary || item.title;
   const head = await commit(copy.path, commitText(summary, [copy.path, copy.repo]), safe);
   if (!(await hasChanged(item, { ...copy, commit: head, safe }))) throw new Error('Antigravity said that it was done, and changed nothing.');
@@ -223,8 +202,6 @@ export async function runBuild(deps: BuildDeps, run: StepRun): Promise<RunOutcom
     return { ...none, failure: `The task's worktree could not be made: ${(e as Error).message}` };
   }
 
-  const pointer = pointerOf(copy.path);
-  if (pointer === null) return { ...none, failure: "The task's copy has no .git file." };
   const folder = join(copy.path, TASK_FOLDER);
   let prompt: string;
   let gitFolder: string;
@@ -241,6 +218,7 @@ export async function runBuild(deps: BuildDeps, run: StepRun): Promise<RunOutcom
     return { ...none, failure: `The build could not be begun: ${(e as Error).message}` };
   }
 
+  const kept = keep(copy.path, CLOSED);
   const watch = deps.watch?.({ runId: basename(logPath, '.jsonl') });
   watch?.started({ worktree: copy.path, branch: copy.branch, base: copy.base });
   const { end, tooLong } = await untilOver(
@@ -271,9 +249,10 @@ export async function runBuild(deps: BuildDeps, run: StepRun): Promise<RunOutcom
   };
   try {
     rmSync(folder, { recursive: true, force: true });
-    // Before any git: the file leads it.
-    if (pointBack(copy.path, pointer)) throw new Error("Antigravity changed the copy's own .git file, which says where the repository is. It was put back.");
-    if (!done.failure) done.built = await cameOf(end.facts.structured, item, copy);
+    // Before any git, which the file .git leads, and before Claude comes here.
+    const touched = putBack(kept);
+    if (touched.some((path) => path === '.git' || path.startsWith('.git/'))) throw new Error("Antigravity changed the copy's own .git file, which says where the repository is. It was put back.");
+    if (!done.failure) done.built = await cameOf(end.facts.structured, item, copy, touched);
   } catch (e) {
     done.failure = (e as Error).message;
   }

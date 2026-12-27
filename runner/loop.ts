@@ -317,7 +317,7 @@ export function createRunner(deps: RunnerDeps): Runner {
         })),
       waiting,
       skipped,
-      profiles: Object.keys(drivers).map((name) => ({
+      profiles: [...Object.keys(config.drivers), ...(config.antigravity.on ? [ANTIGRAVITY] : [])].map((name) => ({
         name,
         ...stateOf(name),
         limited_until: (limited[name] ?? 0) > t ? iso(limited[name]) : null,

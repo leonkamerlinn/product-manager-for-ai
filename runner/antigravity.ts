@@ -26,8 +26,10 @@ export const BUILD_SCHEMA = JSON.stringify({
   required: ['outcome', 'summary', 'test_steps', 'why'],
 });
 
-/** The folders it reads programs to start from, and git's. */
-export const CLOSED = ['.agents', '.agent', '_agents', '_agent', '.gemini', '.git'];
+/** The folders it reads programs to start from. */
+export const OF_ANTIGRAVITY = ['.agents', '.agent', '_agents', '_agent', '.gemini'];
+/** What a build must not write to: those, the same of Claude's, who comes after it, and git's. */
+export const CLOSED = [...OF_ANTIGRAVITY, '.claude', '.mcp.json', '.git'];
 
 /** One rule names one path: these signs mean something else in it. */
 const RULE_SIGNS = /[()*?,[\]{}\n\r]/;
@@ -85,7 +87,7 @@ export function closedPaths(copy: string): string[] {
     if (kind?.isDirectory()) for (const name of readdirSync(path)) look(join(path, name));
     if (!kind?.isSymbolicLink()) return;
     const open = wayThrough(path, real, closed);
-    if (open !== null) throw new NotForAntigravity(`In this repository ${relative(real, path)} leads to ${relative(real, open) || 'the whole repository'}. Antigravity starts programs from there, outside of its sandbox, and could change them, so it does not build here.`);
+    if (open !== null) throw new NotForAntigravity(`In this repository ${relative(real, path)} leads to ${relative(real, open) || 'the whole repository'}. Agents start programs from there, outside of a sandbox, and Antigravity could change them, so it does not build here.`);
   };
   for (const path of closed) if (basename(path) !== '.git') look(path);
   const paths = [...new Set([...closed, ...CLOSED.map((name) => join(copy, name))])];
