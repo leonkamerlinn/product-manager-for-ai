@@ -1,11 +1,13 @@
 // Git for the owner: what a copy changed, and the two ways its work leaves it. Both are buttons the
 // owner presses. No agent can reach them: the runner has no such call.
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { gitSnapshot, type GitView } from '../../../../runner/gitView.ts';
 import { safeGitArgs } from '../../../../runner/safeGit.ts';
 import { baseRef, deliveryOf, nameOnGitHub, originUrl, worktrees } from '../../../../runner/worktree.ts';
 import type { Branch, Branches, Delivery, Pair, Place, PullRequest, Where } from '../shared/bridge.ts';
+import { isOwn } from '../shared/place.ts';
 import { files } from './files.ts';
 import type { Folder } from './folders.ts';
 
@@ -15,6 +17,8 @@ export interface OwnersGit {
   branches(folder: Folder, placeAt: (path: string) => Place | null): Promise<Branches | null>;
   /** Null for a folder without git, or without a commit. */
   changes(folder: Folder): Promise<GitView | null>;
+  /** The project's own folder goes to another branch, with what is not committed. Refuses, in words, and then nothing has changed. */
+  switchBranch(folder: Folder, to: { name: string; remote: string | null }): Promise<void>;
   /** A file as it was and as it is; null where it is not there or no text. */
   pair(folder: Folder, path: string): Promise<Pair>;
   delivery(folder: Folder): Promise<Delivery>;
@@ -35,7 +39,7 @@ function run(program: string, args: string[], cwd: string, timeout = 60_000): Pr
     execFile(program, args, { cwd, timeout, env, maxBuffer: 32 * 1024 * 1024 }, (error, stdout, stderr) => {
       if (!error) return done(stdout);
       if (error.code === 'ENOENT') return fail(new Error(`${program} is not installed, or not on the PATH this app was built with.`));
-      fail(Object.assign(new Error((stderr || stdout).trim().split('\n').slice(-4).join('\n') || error.message), { code: error.code, stdout }));
+      fail(Object.assign(new Error((stderr || stdout).trim().split('\n').slice(-4).join('\n') || error.message), { code: error.code, stdout, stderr }));
     });
   });
 }
@@ -44,6 +48,9 @@ export function ownersGit(o: { gh?: string }): OwnersGit {
   const gh = o.gh ?? 'gh';
   /** What each repository's copies are cut from: it can cost a question to the remote. */
   const bases = new Map<string, Promise<string>>();
+
+  /** The folders that are being switched. */
+  const switching = new Set<string>();
 
   const git = async (cwd: string, ...args: string[]) => run('git', [...(await safeGitArgs(cwd)), ...args], cwd);
   /** For what only reads git's own notes, and has no use for a setting that names a program. */
@@ -99,13 +106,57 @@ export function ownersGit(o: { gh?: string }): OwnersGit {
     return best ? { url: best.url, number: best.number, state: best.state, head: best.headRefOid } : null;
   }
 
+  /** The program of the repository's own that its files go through on their way out, when it is not run from here. */
+  async function sealedBy(path: string, safe: string[]): Promise<string | null> {
+    for (const arg of safe) {
+      const off = /^(filter\.(.+)\.(?:smudge|process))=(?:cat)?$/s.exec(arg);
+      if (!off) continue;
+      const program = (await plain(path, 'config', '--get', off[1]).catch(() => '')).trim();
+      if (program && program !== 'cat') return off[2];
+    }
+    return null;
+  }
+
+  async function switchTo(path: string, { name, remote }: { name: string; remote: string | null }): Promise<void> {
+    const ref = remote === null ? `refs/heads/${name}` : `refs/remotes/${remote}/${name}`;
+    const known = remote === null || (await plain(path, 'remote')).split('\n').includes(remote);
+    if (!name || name.startsWith('-') || !known || !(await plain(path, 'show-ref', '--verify', '--quiet', ref).then(() => true, () => false))) throw new Error(`There is no branch ${name || 'without a name'}${remote === null ? '' : ` on ${remote}`}.`);
+    const { branch, head } = await where(path);
+    if (!branch && head && !(await plain(path, 'for-each-ref', '--count=1', '--contains=HEAD', '--format=%(refname)')).trim()) throw new Error(`You are on no branch, and no branch has your newest commit, ${head}. Make one for it in the terminal first (git branch a-name), or it is hard to find again.`);
+    const safe = await safeGitArgs(path);
+    const program = await sealedBy(path, safe);
+    if (program) throw new Error(`This repository runs a program of its own on its files (${program}). Plan desk does not run it, and the files would come out unreadable. Switch in the terminal.`);
+    try {
+      // Long: a large repository writes many files, and one that is cut off is left half switched.
+      await run('git', [...safe, 'switch', '--quiet', ...(remote === null ? ['--no-guess', name] : ['--create', name, '--track', ref])], path, 10 * 60_000);
+    } catch (e) {
+      const said = (e as { stderr?: string }).stderr ?? '';
+      const files = [...said.matchAll(/^\t(.+)$/gm)].map((m) => m[1]);
+      const more = files.length - 5;
+      if (files.length && /would (?:be overwritten|lose)/.test(said)) throw new Error(`${name} has another version of what you changed and did not commit: ${files.slice(0, 5).join(', ')}${more > 0 ? ` and ${more} more` : ''}. Commit ${files.length > 1 ? 'them' : 'it'} or put ${files.length > 1 ? 'them' : 'it'} away first.`);
+      const at = /is already (?:used by worktree|checked out) at '(.+)'/.exec(said)?.[1];
+      if (at) throw new Error(existsSync(at) ? `${name} is open in another worktree, ${at}.` : `${name} belongs to a worktree whose folder is gone: ${at}. Type git worktree prune in the terminal, and switch again.`);
+      if (/cannot switch branch (?:while|in the middle)|resolve your current index/.test(said)) throw new Error('Git is in the middle of something in your folder: a merge, a rebase or the like. Finish it or stop it in the terminal first.');
+      throw e;
+    }
+  }
+
+  async function where(path: string): Promise<Where> {
+    // The whole name: the short one is another when a tag is called the same.
+    const branch = /^refs\/heads\/(.+)$/m.exec(await plain(path, 'symbolic-ref', '--quiet', 'HEAD').catch(() => ''))?.[1] ?? null;
+    if (!branch) return { branch, head: (await plain(path, 'rev-parse', '--verify', '--quiet', 'HEAD').catch(() => '')).slice(0, SHORT) || null, ahead: 0, behind: 0 };
+    const track = await plain(path, 'for-each-ref', '--format=%(upstream:track)', `refs/heads/${branch}`).catch(() => '');
+    const count = (word: string) => Number(new RegExp(`${word} (\\d+)`).exec(track)?.[1] ?? 0);
+    return { branch, head: null, ahead: count('ahead'), behind: count('behind') };
+  }
+
   return {
-    async where({ path }) {
-      const branch = (await plain(path, 'symbolic-ref', '--quiet', '--short', 'HEAD').catch(() => '')).trim() || null;
-      if (!branch) return { branch, head: (await plain(path, 'rev-parse', '--verify', '--quiet', 'HEAD').catch(() => '')).slice(0, SHORT) || null, ahead: 0, behind: 0 };
-      const track = await plain(path, 'for-each-ref', '--format=%(upstream:track)', `refs/heads/${branch}`).catch(() => '');
-      const count = (word: string) => Number(new RegExp(`${word} (\\d+)`).exec(track)?.[1] ?? 0);
-      return { branch, head: null, ahead: count('ahead'), behind: count('behind') };
+    where: ({ path }) => where(path),
+    async switchBranch({ place, path }, to) {
+      if (!isOwn(place)) throw new Error('Only your own folder changes its branch here: somebody works in this one.');
+      if (switching.has(path)) throw new Error('Your folder is on its way to another branch already.');
+      switching.add(path);
+      await switchTo(path, to).finally(() => switching.delete(path));
     },
     async branches({ path }, placeAt) {
       if ((await plain(path, 'rev-parse', '--git-dir').catch(() => null)) === null) return null;

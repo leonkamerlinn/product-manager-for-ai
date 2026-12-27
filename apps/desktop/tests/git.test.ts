@@ -292,7 +292,8 @@ test('the branches, the newest first, with those that only a remote has, and the
   sh(repo, 'update-ref', 'refs/remotes/svn/trunk', 'HEAD');
   const beside = join(tmp('beside'), 'try');
   sh(repo, 'worktree', 'add', '-q', beside, 'feat/b');
-  const lost = join(tmp('beside'), 'lost');
+  // Git gives them by where they are.
+  const lost = join(beside, '../zone');
   sh(repo, 'worktree', 'add', '-q', '--detach', lost);
   rmSync(lost, { recursive: true });
 
@@ -321,4 +322,146 @@ test('reading the branches changes nothing in the repository', async () => {
   const { folder, git, look } = own(repo);
   await Promise.all([git.where(folder), look()]);
   assert.deepEqual(all(), before);
+});
+
+/** Everything of a folder that a refused switch must leave alone. */
+const asItIs = (repo: string) => [readFileSync(join(repo, '.git/HEAD'), 'utf8'), sh(repo, 'status', '--porcelain'), sh(repo, 'for-each-ref')];
+async function refused(repo: string, to: { name: string; remote: string | null }, says: RegExp): Promise<void> {
+  const before = asItIs(repo);
+  const { folder, git } = own(repo);
+  await assert.rejects(git.switchBranch(folder, to), says);
+  assert.deepEqual(asItIs(repo), before);
+}
+
+test('the owner’s folder goes to another branch, and what is not committed comes along', async () => {
+  const repo = makeRepo();
+  sh(repo, 'switch', '-q', '-c', 'feat/new-header');
+  commit(repo, 'header.txt', 'new\n');
+  sh(repo, 'switch', '-q', 'main');
+  writeFileSync(join(repo, 'README.md'), 'mine\n');
+  writeFileSync(join(repo, 'note.txt'), 'mine\n');
+  const { folder, git } = own(repo);
+  await git.switchBranch(folder, { name: 'feat/new-header', remote: null });
+  assert.equal(sh(repo, 'branch', '--show-current'), 'feat/new-header');
+  assert.equal(readFileSync(join(repo, 'header.txt'), 'utf8'), 'new\n');
+  assert.equal(sh(repo, 'status', '--porcelain'), 'M README.md\n?? note.txt');
+});
+
+test('a branch that only a remote has gets one here that follows it', async () => {
+  const { repo, remote } = makeRepoWithRemote();
+  sh(repo, 'remote', 'add', 'team', remote);
+  sh(repo, 'push', '-q', 'team', 'main:feat/old-idea');
+  const { folder, git } = own(repo);
+  await git.switchBranch(folder, { name: 'feat/old-idea', remote: 'team' });
+  assert.equal(sh(repo, 'rev-parse', '--abbrev-ref', '@{upstream}'), 'team/feat/old-idea');
+  assert.equal(sh(repo, 'branch', '--show-current'), 'feat/old-idea');
+});
+
+test('a switch that would write over something says what, and does nothing', async () => {
+  const repo = makeRepo();
+  sh(repo, 'switch', '-q', '-c', 'other');
+  commit(repo, 'README.md', 'other\n');
+  for (const n of [1, 2, 3, 4, 5, 6]) commit(repo, `new ${n}.txt`, 'other\n');
+  sh(repo, 'switch', '-q', 'main');
+  writeFileSync(join(repo, 'README.md'), 'mine\n');
+  await refused(repo, { name: 'other', remote: null }, /^Error: other has another version of what you changed and did not commit: README\.md\. Commit it or put it away first\.$/);
+  for (const n of [1, 2, 3, 4, 5, 6]) writeFileSync(join(repo, `new ${n}.txt`), 'mine\n');
+  await refused(repo, { name: 'other', remote: null }, /did not commit: README\.md, new 1\.txt, new 2\.txt, new 3\.txt, new 4\.txt and 2 more\. Commit them/);
+  assert.equal(readFileSync(join(repo, 'new 6.txt'), 'utf8'), 'mine\n');
+});
+
+test('only to a branch that is there, and only in the project’s own folder', async () => {
+  const { repo } = makeRepoWithRemote();
+  sh(repo, 'branch', 'other');
+  sh(repo, 'tag', 'v1');
+  for (const [name, remote] of [['nothing', null], ['v1', null], ['HEAD', null], ['main~0', null], ['--detach', null], ['', null], ['other', 'origin'], ['main', 'nobody'], ['main', '../heads']] as const) await refused(repo, { name, remote }, /There is no branch/);
+  const beside = join(tmp('beside'), 'try');
+  sh(repo, 'worktree', 'add', '-q', '-b', 'try', beside);
+  const { git } = own(repo);
+  for (const place of [{ project: 'shop', chat: 1 }, { project: 'shop', task: 1 }, { project: 'shop', tree: 'try' }]) await assert.rejects(git.switchBranch({ place, path: beside, repo }, { name: 'other', remote: null }), /Only your own folder/);
+  assert.equal(sh(beside, 'branch', '--show-current'), 'try');
+  await refused(repo, { name: 'try', remote: null }, new RegExp(`^Error: try is open in another worktree, ${beside}\\.$`));
+  rmSync(beside, { recursive: true });
+  await refused(repo, { name: 'try', remote: null }, /whose folder is gone: .*git worktree prune/);
+});
+
+test('not in the middle of a merge or a rebase, and not away from a commit that no branch has', async () => {
+  const repo = makeRepo();
+  sh(repo, 'switch', '-q', '-c', 'other');
+  commit(repo, 'README.md', 'other\n');
+  sh(repo, 'switch', '-q', 'main');
+  commit(repo, 'README.md', 'mine\n');
+  for (const what of ['merge', 'rebase', 'cherry-pick']) {
+    assert.throws(() => sh(repo, what, 'other'));
+    await refused(repo, { name: 'other', remote: null }, /Git is in the middle of something in your folder/);
+    // Its lines are settled, and it goes on all the same.
+    sh(repo, 'checkout', '-q', '--ours', 'README.md');
+    sh(repo, 'add', '.');
+    await refused(repo, { name: 'other', remote: null }, /Git is in the middle of something in your folder/);
+    sh(repo, what, '--abort');
+  }
+  sh(repo, 'switch', '-q', '--detach');
+  await own(repo).git.switchBranch(own(repo).folder, { name: 'main', remote: null });
+  sh(repo, 'switch', '-q', '--detach');
+  const lost = commit(repo, 'lost.txt', 'lost\n');
+  await refused(repo, { name: 'main', remote: null }, new RegExp(`no branch has your newest commit, ${lost.slice(0, 7)}`));
+  sh(repo, 'tag', 'keep');
+  await own(repo).git.switchBranch(own(repo).folder, { name: 'main', remote: null });
+});
+
+test('a switch starts nothing the repository names, and does not leave its files unreadable', async () => {
+  const repo = makeRepo();
+  const mark = join(tmp('mark'), 'ran');
+  sh(repo, 'switch', '-q', '-c', 'other');
+  commit(repo, 'secret.txt', 'sealed\n');
+  sh(repo, 'switch', '-q', 'main');
+  mkdirSync(join(repo, '.git/hooks'), { recursive: true });
+  writeFileSync(join(repo, '.git/hooks/post-checkout'), `#!/bin/sh\ntouch ${mark}\n`, { mode: 0o755 });
+  sh(repo, 'config', 'core.fsmonitor', `touch ${mark}`);
+  // One that does nothing on the way out: files come out as they are.
+  sh(repo, 'config', 'filter.strip.smudge', 'cat');
+  sh(repo, 'config', 'filter.strip.clean', `touch ${mark}; cat`);
+  const { folder, git } = own(repo);
+  await git.switchBranch(folder, { name: 'other', remote: null });
+  await git.switchBranch(folder, { name: 'main', remote: null });
+  for (const field of ['smudge', 'process']) {
+    sh(repo, 'config', `filter.git-crypt.${field}`, `touch ${mark}; cat`);
+    const before = readFileSync(join(repo, '.git/HEAD'), 'utf8');
+    await assert.rejects(git.switchBranch(folder, { name: 'other', remote: null }), /git-crypt.*Switch in the terminal/);
+    assert.equal(readFileSync(join(repo, '.git/HEAD'), 'utf8'), before);
+    sh(repo, 'config', '--unset', `filter.git-crypt.${field}`);
+  }
+  // Git LFS set up for this repository only is what it is everywhere.
+  sh(repo, 'config', 'filter.lfs.smudge', 'git-lfs smudge -- %f');
+  sh(repo, 'config', 'filter.lfs.process', 'git-lfs filter-process');
+  await git.switchBranch(folder, { name: 'other', remote: null });
+  assert.equal(existsSync(mark), false);
+});
+
+test('two switches at once: the first one counts', async () => {
+  const repo = makeRepo();
+  sh(repo, 'branch', 'a');
+  sh(repo, 'branch', 'b');
+  const { folder, git } = own(repo);
+  const [first, second] = await Promise.allSettled([git.switchBranch(folder, { name: 'a', remote: null }), git.switchBranch(folder, { name: 'b', remote: null })]);
+  assert.deepEqual([first.status, second.status], ['fulfilled', 'rejected']);
+  assert.equal(sh(repo, 'branch', '--show-current'), 'a');
+  await git.switchBranch(folder, { name: 'b', remote: null });
+});
+
+test('a tag or a branch that is called like another changes nothing', async () => {
+  const { repo } = makeRepoWithRemote();
+  sh(repo, 'push', '-q', 'origin', 'main:idea');
+  sh(repo, 'tag', 'main');
+  sh(repo, 'tag', 'idea');
+  sh(repo, 'branch', 'origin/idea');
+  const { folder, git, look } = own(repo);
+  assert.equal((await git.where(folder)).branch, 'main');
+  assert.equal((await look())!.trees[0].branch, 'main');
+  await git.switchBranch(folder, { name: 'idea', remote: 'origin' });
+  assert.equal(sh(repo, 'config', 'branch.idea.merge'), 'refs/heads/idea');
+  assert.equal(sh(repo, 'config', 'branch.idea.remote'), 'origin');
+  assert.deepEqual(await git.where(folder), { branch: 'idea', head: null, ahead: 0, behind: 0 });
+  await git.switchBranch(folder, { name: 'main', remote: null });
+  assert.equal(sh(repo, 'symbolic-ref', 'HEAD'), 'refs/heads/main');
 });
