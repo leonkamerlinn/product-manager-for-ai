@@ -55,8 +55,8 @@ export function note(d: Domain, id: number, text: string) {
 }
 
 /** A task that a runner builds now. */
-export function building(d: Domain, title = 'Add the export', plan = 'the plan') {
-  const t = d.createTask({ project: 'demo', kind: 'feature', title, body: '', released: true });
+export function building(d: Domain, title = 'Add the export', plan = 'the plan', project = 'demo') {
+  const t = d.createTask({ project, kind: 'feature', title, body: '', released: true });
   d.claimTask(t.id);
   d.submitPlan(t.id, { plan });
   accept(d, t.id);
@@ -86,3 +86,9 @@ export const PROBLEM: ReviewProblem = { file: 'src/export.ts', line: 12, what: '
 const by = { profile: 'claude', model: 'opus', effort: 'high' } as const;
 export const passes = (d: Domain, id: number, n = 1, note = '') => says(d, id, { result: 'reviewed', commit: SHA(n), ok: true, note, problems: [], ...by });
 export const sendsBack = (d: Domain, id: number, n = 1, problems = [PROBLEM]) => says(d, id, { result: 'reviewed', commit: SHA(n), ok: false, note: '', problems, ...by });
+/** The builder hands in again, checked. */
+export function again(d: Domain, id: number, n: number, session = 'session-1', tests: 'passed' | 'none' = 'passed') {
+  runs(d, id, { session_id: session });
+  handIn(d, id, `Try ${n}.`);
+  verified(d, id, n, tests);
+}

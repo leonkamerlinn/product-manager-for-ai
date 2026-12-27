@@ -2,6 +2,7 @@
 import { api, useLoad, type ProjectInfo, type TaskSummary } from '../../../../web/src/api.ts';
 import { href } from '../../../../web/src/nav.ts';
 import type { Chat, RunnerView } from '../shared/bridge.ts';
+import { stepPart } from '../shared/steps.ts';
 import { drafts, runner } from './desk.ts';
 import { ago, clock, Icon, Pencil } from './parts.tsx';
 import { to, type Route } from './route.ts';
@@ -86,7 +87,7 @@ export function Sidebar({ route, projects, problem }: { route: Route; projects: 
           <small className="busy">
             <Pencil />
             <span className="cut">
-              {r.project}, {ago(r.started_at)}
+              {[stepPart(r.step), r.project, ago(r.started_at)].filter(Boolean).join(', ')}
             </span>
           </small>
         </a>

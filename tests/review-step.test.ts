@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Domain } from '../server/domain/tasks.ts';
 import type { HandInResult } from '../server/domain/types.ts';
-import { accept, building, failure, handIn, helloOf, itemOf, keyOf, note, passes, PROBLEM, REVIEWS, runs, says, sendsBack, setup, SHA, verified } from './support/domain.ts';
+import { accept, again, building, failure, handIn, helloOf, itemOf, keyOf, note, passes, PROBLEM, REVIEWS, runs, says, sendsBack, setup, SHA, verified } from './support/domain.ts';
 
 const status = (d: Domain, id: number) => d.getTaskDetail(id).task.status;
 const last = (d: Domain, id: number) => d.getTaskDetail(id).hand_ins.at(-1)!;
@@ -15,12 +15,6 @@ function inReview(hello: Record<string, unknown> = {}, title?: string) {
   handIn(w.d, id);
   verified(w.d, id);
   return { ...w, id };
-}
-/** The builder hands in again, checked. */
-function again(d: Domain, id: number, n: number, session = 'session-1') {
-  runs(d, id, { session_id: session });
-  handIn(d, id, `Try ${n}.`);
-  verified(d, id, n);
 }
 
 test('a checked build waits for the reviewer: its account, model and effort, and a session of its own', () => {

@@ -34,3 +34,12 @@ test('a repository added or removed meanwhile is not a change of a setting', () 
   next.server = 'https://other.example';
   assert.deepEqual(patchOf(config, next), { server: 'https://other.example' });
 });
+
+test('the Senior Orchestrator: one field at a time, and the account back to the usual one', () => {
+  const was = { ...config, orchestrator: { profile: 'claude2', model: 'opus', effort: 'high', review: true } };
+  const next = structuredClone(was) as any;
+  next.orchestrator.review = false;
+  next.orchestrator.profile = undefined;
+  assert.deepEqual(patchOf(was, next), { orchestrator: { profile: null, review: false } });
+  assert.equal(patchOf(was, structuredClone(was)), null);
+});

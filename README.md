@@ -108,7 +108,7 @@ The rules stay where they were:
 - **Nothing is built before you accept.** The sessions the runner starts work through the same MCP tools, and every guard applies to them unchanged.
 - **You see the exact text.** The task page shows what the runner gives the agent, under **What the runner tells the agent**. The runner adds nothing to it.
 - **The runner can't decide for you.** Its own sign-in reads the work queue and reports what runs. It can't answer questions, accept plans or mark tasks done.
-- **You merge.** The runner and its agents never merge a pull request, and the runner never deletes a branch. The agent is told so, and the runner guards every run: to the task's repository its git pushes only the task's own branch (not `main`, no tag, no deletion), and its commands may not run `gh pr merge`, call GitHub's merge endpoint, or push past that check (`--no-verify`). The repository's own git hooks still run. This stops the ordinary ways, including by mistake; an agent set on getting around it could. Branch protection on GitHub does not help here: the agents push with your own login, which can bypass it.
+- **You merge.** The runner and its agents never merge a pull request, and the runner never deletes a branch. An agent commits and hands in; the runner itself pushes the task's branch and opens the pull request, and nothing else. The agent is told so, and the runner guards every run: a push to the task's repository is refused, and so is every `gh` command that writes to GitHub. This stops the ordinary ways, including by mistake; an agent set on getting around it could. Branch protection on GitHub does not help here: a command on your Mac has your own login, which can bypass it.
 
 ### Set it up
 
@@ -141,7 +141,7 @@ On the Mac that does the work. It needs Node 24+, git, this repository (`npm ins
 - **Run by, Model, Effort** are on the task page, under the title, once a runner has served the project. **Run by** is **Runner's default**, one of the Claude accounts on the Mac (`claude`, `claude2`), or **Me by hand**, which keeps the runner away from the task.
 - **`/pm:work` and the runner don't collide.** A `/pm:work` session in a project with a connected runner is given only the tasks set to run by hand.
 - **Where it shows.** The list, the board and the task page say **A runner on mac-mini serves this project (1 of 2 running)**, and a task an agent works on carries **Running on mac-mini**. A runner that stops saying hello reads as **was last seen 12 min ago** after 90 seconds.
-- **One step, one run.** Claiming and planning, reading your feedback, starting an accepted plan, building it, and answering a check are each a run. Whether the step got done is read from Plan desk, never from what the CLI printed.
+- **One step, one run.** Claiming and planning, reading your feedback, starting an accepted plan, building it, [reviewing](#the-review) and fixing it, and answering a check are each a run. Whether the step got done is read from Plan desk, never from what the CLI printed.
 - **When a run fails**, the runner tries the step again after 15 seconds: 3 attempts in all. Then it gives up: the task page shows the last error with **Try again** (or `npm run runner -- retry 12`), and the Problems page has a row from **Runner**. A run longer than `run_timeout_minutes` is stopped and counts as a failed attempt.
 - **What is not the task's fault uses no attempt.** A run that could not start (the repository's remote can't be reached, say) is tried again five minutes later. A profile that is signed out of Claude, or has no working `pm` connection, is set aside: nothing more is started with it. A signed-out profile is tried again every five minutes; one without its connection after five minutes, then ten, twenty, and so on up to an hour apart, because each of those tries is a run you pay for. Saving the config file makes the runner try at once. The task page, `status` and the Problems page say why, with the command to put it right; the runner goes on by itself once it is.
 - **A task that waits for another** (**Waits for tasks** in its hold) starts building only once the other task's pull request is merged. Until then the task page says what it waits for. A pull request that was closed, or that GitHub can't be asked about, keeps it waiting.
@@ -150,14 +150,31 @@ Each task gets one worktree, `~/.plandesk/worktrees/<project>/task-<id>`, on a b
 
 ### Handing in
 
-To hand in a build, the agent pushes the task's branch, opens a pull request and calls `submit_for_review` with its address. The runner attaches a check to that call, and the call is refused, with what to fix, until all of this holds:
+To hand in a build, the agent commits and calls `submit_for_review`. The runner attaches a check to that call, and the call is refused, with what to fix, until all of this holds:
 
 1. the worktree is on the task's own branch, and everything is committed;
 2. after a fetch, the branch contains the tip of the default branch;
-3. the repository's `test_command` passes (skipped when none is set);
-4. for a pull request: what was pushed is what was tested, and the call names the pull request.
+3. the repository's `test_command` passes (skipped when none is set).
 
-The agent fixes what the check names (a rebase, a failing test) in the same session and calls again. With branch delivery nothing is pushed, and the agent passes the commit instead.
+The agent fixes what the check names (a rebase, a failing test) in the same session and calls again. When the call went through, the runner looks at the commit once more by itself, so nothing depends on the agent's word. Then comes [the review](#the-review), and after it the runner pushes that one commit to the task's branch and opens the pull request, or updates the one there is. With branch delivery nothing is pushed. Only then is the task yours to test.
+
+- **The pull request says** what was done, the test steps, and whether the work was reviewed. It does not say what the reviewer found, and has no link to Plan desk: a repository can be public.
+- **The default branch moved on meanwhile?** The runner brings the branch up to date and runs the tests again. When the two do not fit together, the builder puts that right.
+- **It could not be pushed?** After three tries you get the task all the same, with the reason and **Try again** on its page.
+- **The runner's push runs no hook of the repository**, such as a `pre-push`. It pushes to the one address `origin` has; with two, or with one for fetching and another for pushing, it leaves that to you and says so.
+
+### The review
+
+When a build is finished and its tests pass, another Claude reads it before you hear of it: the Senior Orchestrator, in a new session, with the plan you accepted, your answers and the change itself. It looks for departures from the plan, bugs, tests that are missing or were weakened, and changes nobody asked for. It cannot edit, and what it may have changed in the task's copy is put back.
+
+- **Passed:** the work comes to you, with **Reviewed by** and a note when there is something you should know.
+- **Sent back:** the builder gets the problems and fixes them in the session it built in. You hear nothing yet. Then it is reviewed again.
+- **Sent back twice:** the Senior Orchestrator finishes it itself, and you read **Not independently checked: Claude finished this itself**, with what was left. A task with such a mark, or with **Not reviewed**, always comes to you, also when you let Claude mark it done.
+- **Building and review** on the task page has a line for each: who built, who reviewed, what was sent back, what it waits for. The lists say it in a word: Building, In review, Being fixed, Being finished.
+- **You don't want to wait?** **Show it to me now** gives you the finished build at once, marked **Not reviewed**. **Review** beside **Run by** switches it off for one task, or names the account that does it.
+- **No review could be had?** After three tries the task comes to you with the reason. When a review has not started an hour after it could, a notification says so and why.
+- A verdict is about one commit. Write to Claude, or commit something to the branch, and the new state is checked and reviewed again.
+- The usual account, `opus` and `high` do it unless you choose otherwise: `orchestrator` in the [settings](#settings), or **Senior Orchestrator** in the desktop app's Settings. It costs one more run for each build.
 
 ### Watching a run
 
@@ -182,6 +199,7 @@ A profile is one Claude Code settings folder on the Mac. Two come ready: `claude
 | `default_profile` | `claude` | The account for a task set to **Runner's default** |
 | `paused` | `false` | `true` starts nothing new; what runs goes on |
 | `run_timeout_minutes` | `120` | The longest one run may take |
+| `orchestrator` | on | Who [reviews](#the-review) finished builds: `review` (`true`), `profile` (left out: `default_profile`), `model` (`opus`), `effort` (`high`) |
 | `drivers` | `claude`, `claude2` | By profile name: `command` (`claude`), `config_dir` (the profile's settings folder; leave it out for the CLI's own), `permission_mode` (`auto`), `mcp_server` (`pm`, the name of the Plan desk connection in that profile), `mcp_servers` (left out: every tool server the profile has; a list: Plan desk's plus those; `[]`: Plan desk's only), `strict_mcp` (`false`) |
 | `repos` | none | By project name: `path`, `test_command` (for example `"npm test"`), `deliver` (`"pr"` or `"branch"`; left out, the remote decides), and for the desktop app `setup_command` (runs once in each new copy, for example `"npm ci"`), `dev_command` (the preview runs it, for example `"npm run dev"`), `dev_address` (its page, for example `"http://localhost:3000"`; left out, the first address on this Mac that the command prints) and `copy_files` (files git does not have that a new copy gets, for example `".env"`; none unless you name them) |
 
@@ -193,6 +211,7 @@ npm run runner -- set default_profile claude2
 npm run runner -- set repos.shop.test_command "npm test"
 npm run runner -- set repos.shop.test_command --default     # back to the default; an optional value is taken out
 npm run runner -- set --json '{"server":"https://desk.example","repos":{"shop":{"deliver":null}}}'
+npm run runner -- set orchestrator.review false             # finished builds come to you without a review
 npm run runner -- remove shop                               # stop serving a repository
 ```
 
@@ -359,6 +378,7 @@ What to expect:
 - **One new task** is named ("Read the plan: #12 Fix the login button (shop)") and a click opens it. **Several at once** are counted ("3 tasks need you: 2 in shop, 1 in blog.") and a click opens the home page. A newer notification replaces the one before.
 - **Each browser has its own switch.** The 20 browsers switched on last are kept. Switch it off in a browser and that browser is forgotten.
 - **Signing out** (public mode) stops the notifications in that browser first. They come back when you sign in there again, if the switch was on.
+- **A finished build whose review has not started after an hour** is told once, with the reason. A build that was sent back is not.
 - **Your own moves don't notify**, and neither does what was already waiting when you switched it on.
 - **Without push** (an older browser, or a browser cut off from its push service), a computer still shows a notification while a Plan desk tab is open and in the background. The ⓘ beside the switch says when that is the case.
 
@@ -442,7 +462,8 @@ Problems live in the app's database, so a deploy doesn't wipe them. The server l
 | Claude is planning | Claude is writing or revising the plan. |
 | Waiting for you | A plan revision needs your answers and decision. |
 | Plan accepted | Claude may start implementing. |
-| In progress | Claude is implementing the accepted plan. |
+| Building | Claude is implementing the accepted plan. |
+| Being checked, In review, Being fixed, Being finished, Going to GitHub | The build is finished, and a runner [checks and reviews](#the-review) it before it is yours. |
 | Needs review | Claude says it's done. Test it. |
 | Ready to test | Claude gave you test steps: work through the checklist. |
 | Done | You marked it done. |
@@ -536,7 +557,7 @@ Layout:
 - `server/publicPost.ts`: the request to a push service: a POST that only ever connects to a public address.
 - `web/src/`: the React UI. The text behind every info icon is in `components/Explanations.tsx`; `components/Info.tsx` is the icon itself.
 - `web/public/`: what makes the UI installable: the service worker (`sw.js`), the manifest and the icons.
-- `runner/`: the [runner](#runner), TypeScript that Node runs directly, with no dependency of its own. `index.ts` has the commands, `settings.ts` what a change to the settings may touch, `loop.ts` the runner itself, `scheduler.ts` decides what to start, `worktree.ts` and `lock.ts` do the git work, `drivers.ts` starts the CLI and reads its output, `gate.ts` is the check on a hand-in, `auth.ts` the sign-in, `launchd.ts` the LaunchAgent, `status.ts` the file the menu bar app reads.
+- `runner/`: the [runner](#runner), TypeScript that Node runs directly, with no dependency of its own. `index.ts` has the commands, `settings.ts` what a change to the settings may touch, `loop.ts` the runner itself, `scheduler.ts` decides what to start, `worktree.ts` and `lock.ts` do the git work, `drivers.ts` starts the CLI and reads its output, `checks.ts` what a finished build must hold, `gate.ts` the same as a check on the agent's call, `chores.ts` and `deliver.ts` what the runner does itself (look again, push, pull request), `review.ts` the review, `guard.ts` what an agent may not run, `auth.ts` the sign-in, `launchd.ts` the LaunchAgent, `status.ts` the file the menu bar app reads.
 - `runner/local/`: the runner's socket for the desktop app. `runner/chat/`: chats: the CLI's two-way mode, the copies, undo, keep and discard.
 - `apps/desktop/`: the desktop app, on Electron, with its own `package.json`. `src/main` is what has the owner's rights (the sign-in, files, git, terminals, the preview), `src/shared/bridge.ts` every call the page may make, `src/renderer` the page. It shows the web app's own task pages, from `web/src`. `tests/support/desk.ts` starts an example Plan desk with a stand-in for `claude`.
 - `apps/macos/`: the menu bar app, a Swift package. `Sources/PlanDeskCore` reads the status, edits the config and starts the runner's commands, and holds the settings window's model (what it reads, what it sends and when it asks), and is what the tests cover; `Sources/PlanDesk` is the menu, the settings window and its alerts.

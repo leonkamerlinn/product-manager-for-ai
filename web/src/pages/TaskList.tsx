@@ -332,7 +332,7 @@ export function TaskList({ project }: { project: string }) {
                       {t.revision_count > 0 && <span title="Plan revisions">rev {t.revision_count}</span>}
                       {t.unread_by_claude > 0 && t.status !== 'closed' && <span className="unread">Claude hasn't read your reply</span>}
                     </span>
-                    <StatusBadge status={t.status} released={!!t.released} testing={t.test_step_count > 0} checking={t.checking} />
+                    <StatusBadge status={t.status} released={!!t.released} testing={t.test_step_count > 0} checking={t.checking} part={t.part} />
                   </div>
                 </li>
               ))}

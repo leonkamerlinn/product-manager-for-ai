@@ -131,6 +131,8 @@ export interface TaskSummary extends Task {
   test_step_count: number;
   /** The user asked Claude to check their results and Claude hasn't answered yet. */
   checking: boolean;
+  /** What the finished build waits for; null while it is being built, and when the task is not in progress. */
+  part: NextStep | null;
   priority: Priority;
   execution: ExecutionConfig;
   /** What a runner last reported about the task; null when no runner ever ran it. */
@@ -1689,6 +1691,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
         (SELECT COUNT(*) FROM test_steps s WHERE s.task_id = t.id AND s.sent_message_id IS NULL
            AND s.round = (SELECT MAX(round) FROM test_steps s2 WHERE s2.task_id = t.id)) AS test_step_count,
         (t.status = 'needs_review' AND ${PENDING_CHECK_SQL}) AS checking,
+        CASE WHEN t.status = 'in_progress' THEN (SELECT h.next FROM hand_ins h WHERE h.task_id = t.id AND h.next != 'over' ORDER BY h.id DESC LIMIT 1) END AS part,
         COALESCE((SELECT pr.priority FROM task_priority pr WHERE pr.task_id = t.id), 'normal') AS priority,
         x.agent_profile AS exec_profile, x.model AS exec_model, x.effort_level AS exec_effort,
         EXISTS(SELECT 1 FROM task_runtime rt WHERE rt.task_id = t.id) AS has_runtime,

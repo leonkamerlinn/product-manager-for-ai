@@ -98,7 +98,7 @@ function Card({ t }: { t: TaskSummary }) {
         <span className="muted small">#{t.id}</span>
         <PriorityTag priority={t.priority} />
         <RunTag runtime={t.runtime} />
-        <StatusBadge status={t.status} released={!!t.released} testing={t.test_step_count > 0} checking={t.checking} />
+        <StatusBadge status={t.status} released={!!t.released} testing={t.test_step_count > 0} checking={t.checking} part={t.part} />
       </div>
       <a className="card-title row-link" href={href.task(t.id)}>
         {t.title}

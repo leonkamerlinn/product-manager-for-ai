@@ -97,6 +97,16 @@ export function ExecutionInfo() {
   );
 }
 
+export function ReviewInfo() {
+  return (
+    <Info about="Review">
+      When the build is finished and the tests pass, another Claude reads it before you hear of it. What it finds goes back to the builder. After
+      the second time, Claude finishes the work itself, and you see that nobody else checked it. The account, the model and the default are in the
+      Mac app's Settings, under Senior Orchestrator. Off: finished work comes to you right away.
+    </Info>
+  );
+}
+
 export function RunnerInfo() {
   return (
     <Info about="The runner">

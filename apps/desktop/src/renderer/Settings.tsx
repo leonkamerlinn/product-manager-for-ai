@@ -1,5 +1,6 @@
 // The runner's settings, and this app's. What is changed here waits for Save, as one change.
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { AGENT_MODELS, EFFORT_LEVELS, type AgentModel, type EffortLevel } from '../../../../server/domain/types.ts';
 import type { Settings as Read } from '../shared/bridge.ts';
 import { Head } from './ChatPane.tsx';
 import { attempt, desk, lookAtRunner, runner, tell, useDesk } from './desk.ts';
@@ -103,6 +104,7 @@ export function Settings() {
 
   const driver = (name: string, change: Partial<Driver>) => setDraft({ ...draft, drivers: { ...draft.drivers, [name]: { ...draft.drivers[name], ...change } } });
   const repo = (name: string, change: Partial<Repo>) => setDraft({ ...draft, repos: { ...draft.repos, [name]: { ...draft.repos[name], ...change } } });
+  const senior = (change: Partial<Config['orchestrator']>) => setDraft({ ...draft, orchestrator: { ...draft.orchestrator, ...change } });
   const counts = [...new Set([1, 2, 3, 4, 5, 6, 7, 8, read.config.max_active_tasks])].sort((a, b) => a - b);
   const can = !!about?.canCommand && !busy;
   const running = view?.status?.running.length ?? 0;
@@ -216,6 +218,42 @@ export function Settings() {
               );
             })}
           </section>
+
+          {/* A runner from before it has no such settings. */}
+          {draft.orchestrator && (
+            <section>
+              <h2>Senior Orchestrator</h2>
+              <p className="muted">Another Claude than the one that built it. It reads finished work, and what the builder cannot put right in two tries it finishes itself.</p>
+              <label className="opt">
+                <input type="checkbox" checked={draft.orchestrator.review} onChange={(e) => senior({ review: e.target.checked })} />
+                <span>
+                  Review finished work before I see it<small>You can choose otherwise for a single task, on its page.</small>
+                </span>
+              </label>
+              <Field label="Account" hint="At its limit, another one does it">
+                <select value={draft.orchestrator.profile ?? ''} onChange={(e) => senior({ profile: e.target.value || undefined })}>
+                  <option value="">The usual one ({draft.default_profile})</option>
+                  {Object.keys(draft.drivers).map((n) => (
+                    <option key={n}>{n}</option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Model">
+                <select value={draft.orchestrator.model} onChange={(e) => senior({ model: e.target.value as AgentModel })}>
+                  {AGENT_MODELS.map((m) => (
+                    <option key={m}>{m}</option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Effort">
+                <select value={draft.orchestrator.effort} onChange={(e) => senior({ effort: e.target.value as EffortLevel })}>
+                  {EFFORT_LEVELS.map((l) => (
+                    <option key={l}>{l}</option>
+                  ))}
+                </select>
+              </Field>
+            </section>
+          )}
 
           <section>
             <h2>Repositories</h2>

@@ -7,11 +7,13 @@ import type {
   ClaudeView,
   Comment,
   ExecutionConfig,
+  HandIn,
   Hold,
   Kind,
   Message,
   MessageKind,
   ReplyImage,
+  ReviewChoice,
   RunnerInfo,
   Runtime,
   Tag,
@@ -128,6 +130,11 @@ export const api = {
   setExecution: (id: number, execution: ExecutionConfig) => call<{ execution: ExecutionConfig }>('PUT', `/tasks/${id}/execution`, execution),
   /** After the runner gave up on a task: let it try the step again. */
   retryRun: (id: number) => call<{ runtime: Runtime }>('POST', `/tasks/${id}/runtime/retry`),
+  /** The owner takes a finished build without its review. */
+  showNow: (id: number) => call<HandIn>('POST', `/tasks/${id}/show-now`),
+  /** What was not pushed, or has no pull request, is tried once more. */
+  deliverAgain: (id: number) => call<HandIn>('POST', `/tasks/${id}/deliver-again`),
+  setReview: (id: number, review: ReviewChoice) => call<ReviewChoice>('PUT', `/tasks/${id}/review`, review),
   runnerPrompt: (id: number) => call<RunnerPrompt>('GET', `/tasks/${id}/runner-prompt`),
   /** States the task's whole hold; with no day and no tasks it is cleared. */
   setHold: (id: number, hold: { not_before: string | null; waits_for: number[] }) => call<{ hold: Hold | null }>('PUT', `/tasks/${id}/hold`, hold),

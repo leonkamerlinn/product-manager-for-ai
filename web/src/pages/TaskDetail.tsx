@@ -9,13 +9,14 @@ import { SectionHelper } from '../components/HelperPanel.tsx';
 import { pendingCheck, ReplyPanel, useReply } from '../components/ReplyPanel.tsx';
 import { ReplyBar } from '../components/ReplyBar.tsx';
 import { ClaudePresence } from '../components/Presence.tsx';
-import { AutoDoneInfo, DraftInfo, ExecutionInfo, FillAnswersInfo, HoldInfo, PriorityInfo, RunnerInfo } from '../components/Explanations.tsx';
+import { AutoDoneInfo, DraftInfo, ExecutionInfo, FillAnswersInfo, HoldInfo, PriorityInfo, ReviewInfo, RunnerInfo } from '../components/Explanations.tsx';
 import { Comments, useCommentDraft } from '../components/Comments.tsx';
 import { ImageStrip } from '../components/ImageStrip.tsx';
 import { useImageViewer } from '../components/ImageViewer.tsx';
 import { PlanDiff } from '../components/PlanDiff.tsx';
 import { currentSteps, TestChecklist, useResultDrafts } from '../components/TestChecklist.tsx';
 import { GitLine } from '../components/Git.tsx';
+import { HandIns, ReviewWord, ShowNow } from '../components/HandIns.tsx';
 import { LoadError, RefreshNotice } from '../components/LoadState.tsx';
 import { reveal } from '../scroll.ts';
 import { usePageTitle } from '../title.ts';
@@ -24,6 +25,7 @@ import { canReopen, justReopened, reopenEffect } from '../reopen.ts';
 import { elsewhereLine } from '../inbox.ts';
 import { taskNotes, unseenNote } from '../notes.ts';
 import { blockingOf, closedBlockers, parseTaskNumbers, startsWhen } from '../hold.ts';
+import { partText, reviewValue, toReviewChoice } from '../handIns.ts';
 import { ProjectsContext, useProjectInfo } from '../projects.ts';
 import {
   AGENT_MODELS,
@@ -37,6 +39,8 @@ import {
   type MessageKind,
   type Priority,
   type RelatedTask,
+  type ReviewChoice,
+  type Reviewer,
   type RevisionDetail,
   type Runtime,
   type Status,
@@ -82,7 +86,7 @@ function explainStatus(d: TaskDetail): string {
       return `You accepted the plan. It is on hold: Claude starts ${startsWhen(blockingOf(d.hold))}.${stuck}${notRead}`;
     }
     case 'in_progress':
-      return `Claude is implementing the accepted plan.${notRead}`;
+      return `${partText(d) ?? 'Claude is implementing the accepted plan.'}${notRead}`;
     case 'needs_review': {
       const check = pendingCheck(d);
       if (check) {
@@ -332,6 +336,50 @@ function ExecutionEditor({ taskId, execution }: { taskId: number; execution: Exe
         </>
       )}
       <ExecutionInfo />
+      {error && <p className="error">{error}</p>}
+    </div>
+  );
+}
+
+/** Whether another Claude looks at the finished build before the owner does, and which account. `usual`: the runner's settings. */
+function ReviewEditor({ taskId, review, usual }: { taskId: number; review: ReviewChoice; usual: Reviewer | null }) {
+  const [value, setValue] = useState(reviewValue(review));
+  const busy = useRef(false);
+  const [error, setError] = useState<string | null>(null);
+  // As in PriorityEditor.
+  useEffect(() => {
+    if (!busy.current) setValue(reviewValue(review));
+  }, [review.on, review.profile]);
+
+  async function change(next: string) {
+    if (busy.current) return;
+    busy.current = true;
+    const before = value;
+    setValue(next);
+    setError(null);
+    try {
+      setValue(reviewValue(await api.setReview(taskId, toReviewChoice(next))));
+    } catch (e) {
+      setValue(before);
+      setError((e as Error).message);
+    } finally {
+      busy.current = false;
+    }
+  }
+
+  return (
+    <div className="exec-editor">
+      <label>
+        <span className="muted small">Review</span>
+        <select value={value} onChange={(e) => void change(e.target.value)}>
+          <option value="">{usual ? `Default (${usual.on ? 'on' : 'off'})` : 'Default'}</option>
+          <option value="on">On</option>
+          <option value="claude">On, by claude</option>
+          <option value="claude2">On, by claude2</option>
+          <option value="off">Off</option>
+        </select>
+      </label>
+      <ReviewInfo />
       {error && <p className="error">{error}</p>}
     </div>
   );
@@ -818,8 +866,11 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
   // While you review, and after: what Claude did comes right after the description, not under the plan.
   const summaryOnTop = task.status === 'needs_review' || task.status === 'done' ? reviewSummary : undefined;
   const who = turn(task, !!pendingCheck(d));
+  const step = d.hand_ins.at(-1)?.next;
+  const openStep = step === undefined || step === 'over' ? null : step;
   // The runner's controls show once a runner has served the project, or when the task already says who runs it.
-  const runnerKnown = !!useProjectInfo(d.project.name)?.runner;
+  const runnerInfo = useProjectInfo(d.project.name)?.runner;
+  const runnerKnown = !!runnerInfo;
   const executionSet = !!(d.execution.agent_profile || d.execution.model || d.execution.effort_level);
   const live = task.status !== 'done' && task.status !== 'closed';
   // Until the project's tasks have loaded, this task is the one known to be with Claude.
@@ -892,7 +943,7 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
             <KindTag kind={task.kind} />
             {d.by_claude && <ByClaudeTag />}
             <span className="muted">#{task.id}</span>
-            <StatusBadge status={task.status} released={!!task.released} testing={testing} checking={!!pendingCheck(d)} />
+            <StatusBadge status={task.status} released={!!task.released} testing={testing} checking={!!pendingCheck(d)} part={openStep} />
             <RunTag runtime={d.runtime} />
           </div>
           <h1>{task.title}</h1>
@@ -903,6 +954,7 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
               {explain(d)}
             </p>
             {who === 'claude' && <ClaudePresence project={d.project.name} waiting={withClaude} />}
+            {task.status === 'in_progress' && (openStep === 'verify' || openStep === 'review' || openStep === 'deliver') && <ShowNow taskId={task.id} />}
             {openQuestions.length > 0 && (
               <button type="button" className="linkish" onClick={() => goToQuestion(openQuestions[0].id)}>
                 Go to the first open question ({openQuestions.length} left)
@@ -914,6 +966,7 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
             <TagEditor taskId={task.id} tags={d.tags} />
             <PriorityEditor taskId={task.id} priority={d.priority} />
             {live && (runnerKnown || executionSet) && <ExecutionEditor taskId={task.id} execution={d.execution} />}
+            {live && d.reviewer && d.execution.agent_profile !== 'manual' && <ReviewEditor taskId={task.id} review={d.review} usual={runnerInfo?.review ?? null} />}
             {HOLDABLE.includes(task.status) && <HoldEditor taskId={task.id} hold={d.hold} />}
             {/* Closing Claude's draft (rather than deleting it) keeps it in Claude's list, so it isn't filed again. */}
             {canClose && <CloseTask taskId={task.id} />}
@@ -961,6 +1014,8 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
             </ul>
           </section>
         )}
+
+        <ReviewWord detail={d} />
 
         {summaryOnTop && (
           <section className="block claude-did">
@@ -1088,6 +1143,8 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
             )}
           </details>
         )}
+
+        <HandIns detail={d} />
 
         {progress.length > 0 && (
           <section className="block">
