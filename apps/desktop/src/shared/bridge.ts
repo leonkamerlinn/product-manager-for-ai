@@ -17,11 +17,13 @@ export type Settings = Awaited<ReturnType<typeof shownSettings>>;
 /** An agent is at work in a chat in one of these, or waits for the owner's word to go on. */
 export const BUSY: Chat['state'][] = ['starting', 'working', 'asking'];
 
-/** Code: a chat's copy, a task's copy, or the project's own folder. */
+/** Code: a chat's copy, a task's copy, another worktree of the repository, or the project's own folder. */
 export interface Place {
   project: string;
   chat?: number;
   task?: number;
+  /** Git's own name of the worktree, never where it is; `.` for the main one, when the project's folder is not that. */
+  tree?: string;
 }
 
 export interface FileEntry {

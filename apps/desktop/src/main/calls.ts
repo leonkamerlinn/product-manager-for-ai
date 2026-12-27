@@ -12,6 +12,7 @@ import { readPlaces } from '../../../../runner/places.ts';
 import { PROJECT_NAME } from '../../../../runner/projects.ts';
 import { awayReason, copiesOf } from '../../../../runner/worktree.ts';
 import { BUSY, type Account, type Chat, type ChatView, type DeskCalls, type Place, type PublishLook, type Repository, type RunnerView, type Settings } from '../shared/bridge.ts';
+import { keyOf } from '../shared/place.ts';
 import type { Deletes } from './deleting.ts';
 import { files } from './files.ts';
 import { folderOf, type Folder } from './folders.ts';
@@ -30,8 +31,6 @@ type Calls = { [K in keyof DeskCalls]: (...args: Parameters<DeskCalls[K]>) => Re
 
 /** The runner's LaunchAgent, as in runner/launchd.ts. */
 const LABEL = 'com.plandesk.runner';
-
-const keyOf = (p: Place) => `${p.project}/${p.chat !== undefined ? `chat-${p.chat}` : p.task !== undefined ? `task-${p.task}` : ''}`;
 
 const NAME_RULE = 'A name has letters, digits, dots, dashes or underscores (100 at most), and starts with a letter or digit.';
 
