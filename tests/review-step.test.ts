@@ -311,12 +311,18 @@ test('reviews go before new builds', () => {
 test('what is delivered is what was reviewed: another commit is checked and reviewed too', () => {
   const { d, id } = inReview();
   passes(d, id);
+  says(d, id, { result: 'changed' });
+  assert.deepEqual([last(d, id).next, last(d, id).mark, last(d, id).review], ['verify', null, null]);
   verified(d, id, 2);
-  assert.deepEqual([last(d, id).next, last(d, id).commit_sha, last(d, id).mark, last(d, id).review], ['review', SHA(2), null, null]);
+  assert.deepEqual([last(d, id).next, last(d, id).commit_sha], ['review', SHA(2)]);
+  says(d, id, { result: 'changed' });
+  assert.equal(last(d, id).next, 'verify', 'also while it waits for the review');
+  verified(d, id, 2);
   passes(d, id, 2);
   assert.deepEqual([last(d, id).next, last(d, id).mark], ['deliver', 'reviewed']);
   // The owner has it by now, and does not wait for another review: they are told.
   d.showNow(id);
+  says(d, id, { result: 'changed' });
   verified(d, id, 3);
   assert.deepEqual([last(d, id).next, last(d, id).mark], ['deliver', 'not_reviewed']);
   assert.match(last(d, id).mark_reason!, /after the review/);

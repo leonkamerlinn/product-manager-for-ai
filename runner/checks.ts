@@ -103,10 +103,11 @@ export function runTests(command: string, cwd: string, limitS: number, o: { sign
   });
 }
 
-/** The remote as it is now. */
+/** The default branch as the remote has it now: asked for by name, for an agent can write what a plain fetch brings. */
 export async function fetchBase(o: Pick<WorkToCheck, 'home' | 'repo' | 'worktree' | 'base' | 'safe'>): Promise<string> {
   const safe = o.safe ?? [];
-  if (o.base.startsWith('origin/')) await withRepoLock(o.home, o.repo, () => git(o.worktree, [...safe, 'fetch', '--quiet', 'origin'], { timeoutMs: FETCH_TIMEOUT_MS }), { waitMs: LOCK_WAIT_MS });
+  const name = o.base.replace(/^origin\//, '');
+  if (name !== o.base) await withRepoLock(o.home, o.repo, () => git(o.worktree, [...safe, 'fetch', '--quiet', 'origin', `+refs/heads/${name}:refs/remotes/origin/${name}`], { timeoutMs: FETCH_TIMEOUT_MS }), { waitMs: LOCK_WAIT_MS });
   return git(o.worktree, ['rev-parse', '--verify', `${o.base}^{commit}`]);
 }
 

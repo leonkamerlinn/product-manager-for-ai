@@ -6,7 +6,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { HandIn } from '../server/domain/types.ts';
 import { Refused, type WorkToCheck } from '../runner/checks.ts';
-import { bringUpToDate, Conflict, hasCommits, Never, openPullRequest, prText, pushWork } from '../runner/deliver.ts';
+import { bringUpToDate, Changed, Conflict, hasCommits, Never, openPullRequest, prText, pushWork } from '../runner/deliver.ts';
 import { safeGitArgs } from '../runner/safeGit.ts';
 import { fakeGh } from './support/fake-gh.ts';
 import { commit, isolateGit, makeRepo, pushFromElsewhere, sh, tmp } from './support/git.ts';
@@ -183,10 +183,14 @@ test('the default branch moved on: rebased, and the tests run again', async () =
   await assert.rejects(bringUpToDate({ ...w.work, test: 'test ! -f again.txt', checked: got.commit }), Refused);
 });
 
-test('the branch moved on since it was checked: what is there now is checked', async () => {
+test('the branch moved on since it was checked: nothing is done with what nobody checked', async () => {
   const w = await world();
   const later = commit(w.tree, 'later.txt', 'later\n');
-  assert.deepEqual(await bringUpToDate({ ...w.work, test: 'test -f later.txt', checked: w.head }), { commit: later, base: sh(w.remote, 'rev-parse', 'main'), rebased: true, tests: 'passed' });
+  pushFromElsewhere(w.remote, 'main', 'elsewhere.txt');
+  await assert.rejects(bringUpToDate({ ...w.work, checked: w.head }), Changed);
+  assert.equal(sh(w.tree, 'rev-parse', 'HEAD'), later, 'and it is as it was');
+  // Brought up to date before, and not delivered then: that one is known.
+  assert.equal((await bringUpToDate({ ...w.work, checked: w.head, tip: later })).rebased, true);
 });
 
 test('a conflict is told with the files, and the copy is as it was', async () => {

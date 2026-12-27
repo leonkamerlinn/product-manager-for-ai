@@ -12,6 +12,8 @@ import { fetchUrl, git, nameOnGitHub, sentElsewhere } from './worktree.ts';
 
 /** The branch and the default branch changed the same lines: somebody has to decide. */
 export class Conflict extends Error {}
+/** Commits came to the branch since it was checked. */
+export class Changed extends Error {}
 /** Trying again would not help: this is not to be delivered as things are. */
 export class Never extends Error {}
 
@@ -28,14 +30,17 @@ async function takeBack(tree: string, safe: string[]): Promise<void> {
 /**
  * The task's branch with the newest default branch in it, and its tests run on what is there.
  * `checked`: the commit that passed before, which passes still when nothing changed (`tests` is
- * null then). `base`: the default branch's newest commit, where the work begins now. Throws `Conflict`, with the copy as it was, or `Refused`.
+ * null then); `tip`: what the runner made of it since, when it is another one. `base`: the default branch's newest commit, where the work begins now. Throws `Conflict`,
+ * with the copy as it was, `Refused`, or `Changed` when the branch is at neither.
  */
-export async function bringUpToDate(o: WorkToCheck & { checked: string | null }): Promise<{ commit: string; base: string; rebased: boolean; tests: 'passed' | 'none' | null }> {
+export async function bringUpToDate(o: WorkToCheck & { checked: string | null; tip?: string }): Promise<{ commit: string; base: string; rebased: boolean; tests: 'passed' | 'none' | null }> {
   const { worktree: tree, base } = o;
   const safe = o.safe ?? [];
   await takeBack(tree, safe);
   await inOrder(o);
   const baseHead = await fetchBase(o);
+  const wanted = o.tip ?? o.checked;
+  if (wanted && (await git(tree, ['rev-parse', 'HEAD'])) !== wanted) throw new Changed('Commits came to the branch since it was checked.');
   if (!(await contains(tree, 'HEAD', baseHead))) {
     try {
       await git(tree, [...safe, '-c', 'rerere.enabled=false', '-c', 'rebase.autoStash=false', '-c', 'rebase.updateRefs=false', 'rebase', '--quiet', baseHead], { timeoutMs: PUSH_MS });

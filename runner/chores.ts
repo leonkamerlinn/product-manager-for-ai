@@ -8,7 +8,7 @@ import { fetchBase, lastMarker, Refused, type WorkToCheck } from './checks.ts';
 import { ServerError } from './client.ts';
 import { expandHome, type RunnerConfig } from './config.ts';
 import { ensureGuardHooks, guardEnv } from './guard.ts';
-import { bringUpToDate, Conflict, hasCommits, Never, openPullRequest, pushWork } from './deliver.ts';
+import { bringUpToDate, Changed, Conflict, hasCommits, Never, openPullRequest, pushWork } from './deliver.ts';
 import { safeGitArgs } from './safeGit.ts';
 import { baseRef, ensureWorktree, git, originUrl, WorkGone } from './worktree.ts';
 
@@ -77,7 +77,6 @@ export function createChores(deps: ChoresDeps): Chores {
 
   /** By hand-in: what the runner made of its commit when it brought it up to date, and could not deliver yet. */
   const moved = new Map<number, string>();
-  const tip = ({ worktree, branch }: WorkToCheck) => git(worktree, ['rev-parse', `refs/heads/${branch}`]);
 
   /**
    * The hook of the run checked it, and nothing changed since; or else the runner checks it now.
@@ -97,11 +96,8 @@ export function createChores(deps: ChoresDeps): Chores {
 
   async function deliver(item: RunnerItem, { work, repoPath: repo }: Awaited<ReturnType<typeof place>>, signal: AbortSignal): Promise<HandInResult> {
     const h = item.hand_in!;
-    // Only what was checked, and reviewed: whatever came to the branch since goes that way first.
-    const there = await tip(work);
-    if (there !== h.commit_sha && there !== moved.get(h.id)) return verify(item, work);
     const { safe, branch, base } = work;
-    const now = await bringUpToDate({ ...work, checked: h.commit_sha });
+    const now = await bringUpToDate({ ...work, checked: h.commit_sha, tip: moved.get(h.id) });
     const { commit } = now;
     const rebased = now.rebased || moved.has(h.id);
     if (rebased) moved.set(h.id, commit);
@@ -119,6 +115,8 @@ export function createChores(deps: ChoresDeps): Chores {
     } catch (e) {
       const { message } = e as Error;
       if (signal.aborted) return null;
+      // Only what was checked, and reviewed, is delivered: whatever came to the branch since goes that way first.
+      if (e instanceof Changed) return { result: 'changed' };
       if (e instanceof Conflict) return { result: 'conflict', reason: message };
       if (e instanceof Refused) return { result: 'refused', reason: message };
       if (e instanceof Never || e instanceof WorkGone) return { result: 'undelivered', reason: message };

@@ -55,6 +55,8 @@ export function normalizeResult(raw: unknown): HandInResult {
   };
   const known = <T extends string>(v: unknown, all: readonly T[]): T | null => (all.includes(v as T) ? (v as T) : null);
   switch (r.result) {
+    case 'changed':
+      return { result: 'changed' };
     case 'reviewed': {
       if (typeof r.ok !== 'boolean') return refuse('ok must be true or false.');
       if (!Array.isArray(r.problems) || r.problems.length > MAX_PROBLEMS) return refuse(`problems must be a list of at most ${MAX_PROBLEMS}.`);
@@ -73,7 +75,7 @@ export function normalizeResult(raw: unknown): HandInResult {
     case 'delivered':
       return { result: 'delivered', pr_url: r.pr_url === null ? null : text('pr_url'), commit: commit(), rebased: r.rebased === true, tests: tests() };
     default:
-      return refuse('result must be verified, refused, conflict, delivered, undelivered, reviewed or unreviewed.');
+      return refuse('result must be verified, refused, conflict, delivered, undelivered, reviewed, unreviewed or changed.');
   }
 }
 

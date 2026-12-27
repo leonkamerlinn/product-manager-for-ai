@@ -3,10 +3,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { checkWork, lastMarker, Refused, type WorkToCheck } from '../runner/checks.ts';
+import { checkWork, fetchBase, lastMarker, Refused, type WorkToCheck } from '../runner/checks.ts';
 import { safeGitArgs } from '../runner/safeGit.ts';
 import { ensureWorktree } from '../runner/worktree.ts';
-import { commit, isolateGit, makeRepoWithRemote, sh, tmp } from './support/git.ts';
+import { commit, isolateGit, makeRepoWithRemote, pushFromElsewhere, sh, tmp } from './support/git.ts';
 import { alive, until } from './support/runner.ts';
 
 isolateGit();
@@ -55,6 +55,14 @@ test("with the runner's own arguments, no program that the repository names is r
   writeFileSync(join(w.worktree, 'thing.txt'), 'the thing\n');
   await checkWork({ ...w.work, safe: await safeGitArgs(w.worktree) });
   assert.equal(existsSync(mark), false);
+});
+
+test('the default branch is what the remote says, whatever the settings here make of it', async () => {
+  const { repo, remote } = makeRepoWithRemote();
+  const newest = pushFromElsewhere(remote, 'main', 'newer.txt');
+  sh(repo, 'config', 'remote.origin.fetch', '+refs/heads/other:refs/remotes/origin/other');
+  sh(repo, 'update-ref', 'refs/remotes/origin/main', commit(repo, 'mine.txt', 'mine\n'));
+  assert.equal(await fetchBase({ home: tmp('home'), repo, worktree: repo, base: 'origin/main' }), newest);
 });
 
 test('the marker of the newest run is found', () => {

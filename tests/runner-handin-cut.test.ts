@@ -103,7 +103,7 @@ test('a commit added between the check and the delivery is checked before it is 
   const d = await inReview(w, id);
   assert.equal(d.hand_ins[0].commit_sha, added);
   assert.equal(there(w, `pm/${id}-added-to`), added);
-  assert.deepEqual(w.calls.results, ['verified', 'verified', 'delivered']);
+  assert.deepEqual(w.calls.results, ['verified', 'changed', 'verified', 'delivered']);
 });
 
 test('a build on top of work that is not on GitHub yet waits for it', async (t) => {

@@ -127,6 +127,8 @@ export type HandInResult =
   /** `pr_url` null: it has no commit that the default branch lacks, so there is nothing to push. */
   | { result: 'delivered'; pr_url: string | null; commit: string; rebased: boolean; tests: 'passed' | 'none' }
   | { result: 'reviewed'; commit: string; ok: boolean; note: string; problems: ReviewProblem[]; profile: string; model: AgentModel | null; effort: EffortLevel | null }
+  /** Commits came to the branch since it was checked: they go the whole way too. */
+  | { result: 'changed' }
   /** There is no verdict to be had. */
   | { result: 'unreviewed'; reason: string }
   | { result: 'undelivered'; reason: string };
