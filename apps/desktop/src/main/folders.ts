@@ -21,18 +21,21 @@ const isId = (n: unknown): n is number => Number.isInteger(n) && (n as number) >
  * What a worktree of a project's repository is, by where it is: a folder that is an agent's copy, or
  * another project's own, is that and nothing else, however it was come to. Null when it is no worktree.
  */
-export function placeAt(home: string, config: RunnerConfig, project: string, at: string): Place | null {
-  const path = real(at);
-  if (!path) return null;
+export function placesOf(home: string, config: RunnerConfig, project: string): (at: string) => Place | null {
   const { root, trees } = treesOf(expandHome(config.repos[project].path));
-  if (path === root) return { project };
-  const copy = /^(chat|task)-([1-9]\d*)$/.exec(basename(path));
-  for (const other of Object.keys(config.repos)) {
-    if (copy && real(copiesOf(home, other)) === dirname(path)) return { project: other, [copy[1]]: Number(copy[2]) };
-    if (real(expandHome(config.repos[other].path)) === path) return { project: other };
-  }
-  const tree = trees.find((t) => t.path === path);
-  return tree ? { project, tree: tree.name } : null;
+  const others = Object.keys(config.repos).map((name) => ({ name, own: real(expandHome(config.repos[name].path)), copies: real(copiesOf(home, name)) }));
+  return (at) => {
+    const path = real(at);
+    if (!path) return null;
+    if (path === root) return { project };
+    const copy = /^(chat|task)-([1-9]\d*)$/.exec(basename(path));
+    for (const { name, own, copies } of others) {
+      if (copy && copies === dirname(path)) return { project: name, [copy[1]]: Number(copy[2]) };
+      if (own === path) return { project: name };
+    }
+    const tree = trees.find((t) => t.path === path);
+    return tree ? { project, tree: tree.name } : null;
+  };
 }
 
 /** Null for a project the runner does not serve. */
@@ -49,7 +52,7 @@ export function folderOf(home: string, config: RunnerConfig, asked: Place): Fold
     if (existsSync(path)) return { place: { project, task }, path, repo };
   } else if (tree !== undefined) {
     const path = treesOf(repo).trees.find((t) => t.name === tree)?.path;
-    const place = path === undefined ? null : placeAt(home, config, project, path);
+    const place = path === undefined ? null : placesOf(home, config, project)(path);
     if (path && place) return place.tree === undefined ? folderOf(home, config, place) : { place, path, repo };
   }
   return { place: { project }, path: repo, repo };

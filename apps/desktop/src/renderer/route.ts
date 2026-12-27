@@ -46,15 +46,16 @@ export function parse(hash: string): Route {
   return { page: 'new', project: first === 'new' ? (second ?? null) : null };
 }
 
-/** The code that belongs beside a page; null while that is not known. `task`: the one last read; `project`: the one last looked at. */
-export function placeOf(route: Route, known: { chats: { id: number; project: string }[]; task: { id: number; project: string } | null; project: string | null }): Place | null {
+/** The code that belongs beside a page; null while that is not known. `task`: the one last read; `project`: the one last looked at; `looking`: the worktree that is looked at instead of a project's own folder. */
+export function placeOf(route: Route, known: { chats: { id: number; project: string }[]; task: { id: number; project: string } | null; project: string | null; looking?: Record<string, string> }): Place | null {
   if (route.page === 'chat') {
     const chat = known.chats.find((c) => c.id === route.id);
     return chat ? { project: chat.project, chat: chat.id } : null;
   }
   if (route.page === 'task' || route.page === 'edit') return known.task?.id === route.id ? { project: known.task.project, task: route.id } : null;
   const project = ('project' in route ? route.project : null) ?? known.project;
-  return project ? { project } : null;
+  if (!project) return null;
+  return known.looking && Object.hasOwn(known.looking, project) ? { project, tree: known.looking[project] } : { project };
 }
 
 export function useRoute(): Route {

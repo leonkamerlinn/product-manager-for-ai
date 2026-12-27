@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { defaultConfig, type RunnerConfig } from '../../../runner/config.ts';
 import { chatWorktreePath, worktreePath } from '../../../runner/worktree.ts';
 import { commit, isolateGit, makeRepo, sh, tmp } from '../../../tests/support/git.ts';
-import { folderOf, placeAt } from '../src/main/folders.ts';
+import { folderOf, placesOf } from '../src/main/folders.ts';
 import { treesOf } from '../src/main/trees.ts';
 
 isolateGit();
@@ -103,10 +103,10 @@ test('a folder has one name: an agent’s copy is its chat or task, and another 
   assert.deepEqual(folderOf(home, config, { project: 'shop2', tree: '.' }), { place: { project: 'shop' }, path: repo, repo });
   assert.deepEqual(folderOf(home, config, { project: 'shop', tree: 'task-4-old' })?.place, { project: 'shop', tree: 'task-4-old' });
 
-  assert.deepEqual(placeAt(home, config, 'shop', realpathSync(odd)), { project: 'shop', tree: 'task-4-old' });
-  assert.deepEqual(placeAt(home, config, 'shop', realpathSync(task)), { project: 'shop', task: 4 });
-  assert.deepEqual(placeAt(home, config, 'shop', repo), { project: 'shop' });
-  assert.equal(placeAt(home, config, 'shop', tmp('elsewhere')), null);
+  assert.deepEqual(placesOf(home, config, 'shop')(realpathSync(odd)), { project: 'shop', tree: 'task-4-old' });
+  assert.deepEqual(placesOf(home, config, 'shop')(realpathSync(task)), { project: 'shop', task: 4 });
+  assert.deepEqual(placesOf(home, config, 'shop')(repo), { project: 'shop' });
+  assert.equal(placesOf(home, config, 'shop')(tmp('elsewhere')), null);
 });
 
 test('two projects in one repository: the folder that is looked at stays the project’s own', () => {
@@ -115,6 +115,6 @@ test('two projects in one repository: the folder that is looked at stays the pro
   mkdirSync(join(repo, 'app'));
   commit(repo, 'app/a.txt', 'a\n');
   const config = serving({ whole: repo, app: join(repo, 'app') });
-  assert.deepEqual(placeAt(home, config, 'app', repo), { project: 'app' });
-  assert.deepEqual(placeAt(home, config, 'whole', repo), { project: 'whole' });
+  assert.deepEqual(placesOf(home, config, 'app')(repo), { project: 'app' });
+  assert.deepEqual(placesOf(home, config, 'whole')(repo), { project: 'whole' });
 });

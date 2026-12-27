@@ -285,7 +285,11 @@ export interface DeskCalls {
   publish(project: string, o: { owner: string; branch: string; head: string }): { name: string; url: string };
 
   /** Where the code of a place is: the project's own folder when it has no copy yet. */
-  folder(place: Place): { place: Place; path: string; branch: string | null } | null;
+  folder(place: Place): ({ place: Place; path: string } & Where) | null;
+  /** The repository's worktrees and branches; null without git. */
+  branches(place: Place): Branches | null;
+  /** The project's own folder goes to this branch, with what is not committed. `remote`: one that only that remote has. */
+  switchBranch(place: Place, to: { name: string; remote: string | null }): void;
   /** From now on `files` events tell of this place; null for none. */
   watch(place: Place | null): void;
   list(place: Place, dir: string): FileEntry[];
@@ -340,7 +344,7 @@ export const CALLS = [
   ...(['chat', 'createChat', 'sendMessage', 'haltChat', 'answerChat', 'undoChat', 'drafts', 'keepChanges', 'discardChanges', 'closeChat', 'chatImage'] as const),
   ...(['settings', 'changeSettings', 'startsAtLogin', 'setStartsAtLogin', 'signInRunner', 'addRepository', 'removeRepository', 'projectsFolder', 'chooseFolder', 'suggestNames', 'newProject'] as const),
   ...(['away', 'gitHub', 'cloneProject', 'cancelClone', 'locateProject', 'deletion', 'deleteProject', 'publishLook', 'publish'] as const),
-  ...(['folder', 'watch', 'list', 'read', 'write', 'rename', 'trash', 'showInFinder', 'allFiles', 'search'] as const),
+  ...(['folder', 'branches', 'switchBranch', 'watch', 'list', 'read', 'write', 'rename', 'trash', 'showInFinder', 'allFiles', 'search'] as const),
   ...(['changes', 'pair', 'delivery', 'pullRequest', 'openPullRequest', 'mergeIntoMain'] as const),
   ...(['terminals', 'openTerminal', 'terminalOutput', 'typeTerminal', 'sizeTerminal', 'closeTerminal'] as const),
   ...(['preview', 'setUpPreview', 'changePreview', 'startPreview', 'keepPreview', 'dropPreview', 'stopPreview', 'showPreview', 'reloadPreview', 'goPreview', 'previewPicture'] as const),
@@ -351,7 +355,7 @@ type Missing = Exclude<keyof DeskCalls, (typeof CALLS)[number]>;
 export const complete: [Missing] extends [never] ? true : Missing = true;
 
 /** What the window's menu asks the page for. */
-export type MenuAction = 'new-chat' | 'new-task' | 'quick-open' | 'search' | 'save' | 'close-tab' | 'reload-preview' | 'wide' | 'changes' | 'files' | 'terminal' | 'preview' | 'settings' | 'runs' | 'new-project';
+export type MenuAction = 'new-chat' | 'new-task' | 'quick-open' | 'search' | 'save' | 'close-tab' | 'reload-preview' | 'wide' | 'changes' | 'files' | 'terminal' | 'preview' | 'branches' | 'settings' | 'runs' | 'new-project';
 
 /** What the main process tells the page. */
 export type DeskEvent =

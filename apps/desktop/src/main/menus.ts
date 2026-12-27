@@ -49,6 +49,7 @@ export function appMenu(o: { act: (action: MenuAction) => void; openDesk: () => 
           to('Terminal', 'terminal', 'Cmd+3'),
           to('Preview', 'preview', 'Cmd+4'),
           { type: 'separator' },
+          to('Branches and worktrees…', 'branches', 'Cmd+B'),
           to('Fill the window with the code', 'wide', 'Cmd+\\'),
           to('Past runs', 'runs'),
           { type: 'separator' },

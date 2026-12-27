@@ -32,6 +32,8 @@ export interface Previewing {
   end(key: string): Promise<void>;
   /** The keys of those whose folder is not there any more. */
   gone(): string[];
+  /** The keys of all that run, are set up, or were. */
+  keys(): string[];
   /** From the app that runs: it changed, or it was stopped (null). */
   changed(key: string, app: AppState | null): void;
   closeAll(): Promise<void>;
@@ -315,6 +317,7 @@ export function previewing(o: {
       void end(at.key);
       tell(at);
     },
+    keys: () => [...sessions.keys()],
     gone: () => [...new Set([...apps.gone(), ...[...sessions].filter(([, s]) => !existsSync(s.at.folder)).map(([key]) => key)])],
     async closeAll() {
       const reading = [...sessions.values()].flatMap((s) => (s.reading ? [s.reading] : []));

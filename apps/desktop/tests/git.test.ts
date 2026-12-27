@@ -7,7 +7,7 @@ import { chatWorktreePath, ensureChatWorktree } from '../../../runner/worktree.t
 import { defaultConfig } from '../../../runner/config.ts';
 import { fakeGh } from '../../../tests/support/fake-gh.ts';
 import { commit, isolateGit, makeRepo, makeRepoWithRemote, pushFromElsewhere, sh, tmp } from '../../../tests/support/git.ts';
-import { placeAt, type Folder } from '../src/main/folders.ts';
+import { placesOf, type Folder } from '../src/main/folders.ts';
 import { ownersGit } from '../src/main/git.ts';
 
 isolateGit();
@@ -236,7 +236,7 @@ test('looking at a folder starts no program its settings name', async () => {
 function own(repo: string) {
   const config = { ...defaultConfig(), repos: { shop: { path: repo } } };
   const folder: Folder = { place: { project: 'shop' }, path: repo, repo };
-  return { folder, git: ownersGit({}), look: () => ownersGit({}).branches(folder, (path) => placeAt(tmp('home'), config, 'shop', path)) };
+  return { folder, git: ownersGit({}), look: () => ownersGit({}).branches(folder, placesOf(tmp('home'), config, 'shop')) };
 }
 const dated = (repo: string, day: number, ...args: string[]) => {
   const at = `2026-01-${String(day).padStart(2, '0')}T12:00:00Z`;

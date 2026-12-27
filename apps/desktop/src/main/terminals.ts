@@ -9,6 +9,8 @@ const KEPT = 400_000;
 export interface Terminals {
   open(key: string, cwd: string, columns: number, rows: number): number;
   of(key: string): number[];
+  /** Of all that are open. */
+  keys(): string[];
   output(id: number): string;
   type(id: number, text: string): void;
   size(id: number, columns: number, rows: number): void;
@@ -64,6 +66,7 @@ export function terminals(o: { onText: (id: number, text: string) => void; onEnd
       return id;
     },
     of: (key) => [...all].filter(([, t]) => t.key === key).map(([id]) => id),
+    keys: () => [...all.values()].map((t) => t.key),
     output: (id) => all.get(id)?.output ?? '',
     type: (id, text) => all.get(id)?.pty.write(text),
     size: (id, columns, rows) => all.get(id)?.pty.resize(sane(columns, 500), sane(rows, 300)),
