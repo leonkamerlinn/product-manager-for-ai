@@ -26,6 +26,7 @@ test('defaults when no file exists', () => {
   assert.equal(c.run_timeout_minutes, 120);
   assert.deepEqual(c.repos, {});
   assert.deepEqual(c.orchestrator, { model: 'opus', effort: 'high', review: true });
+  assert.deepEqual(c.antigravity, { on: false, command: 'agy' });
   assert.deepEqual(c.drivers.claude, { command: 'claude', permission_mode: 'auto', mcp_server: 'pm', strict_mcp: false });
   assert.deepEqual(c.drivers.claude2, { command: 'claude', config_dir: '~/.claude-2', permission_mode: 'auto', mcp_server: 'pm', strict_mcp: false });
 });
@@ -57,6 +58,11 @@ test('a wrong field is named in the error', () => {
     [{ orchestrator: { profile: 'codex' } }, /orchestrator\.profile must name one of the drivers \(claude, claude2\)/],
     [{ orchestrator: { model: 'gpt' } }, /orchestrator\.model must be one of: fable, opus/],
     [{ orchestrator: { review: 'yes' } }, /orchestrator\.review must be true or false/],
+    [{ antigravity: { on: 1 } }, /antigravity\.on must be true or false/],
+    [{ antigravity: { model: 'a b' } }, /antigravity\.model must be one of Antigravity's models/],
+    [{ drivers: { antigravity: {} } }, /drivers\.antigravity cannot be a driver/],
+    [{ default_profile: 'antigravity' }, /default_profile must name one of the drivers/],
+    [{ orchestrator: { profile: 'antigravity' } }, /orchestrator\.profile must name one of the drivers/],
   ];
   for (const [value, pattern] of cases) {
     const dir = home();

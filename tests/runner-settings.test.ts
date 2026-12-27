@@ -85,6 +85,18 @@ test('the settings of the Senior Orchestrator, one by one, and back to their def
   assert.throws(() => change(base(), { orchestrator: null }, FILE), /is not a setting/);
 });
 
+test('Antigravity: its own switch, command and model', () => {
+  const on = set('antigravity.on', 'true');
+  assert.deepEqual(on.config.antigravity, { on: true, command: 'agy' });
+  assert.deepEqual(keys(on), ['antigravity.on']);
+  const model = set('antigravity.model', 'gemini-4-carbon-high', on.config);
+  assert.deepEqual(model.config.antigravity, { on: true, command: 'agy', model: 'gemini-4-carbon-high' });
+  assert.deepEqual(set('antigravity.model', null, model.config).config.antigravity, { on: true, command: 'agy' });
+  assert.throws(() => set('antigravity.on', 'maybe'), /antigravity\.on must be true or false/);
+  assert.throws(() => set('antigravity.name', 'x'), /^Error: antigravity\.name is not a setting/);
+  assert.throws(() => change(base(), { antigravity: null }, FILE), /is not a setting/);
+});
+
 test('what already is so is not a change', () => {
   assert.deepEqual(set('max_active_tasks', '2').changed, []);
   assert.deepEqual(set('server', ' http://127.0.0.1:4317/ ').changed, []);

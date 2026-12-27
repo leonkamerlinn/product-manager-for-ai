@@ -52,6 +52,15 @@ export interface OrchestratorConfig {
   review: boolean;
 }
 
+/** Google's agent, which can build what Claude planned. One switch for all projects; a task can say otherwise. */
+export interface AntigravityConfig {
+  on: boolean;
+  /** Its CLI: a name on the PATH or a whole path. */
+  command: string;
+  /** Left out: the one that is set in Antigravity. */
+  model?: string;
+}
+
 export interface RunnerConfig {
   server: string;
   max_active_tasks: number;
@@ -63,6 +72,7 @@ export interface RunnerConfig {
   /** By project name. */
   repos: Record<string, RepoConfig>;
   orchestrator: OrchestratorConfig;
+  antigravity: AntigravityConfig;
 }
 
 const DRIVER_DEFAULTS = { command: 'claude', permission_mode: 'auto', mcp_server: 'pm', strict_mcp: false } as const;
@@ -121,6 +131,13 @@ const orchestrator = z.looseObject({
   review: z.boolean('must be true or false.').default(true),
 });
 
+const MODEL_NAME = "must be one of Antigravity's models, by its short name, or left out.";
+const antigravity = z.looseObject({
+  on: z.boolean('must be true or false.').default(false),
+  command: text('must be the command that starts the CLI.').default('agy'),
+  model: z.string(MODEL_NAME).regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/, MODEL_NAME).optional(),
+});
+
 const MAX = 'must be a whole number from 1 to 64.';
 const MINUTES = 'must be a whole number of minutes from 1 to 1440.';
 
@@ -138,6 +155,7 @@ const schema = z.looseObject({
   drivers: z.record(z.string(), driver, 'must be a list of drivers by profile name.').default({}),
   repos: z.record(z.string(), repo, 'must be a list of repositories by project name.').default({}),
   orchestrator: orchestrator.prefault({}),
+  antigravity: antigravity.prefault({}),
 });
 
 /** Where the runner keeps everything: `PLANDESK_HOME`, or ~/.plandesk. */
@@ -175,6 +193,7 @@ export function checkConfig(value: unknown): RunnerConfig {
   // A driver in the file takes the place of the default of that name; the other defaults stay.
   config.drivers = { ...defaultDrivers(), ...config.drivers };
   if ('manual' in config.drivers) throw new Error('drivers.manual cannot be a driver: "manual" means the user runs the task by hand.');
+  if ('antigravity' in config.drivers) throw new Error('drivers.antigravity cannot be a driver: Antigravity has settings of its own, under "antigravity".');
   if (!(config.default_profile in config.drivers)) {
     throw new Error(`default_profile must name one of the drivers (${Object.keys(config.drivers).join(', ')}).`);
   }

@@ -23,6 +23,8 @@ export interface RunSpec {
   logPath: string;
   /** A review: it reads and runs, and answers with the fixed fields of this JSON schema. No tool to edit with, and no tool server. */
   review?: { schema: string };
+  /** Antigravity: folders outside of `cwd` that it may read without asking. */
+  readable?: string[];
   /** Added to the CLI's environment, after everything else (the guard's git settings). */
   env?: Record<string, string>;
   /** Each event of the CLI's stream, as it comes (the Agents window's feed). Its errors never reach the run. */
@@ -44,6 +46,8 @@ export interface StreamFacts {
   servers: string[];
   /** The answer in the fixed fields that were asked for. */
   structured?: unknown;
+  /** The session's id, where the CLI chooses it itself (Antigravity). */
+  session?: string;
 }
 
 export interface RunEnd {
@@ -173,6 +177,91 @@ const OUTPUT_GRACE_MS = 2000;
 /** After a polite stop, this long until it is killed. */
 const KILL_AFTER_MS = 10_000;
 
+/**
+ * Starts a CLI and reads its output a line at a time. Its standard input is closed: it would wait for
+ * one. It has a process group of its own, so a stop reaches the tools it started too.
+ */
+export function launch(command: string, args: string[], o: { cwd: string; env: NodeJS.ProcessEnv; logPath: string }, reader: { line(raw: string): void; facts(): StreamFacts }): RunningAgent {
+  mkdirSync(dirname(o.logPath), { recursive: true });
+  const log = openSync(o.logPath, 'a');
+  const child = spawn(command, args, { cwd: o.cwd, env: o.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  let ended = false;
+  let startError: string | null = null;
+  let kill: ReturnType<typeof setTimeout> | undefined;
+  const decoder = new StringDecoder('utf8');
+  let rest = '';
+
+  child.stdout!.on('data', (chunk: Buffer) => {
+    if (ended) return;
+    writeSync(log, chunk);
+    const parts = (rest + decoder.write(chunk)).split('\n');
+    rest = parts.pop() ?? '';
+    for (const line of parts) reader.line(line);
+  });
+  let errTail = '';
+  child.stderr!.on('data', (chunk: Buffer) => {
+    errTail = (errTail + chunk.toString('utf8')).slice(-2000);
+    try {
+      appendFileSync(`${o.logPath}.err`, chunk);
+    } catch {
+      // the log is a convenience: a full disk must not end the run
+    }
+  });
+
+  const done = new Promise<RunEnd>((resolve) => {
+    const finish = (exitCode: number | null, signal: string | null) => {
+      if (ended) return;
+      ended = true;
+      clearTimeout(kill);
+      if (rest) reader.line(rest);
+      closeSync(log);
+      const facts = reader.facts();
+      if (startError && !facts.error) facts.error = startError;
+      const lastError = errTail.trim().split('\n').pop()?.trim().slice(0, 300) ?? '';
+      resolve({ exitCode, signal, facts, lastError });
+    };
+    child.on('error', (e: NodeJS.ErrnoException) => {
+      startError = e.code === 'ENOENT' ? notThere(command) : `Could not start ${command}: ${e.message}`;
+      finish(null, null);
+    });
+    child.on('close', (code, signal) => finish(code, signal));
+    // `close` waits for the output to end, and something the CLI started may hold it open.
+    child.on('exit', (code, signal) => setTimeout(() => finish(code, signal), OUTPUT_GRACE_MS).unref());
+  });
+
+  const signalGroup = (signal: NodeJS.Signals) => {
+    if (!child.pid) return;
+    try {
+      process.kill(-child.pid, signal);
+    } catch {
+      child.kill(signal);
+    }
+  };
+
+  return {
+    pid: child.pid ?? 0,
+    done,
+    stop() {
+      if (ended || !child.pid) return;
+      signalGroup('SIGTERM');
+      clearTimeout(kill);
+      kill = setTimeout(() => signalGroup('SIGKILL'), KILL_AFTER_MS);
+      kill.unref();
+    },
+  };
+}
+
+/** Is the CLI there? Its version, or what is wrong. */
+export function versionOf(command: string, env: NodeJS.ProcessEnv): Promise<{ ok: boolean; detail: string }> {
+  return new Promise((resolve) => {
+    execFile(command, ['--version'], { timeout: 15_000, env }, (error, stdout, stderr) => {
+      if (!error) return resolve({ ok: true, detail: stdout.trim().split('\n')[0] ?? '' });
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return resolve({ ok: false, detail: notThere(command) });
+      resolve({ ok: false, detail: `${command} --version failed: ${(stderr || error.message).trim().split('\n')[0]}` });
+    });
+  });
+}
+
 export class ClaudeDriver implements AgentDriver {
   name: string;
   config: DriverConfig;
@@ -199,92 +288,10 @@ export class ClaudeDriver implements AgentDriver {
   }
 
   check(): Promise<{ ok: boolean; detail: string }> {
-    const { command } = this.config;
-    return new Promise((resolve) => {
-      execFile(command, ['--version'], { timeout: 15_000, env: this.env() }, (error, stdout, stderr) => {
-        if (!error) return resolve({ ok: true, detail: stdout.trim().split('\n')[0] ?? '' });
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return resolve({ ok: false, detail: notThere(command) });
-        resolve({ ok: false, detail: `${command} --version failed: ${(stderr || error.message).trim().split('\n')[0]}` });
-      });
-    });
+    return versionOf(this.config.command, this.env());
   }
 
   start(run: RunSpec): RunningAgent {
-    mkdirSync(dirname(run.logPath), { recursive: true });
-    const log = openSync(run.logPath, 'a');
-    const reader = streamReader(run.review ? null : this.config.mcp_server, run.onEvent);
-    const { command } = this.config;
-    // Standard input is closed: the CLI waits three seconds for a pipe. Its own process group, so a
-    // stop reaches the tools it started too.
-    const child = spawn(command, claudeArgs(this.config, run, this.serverUrl), {
-      cwd: run.cwd,
-      env: this.env(run),
-      stdio: ['ignore', 'pipe', 'pipe'],
-      detached: true,
-    });
-    let ended = false;
-    let startError: string | null = null;
-    let kill: ReturnType<typeof setTimeout> | undefined;
-    const decoder = new StringDecoder('utf8');
-    let rest = '';
-
-    child.stdout!.on('data', (chunk: Buffer) => {
-      if (ended) return;
-      writeSync(log, chunk);
-      const parts = (rest + decoder.write(chunk)).split('\n');
-      rest = parts.pop() ?? '';
-      for (const line of parts) reader.line(line);
-    });
-    let errTail = '';
-    child.stderr!.on('data', (chunk: Buffer) => {
-      errTail = (errTail + chunk.toString('utf8')).slice(-2000);
-      try {
-        appendFileSync(`${run.logPath}.err`, chunk);
-      } catch {
-        // the log is a convenience: a full disk must not end the run
-      }
-    });
-
-    const done = new Promise<RunEnd>((resolve) => {
-      const finish = (exitCode: number | null, signal: string | null) => {
-        if (ended) return;
-        ended = true;
-        clearTimeout(kill);
-        if (rest) reader.line(rest);
-        closeSync(log);
-        const facts = reader.facts();
-        if (startError && !facts.error) facts.error = startError;
-        const lastError = errTail.trim().split('\n').pop()?.trim().slice(0, 300) ?? '';
-        resolve({ exitCode, signal, facts, lastError });
-      };
-      child.on('error', (e: NodeJS.ErrnoException) => {
-        startError = e.code === 'ENOENT' ? notThere(command) : `Could not start ${command}: ${e.message}`;
-        finish(null, null);
-      });
-      child.on('close', (code, signal) => finish(code, signal));
-      // `close` waits for the output to end, and something the CLI started may hold it open.
-      child.on('exit', (code, signal) => setTimeout(() => finish(code, signal), OUTPUT_GRACE_MS).unref());
-    });
-
-    const signalGroup = (signal: NodeJS.Signals) => {
-      if (!child.pid) return;
-      try {
-        process.kill(-child.pid, signal);
-      } catch {
-        child.kill(signal);
-      }
-    };
-
-    return {
-      pid: child.pid ?? 0,
-      done,
-      stop() {
-        if (ended || !child.pid) return;
-        signalGroup('SIGTERM');
-        clearTimeout(kill);
-        kill = setTimeout(() => signalGroup('SIGKILL'), KILL_AFTER_MS);
-        kill.unref();
-      },
-    };
+    return launch(this.config.command, claudeArgs(this.config, run, this.serverUrl), { cwd: run.cwd, env: this.env(run), logPath: run.logPath }, streamReader(run.review ? null : this.config.mcp_server, run.onEvent));
   }
 }

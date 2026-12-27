@@ -1,12 +1,13 @@
 // `doctor`: what on this Mac would keep the runner from doing its work. The CLIs are stand-ins.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { defaultConfig, type RunnerConfig } from '../runner/config.ts';
 import { checkDriver, doctor } from '../runner/doctor.ts';
 import { fakeGh } from './support/fake-gh.ts';
 import { isolateGit, makeRepo, makeRepoWithRemote, sh, tmp } from './support/git.ts';
-import { fakeClaudeCommand } from './support/runner.ts';
+import { fakeAgyCommand, fakeClaudeCommand } from './support/runner.ts';
 
 isolateGit();
 
@@ -51,6 +52,20 @@ test('two profiles with different MCP server names fail the check', async () => 
   assert.ok(line, report.lines.join('\n'));
   assert.match(line, /claude: "pm", claude2: "plandesk"/);
   assert.match(line, /handed .* to the other/);
+});
+
+test('Antigravity is looked at only where it is on: there, and signed in', async () => {
+  const dir = tmp('agy');
+  const command = fakeAgyCommand(dir);
+  const env = { FAKE_AGY: join(dir, 'spec.json') };
+  writeFileSync(env.FAKE_AGY, '{}');
+  const line = async (on: boolean) => (await doctor(config({ antigravity: { on, command } }), { env })).lines.filter((l) => /Antigravity/.test(l));
+  assert.deepEqual(await line(false), []);
+  assert.deepEqual(await line(true), ['ok  Antigravity: 9.9.9, signed in']);
+  writeFileSync(env.FAKE_AGY, '{"out":true}');
+  const [out, ...more] = await line(true);
+  assert.match(out, /^no  Antigravity is signed out/);
+  assert.deepEqual(more, []);
 });
 
 test('repositories: one that is not there fails; none at all fails; pull requests need gh signed in', async () => {

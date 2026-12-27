@@ -12,7 +12,7 @@ import { loadConfig, saveConfig, type RunnerConfig } from '../../runner/config.t
 import { createRunner, type Runner, type RunnerDeps } from '../../runner/loop.ts';
 import { fakeGh } from './fake-gh.ts';
 import { makeRepo, makeRepoWithRemote, sh, tmp } from './git.ts';
-import { alive, fakeClaudeCommand, starts, until } from './runner.ts';
+import { alive, fakeAgyCommand, fakeClaudeCommand, starts, until } from './runner.ts';
 
 export const RUNNER = 'runner-test-0001';
 
@@ -32,6 +32,8 @@ export interface WorldOptions {
   reviews?: Record<string, unknown>[];
   /** Who reviews. */
   orchestrator?: Partial<RunnerConfig['orchestrator']>;
+  /** Antigravity is on, and this is what it does each time it is started (see `runs` in fake-agy.ts). */
+  agy?: Record<string, unknown>[];
   /** Plan desk is from before runners delivered: it does not take in that this one can. */
   olderServer?: boolean;
 }
@@ -57,6 +59,11 @@ export async function world(t: TestContext, opts: WorldOptions = {}) {
   writeFileSync(modeFile, opts.mode ?? 'work');
   const reviews = join(bin, 'reviews.json');
   writeFileSync(reviews, JSON.stringify(opts.reviews ?? []));
+  // Antigravity's stand-in: what it does can be changed while the runner works (`agy.set`).
+  const agyFile = join(bin, 'agy.json');
+  const agyStarts = join(bin, 'agy-starts.jsonl');
+  const setAgy = (spec: Record<string, unknown>) => writeFileSync(agyFile, JSON.stringify({ record: agyStarts, sessions: join(bin, 'agy-sessions'), ...spec }));
+  setAgy({ runs: opts.agy ?? [] });
   const config: RunnerConfig = {
     server: base,
     max_active_tasks: 2,
@@ -70,6 +77,7 @@ export async function world(t: TestContext, opts: WorldOptions = {}) {
     },
     repos: { alpha: { path: repo, ...opts.repo } },
     orchestrator: { model: 'opus', effort: 'high', review: !!opts.reviews, ...opts.orchestrator },
+    antigravity: { on: !!opts.agy, command: fakeAgyCommand(bin) },
   };
   saveConfig(home, config);
 
@@ -116,7 +124,7 @@ export async function world(t: TestContext, opts: WorldOptions = {}) {
       runnerId: RUNNER,
       host: 'test-mac',
       version: '0.0.0-test',
-      driverEnv: { FAKE_CLAUDE: JSON.stringify({ server: base, record, modeFile, reviews, ...opts.spec }) },
+      driverEnv: { FAKE_CLAUDE: JSON.stringify({ server: base, record, modeFile, reviews, ...opts.spec }), FAKE_AGY: agyFile },
       retryDelayMs: 0,
       watchConfig: opts.watchConfig ?? false,
       choreRetryMs: [0, 0],
@@ -133,7 +141,7 @@ export async function world(t: TestContext, opts: WorldOptions = {}) {
     open();
     for (const r of runners) await r.stop();
     // An agent a broken stop left behind would keep this process from ending.
-    for (const s of starts(record)) {
+    for (const s of [...starts(record), ...starts(agyStarts)]) {
       if (alive(s.pid)) process.kill(s.pid, 'SIGKILL');
     }
     server.closeAllConnections();
@@ -170,5 +178,6 @@ export async function world(t: TestContext, opts: WorldOptions = {}) {
   const done = async (id: number) => assert.equal((await api('POST', `/api/tasks/${id}/done`, {})).status, 200);
   const problems = () => server.problems.list('open');
 
-  return { server, gh: gh!, base, home, repo, remote, bin, record, modeFile, config, client: real, calls, lines, hold, make, api, detail, newTask, settled, accept, done, problems, projectRunner, worktree: (id: number) => join(home, 'worktrees', 'alpha', `task-${id}`) };
+  const agy = { set: setAgy, starts: () => starts(agyStarts) as (ReturnType<typeof starts>[number] & { prompt: string; files: string[]; tests: string | null })[] };
+  return { server, agy, gh: gh!, base, home, repo, remote, bin, record, modeFile, config, client: real, calls, lines, hold, make, api, detail, newTask, settled, accept, done, problems, projectRunner, worktree: (id: number) => join(home, 'worktrees', 'alpha', `task-${id}`) };
 }

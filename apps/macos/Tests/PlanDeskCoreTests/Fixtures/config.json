@@ -41,6 +41,10 @@
       "model": "opus",
       "effort": "high",
       "review": true
+    },
+    "antigravity": {
+      "on": false,
+      "command": "agy"
     }
   },
   "remote_delivers": {
