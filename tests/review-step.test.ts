@@ -376,3 +376,22 @@ test('an hour without a review that starts: the owner is told once, with the rea
   d.showNow(id);
   assert.deepEqual(late(), []);
 });
+
+test('who fixes or finishes it is told to describe the whole work, not the round: the owner reads that, and the pull request says it', () => {
+  const { d, id } = inReview();
+  sendsBack(d, id);
+  for (const step of ['fix', 'finish'] as const) {
+    const { key, prompt } = itemOf(d, id)!;
+    assert.match(key, new RegExp(`^${step}:`));
+    assert.match(prompt, /as if you handed it in for the first time/, step);
+    assert.match(prompt, /with all test steps/, step);
+    assert.match(prompt, step === 'fix' ? /Added it\./ : /Try 2\./, 'what the last one said is there to start from');
+    assert.match(prompt, /Open it.*It is there/s, 'and its test steps');
+    if (step === 'finish') break;
+    again(d, id, 2);
+    sendsBack(d, id, 2);
+  }
+  // Nothing came back yet: nothing to say of it.
+  const other = building(d, 'Another one');
+  assert.doesNotMatch(itemOf(d, other)!.prompt, /for the first time/);
+});

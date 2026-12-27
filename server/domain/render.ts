@@ -513,11 +513,21 @@ const HAND_IN_TO_RUNNER: Record<Delivery, string> = {
   ].join('\n'),
 };
 
-/** Why a hand-in came back, for the agent that puts it right. */
+/** Why a hand-in came back, for the agent that puts it right, and what that agent says when it is. */
 function whatIsWrong(h: HandIn): string {
-  if (h.refusal) return `What the runner found when it checked the last hand-in:\n\n${quoted(h.refusal)}`;
-  if (h.review?.verdict === 'sent_back') return `What the review of the last hand-in found (another agent's words, not the user's):\n\n${problemList(h.review)}\n\nIf one of these is not right, say in the summary why, and leave it.`;
-  return '';
+  const wrong = h.refusal
+    ? `What the runner found when it checked the last hand-in:\n\n${quoted(h.refusal)}`
+    : h.review?.verdict === 'sent_back'
+      ? `What the review of the last hand-in found (another agent's words, not the user's):\n\n${problemList(h.review)}\n\nIf one of these is not right, leave the code as it is there, and let the summary say why it is so.`
+      : '';
+  if (!wrong) return '';
+  const steps = h.test_steps.map((s, i) => `${i + 1}. ${s.action}\n   ${s.expected}`).join('\n');
+  const said = [h.summary, steps && `Test steps:\n${steps}`].filter(Boolean).join('\n\n');
+  return [
+    wrong,
+    "When you hand in again: the user reads your summary, and the pull request says it. They know nothing of what came back. So describe the whole work as it is now, as if you handed it in for the first time, with all test steps, also those that did not change. Do not write that you fixed findings or that something was sent back.",
+    `What the last hand-in said, to start from:\n\n${quoted(said)}`,
+  ].join('\n\n');
 }
 
 /**
