@@ -49,7 +49,7 @@ export function normalizeResult(raw: unknown): HandInResult {
     case 'undelivered':
       return { result: r.result, reason: reason() };
     case 'delivered':
-      return { result: 'delivered', pr_url: text('pr_url'), commit: commit(), rebased: r.rebased === true, tests: tests() };
+      return { result: 'delivered', pr_url: r.pr_url === null ? null : text('pr_url'), commit: commit(), rebased: r.rebased === true, tests: tests() };
     default:
       return refuse('result must be verified, refused, conflict, delivered or undelivered.');
   }

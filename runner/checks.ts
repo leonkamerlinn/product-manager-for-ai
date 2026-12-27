@@ -113,9 +113,9 @@ export const contains = (cwd: string, commit: string, ancestor: string): Promise
     () => false,
   );
 
-export async function checkWork(o: WorkToCheck): Promise<Checked> {
+/** The worktree is on the task's branch, and everything in it is committed. Throws `Refused` when not. */
+export async function inOrder(o: Pick<WorkToCheck, 'worktree' | 'branch' | 'safe'>): Promise<void> {
   const tree = o.worktree;
-  const safe = o.safe ?? [];
   // First of all: is this the task's branch? Advice about another branch would be advice to hand that in.
   const on = await git(tree, ['symbolic-ref', '--quiet', '--short', 'HEAD']).catch(() => null);
   if (on !== o.branch) {
@@ -123,14 +123,20 @@ export async function checkWork(o: WorkToCheck): Promise<Checked> {
     throw new Refused(`This worktree ${where}, but the task's branch is "${o.branch}". Go back to it (git switch ${o.branch}) and hand the work in from there.`);
   }
 
-  // 1. Everything is committed.
-  const dirty = await git(tree, [...safe, 'status', '--porcelain']);
+  const dirty = await git(tree, [...(o.safe ?? []), 'status', '--porcelain']);
   if (dirty) {
     const lines = dirty.split('\n');
     const shown = lines.slice(0, 20).map((l) => `  ${l}`);
     if (lines.length > 20) shown.push(`  … and ${lines.length - 20} more`);
     throw new Refused(`Not everything is committed:\n${shown.join('\n')}\nCommit what belongs to the task (and remove what does not), ${AGAIN}.`);
   }
+
+}
+
+export async function checkWork(o: WorkToCheck): Promise<Checked> {
+  const tree = o.worktree;
+  // 1. The right branch, and everything is committed.
+  await inOrder(o);
 
   // 2. The branch has the newest default branch, as the remote has it now.
   const baseHead = await fetchBase(o);

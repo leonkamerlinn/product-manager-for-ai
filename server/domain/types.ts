@@ -90,7 +90,8 @@ export type HandInResult =
   | { result: 'refused'; reason: string }
   /** It could not be brought up to date with the default branch. */
   | { result: 'conflict'; reason: string }
-  | { result: 'delivered'; pr_url: string; commit: string; rebased: boolean; tests: 'passed' | 'none' }
+  /** `pr_url` null: it has no commit that the default branch lacks, so there is nothing to push. */
+  | { result: 'delivered'; pr_url: string | null; commit: string; rebased: boolean; tests: 'passed' | 'none' }
   | { result: 'undelivered'; reason: string };
 /** What a runner last reported about a task. */
 export interface Runtime {

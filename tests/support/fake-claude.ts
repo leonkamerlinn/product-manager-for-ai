@@ -9,6 +9,8 @@
 //   resetsAt        for `limit`: when the limit is over, in epoch seconds
 //   prUrl           for `work`: the pull request the build is handed in with
 //   ignoreSettings  for `work`: the hooks of `--settings` are not run, as when the CLI finds the file invalid
+//   commitsLate     for `work`: one more commit after the hand-in, as an agent may
+//   noCommit        for `work`: the build changes nothing in the repository
 //   said            for `names`: the text the model answers with
 // What `preview-setup` asks is answered from the folder FAKE_PREVIEW names, whatever the mode: its
 // answers.json is a list of forms, one for each time it is asked (`{ wait: true }`: never; `{ error }`:
@@ -31,6 +33,8 @@ const spec = JSON.parse(process.env.FAKE_CLAUDE || '{}') as {
   resetsAt?: number;
   prUrl?: string;
   ignoreSettings?: boolean;
+  commitsLate?: boolean;
+  noCommit?: boolean;
   said?: string;
 };
 const flag = (name: string) => {
@@ -200,13 +204,15 @@ if (mode === 'work' || mode === 'gone') {
     if (/claim_task/.test(step)) {
       await call('claim_task', { task_id: taskId });
       await call('submit_plan', { task_id: taskId, plan: '1. Add the file.\n2. Test it.', questions: [] });
-    } else if (/submit_plan/.test(step) && !/^Implement the accepted plan/.test(step)) {
+    } else if (/submit_plan/.test(step) && !/^(Implement the accepted plan|Your work came back|Finish this task yourself)/.test(step)) {
       await call('submit_plan', { task_id: taskId, plan: '1. Add the file.\n2. Test it.', questions: [], changes: 'Changed as asked.' });
-    } else if (/start_implementation|Implement the accepted plan/.test(step)) {
+    } else if (/start_implementation|Implement the accepted plan|Your work came back|Finish this task yourself/.test(step)) {
       const branch = git('rev-parse', '--abbrev-ref', 'HEAD');
       // A build that an earlier run began is not begun again.
       if (/start_implementation/.test(step)) await call('start_implementation', { task_id: taskId, branch, worktree_path: process.cwd() });
-      writeFileSync(join(process.cwd(), `task-${taskId}.txt`), `built by the fake agent\n`);
+      if (!spec.noCommit) writeFileSync(join(process.cwd(), `task-${taskId}.txt`), `built by the fake agent\n`);
+      // What it was sent back for is put right by this file: a test command can ask for it.
+      if (/Your work came back|Finish this task yourself/.test(step)) appendFileSync(join(process.cwd(), 'fixed.txt'), `${step.slice(0, 20)}\n`);
       git('add', '.');
       if (git('status', '--porcelain')) git('commit', '-q', '-m', `task ${taskId}`);
       const handIn = {
@@ -221,6 +227,11 @@ if (mode === 'work' || mode === 'gone') {
       // A real agent would now put right what the hook says. This one gives up: the step stays open.
       if (refused !== null) say({ type: 'user', tool: 'submit_for_review', is_error: true, text: `Blocked by a hook: ${refused}`.slice(0, 600) });
       else await call('submit_for_review', handIn);
+      if (spec.commitsLate) {
+        writeFileSync(join(process.cwd(), 'late.txt'), 'after the hand-in\n');
+        git('add', '.');
+        git('commit', '-q', '-m', 'one more thing');
+      }
     }
   } catch (e) {
     result({ is_error: true, terminal_reason: 'error', result: (e as Error).message });

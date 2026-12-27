@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkWork, lastMarker, Refused, type WorkToCheck } from '../runner/checks.ts';
 import { safeGitArgs } from '../runner/safeGit.ts';
+import { ensureWorktree } from '../runner/worktree.ts';
 import { commit, isolateGit, makeRepoWithRemote, sh, tmp } from './support/git.ts';
 import { alive, until } from './support/runner.ts';
 
@@ -63,4 +64,14 @@ test('the marker of the newest run is found', () => {
   assert.equal(lastMarker(home, 7)!.head, 'b');
   writeFileSync(join(logs, '20261227-121500-123-fix-3.gate.json'), '{ half');
   assert.equal(lastMarker(home, 7)!.head, 'b', 'one that cannot be read says nothing');
+});
+
+test('a copy is made again only on the branch that has the work', async () => {
+  const { repo } = makeRepoWithRemote();
+  const home = tmp('home');
+  const req = { home, project: 'work', repoPath: repo, taskId: 7, title: 'Add the thing', recordedBranch: BRANCH, hasWork: true, onlyWithWork: true };
+  await assert.rejects(ensureWorktree(req), /pm\/7-add-the-thing, is not in the repository/);
+  assert.equal(sh(repo, 'branch', '--list', 'pm/*'), '', 'no empty branch in its place');
+  sh(repo, 'branch', BRANCH);
+  assert.equal((await ensureWorktree(req)).branch, BRANCH);
 });

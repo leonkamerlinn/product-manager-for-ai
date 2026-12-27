@@ -185,6 +185,8 @@ export interface WorktreeRequest {
   recordedBranch: string | null;
   /** The task has been built, in part at least: a new copy without its branch would lack that. */
   hasWork: boolean;
+  /** Only the branch that the work is on will do: without it there is no copy, rather than an empty one. */
+  onlyWithWork?: boolean;
 }
 
 /** The task's work was only in a copy of a repository that is gone. Its files are in `setAside`. */
@@ -298,6 +300,8 @@ export async function ensureWorktree(req: WorktreeRequest): Promise<{ path: stri
     const earlier = await taskBranches(repoPath, taskId);
     const free = earlier.find((b) => !taken.has(b));
     if (free) return onExisting(free);
+
+    if (req.onlyWithWork) throw new Error(`The branch of task #${taskId}${recorded ? `, ${recorded},` : ''} is not in the repository, or another folder has it open.`);
 
     const wanted = branchFor(taskId, req.title);
     let branch = wanted;

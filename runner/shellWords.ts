@@ -1,6 +1,7 @@
 // A command line as the shell would take it apart: into the commands in it, each as its words
 // without their quotes. Not a shell: it knows quotes, what ends a command, `$(…)` and here
-// documents, `eval` and a shell that is given its commands, which is enough to tell a command that is run from a text that only names it.
+// documents, `eval` and a shell that is given its commands, which is enough to tell a command that
+// is run from a text that only names it.
 
 /** What stands before a command without being it. */
 const BEFORE = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', '{', '(', 'time', 'command', 'exec', 'nohup', 'sudo', 'env', 'xargs', 'nice', 'timeout']);
@@ -8,11 +9,20 @@ const SHELLS = /(?:^|\/)(?:ba|z|da|k)?sh$/;
 
 export function commandsIn(line: string): string[][] {
   const commands: string[][] = [];
+  /** By command: the text it is given to read in the line itself. */
+  const given = new Map<number, string>();
+  /** The commands that read what the one before them prints. */
+  const piped = new Set<number>();
   let words: string[] = [];
   let word: string | null = null;
   const inner: string[] = [];
+  /** After `<<<`: the next word is not one of the command's, but what it reads. */
+  let isText = false;
   const endWord = () => {
-    if (word !== null) words.push(word);
+    if (word === null) return;
+    if (isText) given.set(commands.length, word);
+    else words.push(word);
+    isText = false;
     word = null;
   };
   const endCommand = () => {
@@ -36,8 +46,6 @@ export function commandsIn(line: string): string[][] {
   };
   /** The here documents begun on this line: the word that ends each, and whether the shell fills it in first. */
   let texts: { end: string; filled: boolean; of: number }[] = [];
-  /** By command: the text it is given that way. */
-  const given = new Map<number, string>();
 
   for (let i = 0; i < line.length; i++) {
     const c = line[i];
@@ -72,7 +80,11 @@ export function commandsIn(line: string): string[][] {
       inner.push(line.slice(i + 1, end === -1 ? line.length : end));
       word ??= '';
       i = end === -1 ? line.length : end;
-    } else if (c === '<' && line[i + 1] === '<' && line[i + 2] !== '<') {
+    } else if (line.startsWith('<<<', i)) {
+      endWord();
+      isText = true;
+      i += 2;
+    } else if (c === '<' && line[i + 1] === '<') {
       const here = /^<<-?\s*(?:'([^']*)'|"([^"]*)"|\\?([^\s;&|<>()]+))/.exec(line.slice(i));
       if (here) {
         texts.push({ end: here[1] ?? here[2] ?? here[3], filled: here[3] !== undefined && !here[0].includes('\\'), of: commands.length });
@@ -96,7 +108,10 @@ export function commandsIn(line: string): string[][] {
         if (filled) inner.push(`: "${text.replace(/"/g, '')}"`);
       }
       texts = [];
-    } else if (c === ';' || c === '&' || c === '|' || c === '(' || c === ')') endCommand();
+    } else if (c === ';' || c === '&' || c === '|' || c === '(' || c === ')') {
+      endCommand();
+      if (c === '|' && line[i + 1] !== '|' && line[i - 1] !== '|') piped.add(commands.length);
+    }
     else if (/\s/.test(c)) endWord();
     else if (c === '#' && word === null) {
       const stop = line.indexOf('\n', i);
@@ -111,7 +126,12 @@ export function commandsIn(line: string): string[][] {
     if (w[0] === 'eval') inner.push(w.slice(1).join(' '));
     if (!w[0] || !SHELLS.test(w[0])) continue;
     for (const [n, flag] of w.entries()) if (n > 0 && /^-\w*c$/.test(flag) && w[n + 1]) inner.push(w[n + 1]);
-    if (given.has(at)) inner.push(given.get(at)!);
+    // It reads its commands: from the line, or from what the commands before it print.
+    for (let from = at; from >= 0; from--) {
+      if (given.has(from)) inner.push(given.get(from)!);
+      if (from < at) inner.push(all[from].slice(1).join(' '));
+      if (!piped.has(from)) break;
+    }
   }
   return [...all.filter((w) => w.length > 0), ...inner.flatMap(commandsIn)];
 }

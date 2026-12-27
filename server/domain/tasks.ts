@@ -2056,8 +2056,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
       undelivered: ['verify', 'deliver'],
     };
     if (!allowed[r.result].includes(h.next)) throw new DomainError('invalid_state', `Hand-in ${h.number} of task ${taskId} does not wait for that any more.`);
-    const git = r.result === 'verified' ? normalizeGit({ branch: r.branch, commit_sha: r.commit }) : r.result === 'delivered' ? normalizeGit({ pr_url: r.pr_url, commit_sha: r.commit }) : {};
-    if (r.result === 'delivered' && !git.pr_url) throw new DomainError('invalid_input', 'pr_url must say where the pull request is.');
+    const git = r.result === 'verified' ? normalizeGit({ branch: r.branch, commit_sha: r.commit }) : r.result === 'delivered' ? normalizeGit({ ...(r.pr_url !== null && { pr_url: r.pr_url }), commit_sha: r.commit }) : {};
+    if (r.result === 'delivered' && r.pr_url !== null && !git.pr_url) throw new DomainError('invalid_input', 'pr_url must say where the pull request is.');
     tx(() => {
       saveGit(taskId, git);
       switch (r.result) {

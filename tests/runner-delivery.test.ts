@@ -42,9 +42,9 @@ test('the gate keeps a build whose tests fail out of review', async (t) => {
   assert.equal(readdirSync(join(w.home, 'logs', `task-${id}`)).filter((f) => f.endsWith('.gate.json')).length, 0);
 });
 
-test("a task that reaches review without the gate's marker files a Problem", async (t) => {
+test("with an older Plan desk, a task that reaches review without the gate's marker files a Problem", async (t) => {
   // The CLI ignores a settings file it finds invalid, and says nothing: the hand-in goes through unchecked.
-  const w = await world(t, { spec: { ignoreSettings: true } });
+  const w = await world(t, { olderServer: true, spec: { ignoreSettings: true } });
   await w.make().start();
   const id = await w.newTask('Unchecked');
   await w.settled(id, 'waiting_for_me');

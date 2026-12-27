@@ -1,6 +1,7 @@
 // Which runs to start now. A pure function: the queue as Plan desk orders it, what is running,
 // the config and the usage limits go in; the runs to start, and why the rest wait, come out.
 import type { RunnerItem } from '../server/domain/types.ts';
+import { isChore } from '../server/domain/handIns.ts';
 import type { RunnerConfig } from './config.ts';
 
 export interface PlannedRun {
@@ -15,6 +16,8 @@ export interface ScheduleInput {
   items: RunnerItem[];
   /** The ids of the tasks that have a run in flight. */
   running: number[];
+  /** The ids of the tasks that the runner itself is at. That takes no place of an agent, and no agent starts beside it. */
+  busy?: number[];
   config: RunnerConfig;
   /** By profile: the time (ms) its usage limit is over. */
   limited: Record<string, number>;
@@ -36,19 +39,21 @@ export interface Schedule {
 
 const hhmm = (ms: number) => new Date(ms).toISOString().slice(11, 16);
 
-export function schedule({ items, running, config, limited, notBefore = {}, unusable = {}, held: heldFor = {}, now }: ScheduleInput): Schedule {
+export function schedule({ items, running, busy = [], config, limited, notBefore = {}, unusable = {}, held: heldFor = {}, now }: ScheduleInput): Schedule {
   const start: PlannedRun[] = [];
   const held: Schedule['held'] = [];
   const skipped: Schedule['skipped'] = [];
   const skip = (item: RunnerItem, reason: string) => skipped.push({ task_id: item.task_id, reason });
   const isLimited = (profile: string) => (limited[profile] ?? 0) > now;
   const free = Math.max(0, config.max_active_tasks - running.length);
-  const seen = new Set(running);
+  const seen = new Set([...running, ...busy]);
 
   for (const item of items) {
     // One run per task at a time.
     if (seen.has(item.task_id)) continue;
     seen.add(item.task_id);
+    // The runner does these itself (chores.ts).
+    if (isChore(item.key)) continue;
     if (config.paused) {
       skip(item, 'The runner is paused.');
       continue;

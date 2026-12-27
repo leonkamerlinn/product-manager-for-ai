@@ -347,3 +347,11 @@ test("the guard's settings do not go missing", () => {
   assert.equal(push({ ...rest, PLANDESK_RUNNER_PUSHES: '0' }).status, 0);
   assert.equal(push(rest).status, 1);
 });
+
+test('what a shell is given to read is looked at, and nothing after it is skipped', () => {
+  for (const c of ['cat <<< "hi"\ngh pr create --fill', 'bash <<< "gh pr create --fill"', "cat <<'EOF' | bash\ngh pr create --fill\nEOF", "echo 'gh pr close 3' | sh", "cat <<'EOF' | tee log | bash -s\ngh pr close 3\nEOF"])
+    assert.ok(commandVerdict(c, runnerPushes), c);
+  for (const c of ["cat <<'EOF' | tee notes.md\ngh pr create --fill\nEOF", 'grep x <<< "gh pr create --fill"', "echo 'gh pr close 3' | cat; bash build.sh"]) assert.equal(commandVerdict(c, runnerPushes), null, c);
+  for (const c of ['env -u GIT_CONFIG_COUNT git push origin main', 'env --unset=GIT_CONFIG_COUNT git push', 'env - PATH="$PATH" git push', 'env -iv git push', 'env -vu GIT_CONFIG_COUNT git push']) assert.ok(commandVerdict(c), c);
+  assert.equal(commandVerdict('env FOO=1 git push origin pm/7-fix'), null);
+});

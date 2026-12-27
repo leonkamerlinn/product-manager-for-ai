@@ -10,7 +10,8 @@ import type { RunnerInfo, TaskDetail } from '../../server/domain/types.ts';
 import { createClient, type RunnerClient } from '../../runner/client.ts';
 import { loadConfig, saveConfig, type RunnerConfig } from '../../runner/config.ts';
 import { createRunner, type Runner, type RunnerDeps } from '../../runner/loop.ts';
-import { makeRepoWithRemote, tmp } from './git.ts';
+import { fakeGh } from './fake-gh.ts';
+import { makeRepo, makeRepoWithRemote, sh, tmp } from './git.ts';
 import { alive, fakeClaudeCommand, starts, until } from './runner.ts';
 
 export const RUNNER = 'runner-test-0001';
@@ -25,6 +26,19 @@ export interface WorldOptions {
   deps?: Partial<RunnerDeps>;
   /** More for the repository's entry in the config: `test_command`, `deliver`. */
   repo?: Partial<RunnerConfig['repos'][string]>;
+  /** The project is on the stand-in GitHub, as someone/alpha: its work is handed in as a pull request. */
+  github?: boolean;
+  /** Plan desk is from before runners delivered: it does not take in that this one can. */
+  olderServer?: boolean;
+}
+
+function onGitHub() {
+  const gh = fakeGh(tmp('gh'));
+  Object.assign(process.env, gh.ssh);
+  const remote = gh.repository('someone/alpha', { from: makeRepo() });
+  const repo = join(tmp('clone'), 'alpha');
+  sh(tmp('cwd'), 'clone', '-q', 'git@github.com:someone/alpha.git', repo);
+  return { gh, repo, remote };
 }
 
 /** A Plan desk in this process, a repository with a remote, a runner's home, and the stand-in CLI for both profiles. */
@@ -32,7 +46,7 @@ export async function world(t: TestContext, opts: WorldOptions = {}) {
   const server = await startServer({ dataDir: tmp('data'), port: 0, helper: async () => ({ text: 'stub' }) });
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const home = tmp('home');
-  const { repo, remote } = makeRepoWithRemote();
+  const { gh, repo, remote } = opts.github ? onGitHub() : { gh: null, ...makeRepoWithRemote() };
   const bin = tmp('bin');
   const record = join(bin, 'starts.jsonl');
   const modeFile = join(bin, 'mode');
@@ -54,11 +68,16 @@ export async function world(t: TestContext, opts: WorldOptions = {}) {
 
   // The real client, with the queue calls counted and, when a test asks, held back.
   const real = createClient({ server: base });
-  const calls = { queue: 0, runtime: [] as { task: number; state: string; detail: string }[] };
+  const calls = { queue: 0, runtime: [] as { task: number; state: string; detail: string }[], results: [] as string[] };
   let gate: Promise<void> | null = null;
   let open = () => {};
   const client: RunnerClient = {
     ...real,
+    hello: (body) => real.hello(opts.olderServer ? { ...body, can: undefined } : body),
+    handInResult: async (taskId, handInId, body) => {
+      calls.results.push(body.result);
+      return real.handInResult(taskId, handInId, body);
+    },
     queue: async (runnerId, have) => {
       calls.queue++;
       if (gate) await gate;
@@ -93,6 +112,8 @@ export async function world(t: TestContext, opts: WorldOptions = {}) {
       driverEnv: { FAKE_CLAUDE: JSON.stringify({ server: base, record, modeFile, ...opts.spec }) },
       retryDelayMs: 0,
       watchConfig: opts.watchConfig ?? false,
+      choreRetryMs: [0, 0],
+      ...(gh && { gh: gh.command }),
       log: (line) => lines.push(line),
       ...opts.deps,
       ...more,
@@ -142,5 +163,5 @@ export async function world(t: TestContext, opts: WorldOptions = {}) {
   const done = async (id: number) => assert.equal((await api('POST', `/api/tasks/${id}/done`, {})).status, 200);
   const problems = () => server.problems.list('open');
 
-  return { server, base, home, repo, remote, bin, record, modeFile, config, client: real, calls, lines, hold, make, api, detail, newTask, settled, accept, done, problems, projectRunner, worktree: (id: number) => join(home, 'worktrees', 'alpha', `task-${id}`) };
+  return { server, gh: gh!, base, home, repo, remote, bin, record, modeFile, config, client: real, calls, lines, hold, make, api, detail, newTask, settled, accept, done, problems, projectRunner, worktree: (id: number) => join(home, 'worktrees', 'alpha', `task-${id}`) };
 }

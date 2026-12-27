@@ -381,6 +381,17 @@ test('a hand-in of which nobody knows how it is delivered is not taken for deliv
   assert.match(t.hand_ins[0].undelivered!, /does not serve/);
 });
 
+test('a build with no commits is delivered without a pull request', () => {
+  const { d } = setup();
+  const id = building(d);
+  d.setAutoDone(id, true);
+  handIn(d, id, 'Moved the old files to the archive.', []);
+  verified(d, id);
+  says(d, id, { result: 'delivered', pr_url: null, commit: SHA(1), rebased: false, tests: 'none' });
+  assert.equal(status(d, id), 'done');
+  assert.equal(d.getTaskDetail(id).git?.pr_url ?? null, null);
+});
+
 // ---------- what agents are told ----------
 test('an agent of a runner that delivers is told to commit and hand in, and nothing about pushing it', () => {
   for (const deliver of ['pr', 'branch']) {

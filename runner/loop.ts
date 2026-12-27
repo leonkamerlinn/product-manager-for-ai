@@ -16,6 +16,8 @@ import { noteServers } from './servers.ts';
 import { watchRun } from './watch.ts';
 import { clearStatus, writeStatus, type RunnerStatus } from './status.ts';
 import { withRepoLock } from './lock.ts';
+import { isChore } from '../server/domain/handIns.ts';
+import { createChores } from './chores.ts';
 import { settleCopy } from './oldCopies.ts';
 import { lookAtPlaces, readPlaces } from './places.ts';
 import { awayReason, deliveryOf, prState, removeIfFinished, repoIsThere, settleInReview, worktreePath, worktreeTaskIds, type PrState } from './worktree.ts';
@@ -76,6 +78,8 @@ export interface RunnerDeps {
   gh?: string;
   prCheckMs?: number;
   tidyMs?: number;
+  /** The pauses between the tries of a delivery. */
+  choreRetryMs?: number[];
   /** How long a run may take. Default: the config's `run_timeout_minutes`. */
   runTimeoutMs?: number;
   /** What `status` says may have changed (the desktop app's window follows it). */
@@ -231,6 +235,26 @@ export function createRunner(deps: RunnerDeps): Runner {
   const follow = new AbortController();
   let following: Promise<void> = Promise.resolve();
   let stopWatching: (() => void) | null = null;
+
+  const chores = createChores({
+    home,
+    config: () => config,
+    gh: deps.gh,
+    retryMs: deps.choreRetryMs,
+    now,
+    log,
+    send: async (taskId, handInId, result) => {
+      await withHello(() => client.handInResult(taskId, handInId, { runner_id: runnerId, ...result }));
+    },
+    tell: tellTask,
+    waits: sayWaiting,
+    goesOn: async (item) => {
+      const prior = item.runtime;
+      await report(item.task_id, { state: 'stopped', agent_profile: prior?.agent_profile ?? null, session_id: prior?.session_id ?? null, item_key: item.key, attempts: 0, detail: '', started_at: null });
+    },
+    changed: () => void sync(),
+    later: (ms, fn) => later(ms, fn),
+  });
 
   // ---------- what the runner knows about its connection ----------
   const up = () => {
@@ -442,6 +466,7 @@ export function createRunner(deps: RunnerDeps): Runner {
         max_active_tasks: config.max_active_tasks,
         running,
         paused: config.paused,
+        can: ['deliver'],
         ...more,
       });
       helloRunning = running;
@@ -654,7 +679,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       log(`Task #${item.task_id}: step ${item.key} is done.`);
       // The CLI ignores, without a word, a settings file it finds invalid: then nothing checked the hand-in.
       const status = queue.tasks.find((t) => t.id === item.task_id)?.status;
-      if (isBuild(item.key) && !o.gatePassed && (status === 'needs_review' || status === 'done')) {
+      if (item.hands_in !== 'runner' && isBuild(item.key) && !o.gatePassed && (status === 'needs_review' || status === 'done')) {
         await problem(
           'warning',
           where,
@@ -752,7 +777,12 @@ export function createRunner(deps: RunnerDeps): Runner {
     const held: Record<number, string> = {};
     if (config.paused) return held;
     for (const item of items) {
-      if (!isBuild(item.key) || !item.waits_for_prs.length || active.has(item.task_id) || item.execution.agent_profile === 'manual') continue;
+      if (!isBuild(item.key) || active.has(item.task_id) || item.execution.agent_profile === 'manual') continue;
+      const [away] = item.undelivered_waits ?? [];
+      if (away !== undefined) {
+        held[item.task_id] = `Task #${away} is finished, but its work is not on GitHub yet. Press Try again there, or push its branch yourself and set this task to run by hand.`;
+        continue;
+      }
       for (const { task_id, pr_url } of item.waits_for_prs) {
         const state = await prStateOf(pr_url);
         if (state === 'merged') continue;
@@ -792,7 +822,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       const project = trees.get(task.id);
       const repo = project === undefined ? undefined : config.repos[project];
       const inReview = task.status === 'needs_review';
-      if (project === undefined || !repo || active.has(task.id) || (!inReview && task.status !== 'done' && task.status !== 'closed')) continue;
+      if (project === undefined || !repo || active.has(task.id) || chores.busy().includes(task.id) || (!inReview && task.status !== 'done' && task.status !== 'closed')) continue;
       const repoPath = expandHome(repo.path);
       if (!repoIsThere(repoPath)) continue;
       try {
@@ -807,6 +837,8 @@ export function createRunner(deps: RunnerDeps): Runner {
           log(`Task #${task.id} is in review, and its worktree is of another folder: it is in ${found.setAside} now.`);
           continue;
         }
+        // Finished, and only here so far: "Try again" needs the copy.
+        if (task.undelivered) continue;
         const setAside = await withRepoLock(home, repoPath, () => settleCopy({ home, project, repoPath, copy: worktreePath(home, project, task.id) }));
         if (setAside) {
           tellTask(task.id, replaced(project, setAside));
@@ -857,14 +889,16 @@ export function createRunner(deps: RunnerDeps): Runner {
     for (const [id, s] of ownerStopped) held[id] = s.why ?? BY_OWNER;
     const gone = away();
     for (const i of queue.items) if (gone.has(i.project)) held[i.task_id] = awayReason(i.project);
-    const plan = schedule({ items: queue.items, running: [...active.keys()], config, limited, notBefore, unusable: unusable(), held, now: now() });
+    // First: what is out of date by now is stopped before an agent starts in the same copy.
+    await chores.look({ items: queue.items, running: active, held });
+    const plan = schedule({ items: queue.items, running: [...active.keys()], busy: chores.busy(), config, limited, notBefore, unusable: unusable(), held, now: now() });
     for (const h of plan.held) await sayWaiting(h.item, h.reason);
     for (const planned of plan.start) {
       if (stopping) break;
       await begin(planned);
     }
     skipped = plan.skipped;
-    waiting = queue.items.filter((i) => !active.has(i.task_id)).length;
+    waiting = queue.items.filter((i) => !active.has(i.task_id) && !isChore(i.key)).length;
     // The project's page says how many run, and how the profiles are: tell it when that changed.
     if (!stopping && (active.size !== helloRunning || profilesChanged)) {
       profilesChanged = false;
@@ -991,7 +1025,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       run.agent?.stop();
     }
     let giveUp: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([Promise.all(runs.map((r) => r.ended)), new Promise((r) => (giveUp = setTimeout(r, STOP_WAIT_MS)))]);
+    await Promise.race([Promise.all([...runs.map((r) => r.ended), chores.stop()]), new Promise((r) => (giveUp = setTimeout(r, STOP_WAIT_MS)))]);
     clearTimeout(giveUp);
     for (const run of runs) {
       await report(run.item.task_id, {
