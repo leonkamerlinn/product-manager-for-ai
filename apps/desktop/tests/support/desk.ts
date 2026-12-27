@@ -89,6 +89,8 @@ server.listen(0, '127.0.0.1', () => console.log('Listening on http://127.0.0.1:'
 
 export interface Desk {
   url: string;
+  /** The server's folder, with its database. */
+  data: string;
   /** The runner's folder. */
   home: string;
   repo: string;
@@ -252,6 +254,7 @@ export async function startDesk(o: { port?: number; runner?: boolean; password?:
   };
   return {
     url,
+    data: dataDir,
     home,
     repo,
     remote,

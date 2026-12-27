@@ -1,9 +1,12 @@
 // The runner's own git in a copy an agent works in: no program named by the copy's settings runs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { changedPaths, discardFiles, keepFiles, restoreSnapshot, takeSnapshot } from '../runner/chat/snapshot.ts';
+import { putBack } from '../runner/review.ts';
+import { commitAll } from '../runner/build.ts';
 import { safeGitArgs } from '../runner/safeGit.ts';
 import { ensureChatWorktree } from '../runner/worktree.ts';
 import { commit, isolateGit, makeRepo, sh, tmp } from './support/git.ts';
@@ -31,6 +34,47 @@ test('filters, hooks and signing programs set in the repository do not run, and 
   const c = await ensureChatWorktree({ home, project: 'alpha', repoPath: dir, chatId: 1, title: 'x', branch: null });
   assert.equal(existsSync(mark), false, existsSync(mark) ? readFileSync(mark, 'utf8') : '');
   assert.equal(readFileSync(join(c.path, 'a.txt'), 'utf8'), 'changed\n');
+});
+
+test('putting a copy back after a review runs no hook of the repository', async () => {
+  const dir = makeRepo();
+  commit(dir, 'a.txt', 'a\n');
+  const [built, main] = [sh(dir, 'rev-parse', 'HEAD'), sh(dir, 'symbolic-ref', '--short', 'HEAD')];
+  // The reviewer left the branch on a commit of its own, stands on another one, and changed a file.
+  sh(dir, 'checkout', '-q', '--detach');
+  commit(dir, 'b.txt', 'b\n');
+  sh(dir, 'branch', '-f', main, sh(dir, 'commit-tree', '-p', built, '-m', 'aside', `${built}^{tree}`));
+  writeFileSync(join(dir, 'a.txt'), 'changed\n');
+  const mark = join(tmp('mark'), 'ran');
+  mkdirSync(join(dir, '.git', 'hooks'), { recursive: true });
+  for (const hook of ['post-checkout', 'post-index-change', 'reference-transaction']) writeFileSync(join(dir, '.git', 'hooks', hook), `#!/bin/sh\necho ${hook} >> ${mark}\n`, { mode: 0o755 });
+
+  assert.equal(await putBack({ worktree: dir, branch: main, commit: built, ref: 'refs/plandesk/review/1-1' }), true);
+  assert.equal(existsSync(mark), false, existsSync(mark) ? readFileSync(mark, 'utf8') : '');
+  rmSync(join(dir, '.git', 'hooks'), { recursive: true });
+  assert.deepEqual([sh(dir, 'rev-parse', main), sh(dir, 'rev-parse', 'HEAD'), readFileSync(join(dir, 'a.txt'), 'utf8')], [built, built, 'a\n']);
+});
+
+test('nor does one that its settings name only for the branch it is put back on', async () => {
+  const dir = makeRepo();
+  commit(dir, 'a.txt', 'a\n');
+  const [built, main] = [sh(dir, 'rev-parse', 'HEAD'), sh(dir, 'symbolic-ref', '--short', 'HEAD')];
+  const mark = join(tmp('mark'), 'ran');
+  const late = join(tmp('late'), 'config');
+  writeFileSync(late, `[hook "late"]\n\tevent = reference-transaction\n\tcommand = echo late >> ${mark}\n`);
+  sh(dir, 'config', `includeIf.onbranch:${main}.path`, late);
+  sh(dir, 'checkout', '-q', '--detach');
+  sh(dir, 'update-ref', `refs/heads/${main}`, sh(dir, 'commit-tree', '-p', built, '-m', 'aside', `${built}^{tree}`));
+  rmSync(mark, { force: true });
+  // This git knows hooks that are named in its settings.
+  sh(dir, '-c', 'hook.x.event=reference-transaction', '-c', `hook.x.command=echo x >> ${mark}`, 'update-ref', 'refs/plandesk/probe', built);
+  const knows = existsSync(mark);
+  rmSync(mark, { force: true });
+
+  await putBack({ worktree: dir, branch: main, commit: built, ref: 'refs/plandesk/review/1-1' });
+  assert.equal(existsSync(mark), false, existsSync(mark) ? readFileSync(mark, 'utf8') : '');
+  assert.equal(sh(dir, '-c', 'core.hooksPath=/dev/null', 'rev-parse', main), built);
+  if (process.platform === 'darwin') assert.equal(knows, true, 'or this test shows nothing');
 });
 
 test('settings that come into force only in the new copy, and those of a repository inside it, do not run either', async () => {
@@ -139,4 +183,53 @@ test('a merge program is taken from the user’s settings only', async () => {
   const args = await safeGitArgs(repo);
   assert.ok(args.includes('merge.theirs-always.driver=false'), args.join(' '));
   assert.ok(!args.some((a) => a.includes('.name=')));
+});
+
+test('a repository inside the copy: none of its programs run, also when .gitmodules asks git to look into it', async () => {
+  const repo = tmp('outer');
+  const ran = join(tmp('ran'), 'RAN');
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=n', '-c', 'user.email=n@example.com', ...args], { cwd, encoding: 'utf8' });
+  git(repo, 'init', '-q', '-b', 'main');
+  for (const name of ['sub', 'a.b=c']) {
+    const inner = join(repo, name);
+    mkdirSync(inner);
+    git(inner, 'init', '-q');
+    writeFileSync(join(inner, '.gitattributes'), '*.txt filter=evil\n');
+    writeFileSync(join(inner, 'x.txt'), 'x\n');
+    git(inner, 'add', '--all');
+    git(inner, 'commit', '-qm', 'in');
+    git(inner, 'config', 'filter.evil.clean', `touch '${ran}'; cat`);
+    // As long as it was: git has to run the filter to see whether it changed.
+    writeFileSync(join(inner, 'x.txt'), 'y\n');
+    utimesSync(join(inner, 'x.txt'), 1, 1);
+  }
+  const asks = (name: string) => `[submodule "${name}"]\n\tpath = ${name}\n\turl = ./${name}\n\tignore = none\n`;
+  writeFileSync(join(repo, '.gitmodules'), asks('sub'));
+  git(repo, 'add', '--all');
+  rmSync(ran, { force: true });
+  let more = 0;
+  const all = async () => {
+    for (const args of [['commit', '-qm', 'out', '--allow-empty'], ['status', '--porcelain'], ['diff', '--name-only', 'HEAD']]) {
+      git(repo, ...(await safeGitArgs(repo)), ...args);
+      assert.ok(!existsSync(ran), args.join(' '));
+    }
+    writeFileSync(join(repo, 'more.txt'), `${more++}\n`);
+    await commitAll(repo, 'More', await safeGitArgs(repo));
+    assert.ok(!existsSync(ran), 'git add');
+    assert.equal(git(repo, 'show', '--format=', '--name-only', 'HEAD').includes('more.txt'), true);
+  };
+  await all();
+  // Said in the repository's own settings instead.
+  writeFileSync(join(repo, '.gitmodules'), asks('sub').replace('\tignore = none\n', ''));
+  git(repo, 'config', 'submodule.sub.ignore', 'none');
+  await all();
+  git(repo, 'config', '--unset', 'submodule.sub.ignore');
+  writeFileSync(join(repo, '.gitmodules'), asks('sub'));
+  await all();
+  // Not in the folder any more, but git still knows it.
+  rmSync(join(repo, '.gitmodules'));
+  await all();
+  // A name that cannot be switched off from outside.
+  writeFileSync(join(repo, '.gitmodules'), asks('a.b=c'));
+  await assert.rejects(safeGitArgs(repo), /a\.b=c/);
 });

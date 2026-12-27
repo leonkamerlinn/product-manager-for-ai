@@ -4,14 +4,18 @@ import { keepStreamOpen, type LiveStream, type StreamLike } from './liveStream.t
 import type {
   Answer,
   Attachment,
+  BuilderChoice,
   ClaudeView,
   Comment,
   ExecutionConfig,
+  HandIn,
   Hold,
   Kind,
   Message,
   MessageKind,
+  Priority,
   ReplyImage,
+  ReviewChoice,
   RunnerInfo,
   Runtime,
   Tag,
@@ -20,7 +24,6 @@ import type {
   TaskPage,
   TestOutcome,
   TestResult,
-  Priority,
 } from '../../server/domain/types.ts';
 import type { Preview, ProjectSummary, TaskSummary } from '../../server/domain/tasks.ts';
 import type { Problem, ProblemFilter, ProblemSummary } from '../../server/problems.ts';
@@ -128,6 +131,13 @@ export const api = {
   setExecution: (id: number, execution: ExecutionConfig) => call<{ execution: ExecutionConfig }>('PUT', `/tasks/${id}/execution`, execution),
   /** After the runner gave up on a task: let it try the step again. */
   retryRun: (id: number) => call<{ runtime: Runtime }>('POST', `/tasks/${id}/runtime/retry`),
+  /** The owner takes a finished build without its review. */
+  showNow: (id: number) => call<HandIn>('POST', `/tasks/${id}/show-now`),
+  /** What was not pushed, or has no pull request, is tried once more. */
+  deliverAgain: (id: number) => call<HandIn>('POST', `/tasks/${id}/deliver-again`),
+  /** Who builds it: Claude, Antigravity, or (null) as the plan says. */
+  setBuilder: (id: number, choice: BuilderChoice) => call<{ builder: BuilderChoice }>('PUT', `/tasks/${id}/builder`, choice),
+  setReview: (id: number, review: ReviewChoice) => call<ReviewChoice>('PUT', `/tasks/${id}/review`, review),
   runnerPrompt: (id: number) => call<RunnerPrompt>('GET', `/tasks/${id}/runner-prompt`),
   /** States the task's whole hold; with no day and no tasks it is cleared. */
   setHold: (id: number, hold: { not_before: string | null; waits_for: number[] }) => call<{ hold: Hold | null }>('PUT', `/tasks/${id}/hold`, hold),

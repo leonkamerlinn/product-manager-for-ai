@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
+import { AGENT_MODELS, EFFORT_LEVELS, type AgentModel, type EffortLevel } from '../server/domain/types.ts';
 
 /** The CLI's own list. `auto` is the default; `bypassPermissions` only ever comes from the file. */
 export const PERMISSION_MODES = ['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan'] as const;
@@ -41,6 +42,25 @@ export interface RepoConfig {
   copy_files?: string[];
 }
 
+/** Who reviews finished builds, and finishes what was sent back twice. */
+export interface OrchestratorConfig {
+  /** Left out: the default profile. */
+  profile?: string;
+  model: AgentModel;
+  effort: EffortLevel;
+  /** Review what the agents build before the owner sees it. */
+  review: boolean;
+}
+
+/** Google's agent, which can build what Claude planned. One switch for all projects; a task can say otherwise. */
+export interface AntigravityConfig {
+  on: boolean;
+  /** Its CLI: a name on the PATH or a whole path. */
+  command: string;
+  /** Left out: the one that is set in Antigravity. */
+  model?: string;
+}
+
 export interface RunnerConfig {
   server: string;
   max_active_tasks: number;
@@ -51,6 +71,8 @@ export interface RunnerConfig {
   drivers: Record<string, DriverConfig>;
   /** By project name. */
   repos: Record<string, RepoConfig>;
+  orchestrator: OrchestratorConfig;
+  antigravity: AntigravityConfig;
 }
 
 const DRIVER_DEFAULTS = { command: 'claude', permission_mode: 'auto', mcp_server: 'pm', strict_mcp: false } as const;
@@ -102,6 +124,20 @@ const repo = z.looseObject({
   copy_files: z.array(z.string(FILES).trim().refine(inside, FILES), FILES).max(50, 'must name 50 files at most.').optional(),
 });
 
+const orchestrator = z.looseObject({
+  profile: text('must name one of the drivers.').optional(),
+  model: z.enum(AGENT_MODELS, `must be one of: ${AGENT_MODELS.join(', ')}.`).default('opus'),
+  effort: z.enum(EFFORT_LEVELS, `must be one of: ${EFFORT_LEVELS.join(', ')}.`).default('high'),
+  review: z.boolean('must be true or false.').default(true),
+});
+
+const MODEL_NAME = "must be one of Antigravity's models, by its short name, or left out.";
+const antigravity = z.looseObject({
+  on: z.boolean('must be true or false.').default(false),
+  command: text('must be the command that starts the CLI.').default('agy'),
+  model: z.string(MODEL_NAME).regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/, MODEL_NAME).optional(),
+});
+
 const MAX = 'must be a whole number from 1 to 64.';
 const MINUTES = 'must be a whole number of minutes from 1 to 1440.';
 
@@ -118,6 +154,8 @@ const schema = z.looseObject({
   run_timeout_minutes: z.number(MINUTES).int(MINUTES).min(1, MINUTES).max(1440, MINUTES).default(120),
   drivers: z.record(z.string(), driver, 'must be a list of drivers by profile name.').default({}),
   repos: z.record(z.string(), repo, 'must be a list of repositories by project name.').default({}),
+  orchestrator: orchestrator.prefault({}),
+  antigravity: antigravity.prefault({}),
 });
 
 /** Where the runner keeps everything: `PLANDESK_HOME`, or ~/.plandesk. */
@@ -155,9 +193,12 @@ export function checkConfig(value: unknown): RunnerConfig {
   // A driver in the file takes the place of the default of that name; the other defaults stay.
   config.drivers = { ...defaultDrivers(), ...config.drivers };
   if ('manual' in config.drivers) throw new Error('drivers.manual cannot be a driver: "manual" means the user runs the task by hand.');
+  if ('antigravity' in config.drivers) throw new Error('drivers.antigravity cannot be a driver: Antigravity has settings of its own, under "antigravity".');
   if (!(config.default_profile in config.drivers)) {
     throw new Error(`default_profile must name one of the drivers (${Object.keys(config.drivers).join(', ')}).`);
   }
+  const { profile } = config.orchestrator;
+  if (profile !== undefined && !(profile in config.drivers)) throw new Error(`orchestrator.profile must name one of the drivers (${Object.keys(config.drivers).join(', ')}).`);
   return config;
 }
 

@@ -54,7 +54,7 @@ async function desk() {
 
 function configFor(base: string, repo: string, bin: string): RunnerConfig {
   const fake = { command: fakeClaudeCommand(bin), permission_mode: 'auto' as const, mcp_server: 'pm', strict_mcp: false };
-  return { server: base, max_active_tasks: 2, default_profile: 'claude', paused: false, run_timeout_minutes: 120, drivers: { claude: fake, claude2: fake }, repos: { alpha: { path: repo } } };
+  return { server: base, max_active_tasks: 2, default_profile: 'claude', paused: false, run_timeout_minutes: 120, drivers: { claude: fake, claude2: fake }, repos: { alpha: { path: repo } }, orchestrator: { model: 'opus', effort: 'high', review: false }, antigravity: { on: false, command: 'agy' } };
 }
 
 test('add puts a repository in the config, named after its folder', async () => {

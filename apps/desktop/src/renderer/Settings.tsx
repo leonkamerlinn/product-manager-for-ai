@@ -1,5 +1,6 @@
 // The runner's settings, and this app's. What is changed here waits for Save, as one change.
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { AGENT_MODELS, EFFORT_LEVELS, type AgentModel, type EffortLevel } from '../../../../server/domain/types.ts';
 import type { Settings as Read } from '../shared/bridge.ts';
 import { Head } from './ChatPane.tsx';
 import { attempt, desk, lookAtRunner, runner, tell, useDesk } from './desk.ts';
@@ -49,18 +50,21 @@ export function Settings() {
   const [removing, setRemoving] = useState<string | null>(null);
   const [restarting, setRestarting] = useState(false);
 
-  const load = useCallback(
-    () =>
-      desk.settings().then(
-        (s) => {
-          setRead(s);
-          setDraft(structuredClone(s.config));
-          setWrong(null);
-        },
-        (e: Error) => setWrong(e.message),
-      ),
-    [],
-  );
+  // An answer that comes after something was typed or saved is older than what is on screen.
+  const typed = useRef(false);
+  const latest = useRef(0);
+  const load = useCallback(() => {
+    const mine = ++latest.current;
+    return desk.settings().then(
+      (s) => {
+        if (mine !== latest.current || typed.current) return;
+        setRead(s);
+        setDraft(structuredClone(s.config));
+        setWrong(null);
+      },
+      (e: Error) => setWrong(e.message),
+    );
+  }, []);
   const extras = useCallback(() => {
     void desk.startsAtLogin().then(setAtLogin, () => {});
     void desk.about().then(setAbout, () => {});
@@ -70,6 +74,7 @@ export function Settings() {
     extras();
   }, [load, extras]);
   const patch = read && draft ? patchOf(read.config, draft) : null;
+  typed.current = patch !== null;
   useDesk((e) => {
     // The menu bar changes some of them too. What is typed here stays.
     if ((e.type === 'state' || e.type === 'link') && !patch && !busy) void load();
@@ -103,6 +108,10 @@ export function Settings() {
 
   const driver = (name: string, change: Partial<Driver>) => setDraft({ ...draft, drivers: { ...draft.drivers, [name]: { ...draft.drivers[name], ...change } } });
   const repo = (name: string, change: Partial<Repo>) => setDraft({ ...draft, repos: { ...draft.repos, [name]: { ...draft.repos[name], ...change } } });
+  const senior = (change: Partial<Config['orchestrator']>) => setDraft({ ...draft, orchestrator: { ...draft.orchestrator, ...change } });
+  const antigravity = (change: Partial<Config['antigravity']>) => setDraft({ ...draft, antigravity: { ...draft.antigravity, ...change } });
+  const agy = view?.status?.profiles.find((p) => p.name === 'antigravity');
+  const agyModels = [...new Set([...(agy?.models ?? []), ...(draft.antigravity?.model ? [draft.antigravity.model] : [])])];
   const counts = [...new Set([1, 2, 3, 4, 5, 6, 7, 8, read.config.max_active_tasks])].sort((a, b) => a - b);
   const can = !!about?.canCommand && !busy;
   const running = view?.status?.running.length ?? 0;
@@ -217,6 +226,68 @@ export function Settings() {
             })}
           </section>
 
+          {/* A runner from before it has no such settings. */}
+          {draft.orchestrator && (
+            <section>
+              <h2>Senior Orchestrator</h2>
+              <p className="muted">Another Claude than the one that built it. It reads finished work, and what the builder cannot put right in two tries it finishes itself.</p>
+              <label className="opt">
+                <input type="checkbox" checked={draft.orchestrator.review} onChange={(e) => senior({ review: e.target.checked })} />
+                <span>
+                  Review finished work before I see it<small>You can choose otherwise for a single task, on its page.</small>
+                </span>
+              </label>
+              <Field label="Account" hint="At its limit, another one does it">
+                <select value={draft.orchestrator.profile ?? ''} onChange={(e) => senior({ profile: e.target.value || undefined })}>
+                  <option value="">The usual one ({draft.default_profile})</option>
+                  {Object.keys(draft.drivers).map((n) => (
+                    <option key={n}>{n}</option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Model">
+                <select value={draft.orchestrator.model} onChange={(e) => senior({ model: e.target.value as AgentModel })}>
+                  {AGENT_MODELS.map((m) => (
+                    <option key={m}>{m}</option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Effort">
+                <select value={draft.orchestrator.effort} onChange={(e) => senior({ effort: e.target.value as EffortLevel })}>
+                  {EFFORT_LEVELS.map((l) => (
+                    <option key={l}>{l}</option>
+                  ))}
+                </select>
+              </Field>
+            </section>
+          )}
+
+          {draft.antigravity && (
+            <section>
+              <h2>
+                Antigravity <small>{agy ? (agy.ok ? agy.detail : `Not usable: ${agy.detail}`) : ''}</small>
+              </h2>
+              <p className="muted">Google's agent can build what Claude planned, so your Claude accounts last longer. Claude still writes the plans and reads the finished work. What it reads of a project goes to Google.</p>
+              <label className="opt">
+                <input type="checkbox" checked={draft.antigravity.on} onChange={(e) => antigravity({ on: e.target.checked })} />
+                <span>
+                  Let Antigravity build<small>Claude suggests it with a plan where the work is small and follows what is there. You can choose otherwise on the task's page.</small>
+                </span>
+              </label>
+              <Field label="Model" hint={agyModels.length ? 'For tasks where you choose none' : 'To be chosen here once it is on'}>
+                <select value={draft.antigravity.model ?? ''} disabled={!agyModels.length} onChange={(e) => antigravity({ model: e.target.value || undefined })}>
+                  <option value="">The one set in Antigravity</option>
+                  {agyModels.map((m) => (
+                    <option key={m}>{m}</option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Command" hint="Sign in with it once, in a terminal: agy login">
+                <Text mono value={draft.antigravity.command} hint="agy" onChange={(v) => antigravity({ command: v ?? '' })} />
+              </Field>
+            </section>
+          )}
+
           <section>
             <h2>Repositories</h2>
             <div className="row wrap">
@@ -309,8 +380,10 @@ export function Settings() {
                   setBusy(null);
                   if (!saved) return;
                   some.clear();
+                  latest.current++;
                   setRead(saved);
-                  setDraft(structuredClone(saved.config));
+                  // What was typed meanwhile is not saved yet, and stays.
+                  setDraft((now) => (now === draft ? structuredClone(saved.config) : now));
                   lookAtRunner();
                   tell('Saved.');
                 }}

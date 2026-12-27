@@ -4,10 +4,10 @@
 //
 // What a chat may not do is what a task may not: the guard refuses a push to another branch and a
 // merge. Nothing here pushes, opens a pull request, merges or accepts a plan.
-import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { setUp } from '../setup.ts';
 import { CHAT_CHILDREN, signal, startOf, stopLeftovers, writeChildren, type Child } from '../children.ts';
 import { expandHome, type RunnerConfig } from '../config.ts';
 import { ClaudeDriver } from '../drivers.ts';
@@ -365,28 +365,6 @@ export function createChats(deps: ChatsDeps): Chats {
     if (!repoIsThere(repoOf(project).path)) throw new Error(awayReason(project));
   }
 
-  /** Runs the repository's setup command in a new copy. Gives what it said last when it failed. */
-  function setUp(l: Live, command: string, cwd: string): Promise<string | null> {
-    return new Promise((done) => {
-      const child = spawn('/bin/sh', ['-c', command], { cwd, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
-      const { pid } = child;
-      let tail = '';
-      const hear = (c: Buffer) => (tail = (tail + c.toString('utf8')).slice(-2000));
-      child.stdout.on('data', hear);
-      child.stderr.on('data', hear);
-      const end = () => pid && signal(pid, 'SIGTERM');
-      const late = setTimeout(end, SETUP_MS);
-      l.abortSetup = end;
-      const finish = (failure: string | null) => {
-        clearTimeout(late);
-        l.abortSetup = null;
-        done(failure);
-      };
-      child.on('error', (e) => finish(e.message));
-      child.on('close', (code, by) => finish(code === 0 ? null : tail.trim() || (by ? `stopped by ${by}` : `exit code ${code}`)));
-    });
-  }
-
   /** The chat's copy of the code: made, and set up, when it is not there. */
   async function ensureCopy(l: Live): Promise<{ cwd: string; repoPath: string }> {
     const { chat } = l;
@@ -414,7 +392,10 @@ export function createChats(deps: ChatsDeps): Chats {
       if (exposed.length) add(l, 'note', { text: `Not copied: ${naming(exposed)}. Git does not ignore ${it}, so keeping everything would commit ${it} too. List ${it} in .gitignore first.` });
       if (repo.setup_command) {
         become(l, 'starting', `Setting up the copy: ${repo.setup_command}`);
-        const failure = await setUp(l, repo.setup_command, tree.path);
+        const stop = new AbortController();
+        l.abortSetup = () => stop.abort();
+        const failure = await setUp(repo.setup_command, tree.path, { limitMs: SETUP_MS, signal: stop.signal });
+        l.abortSetup = null;
         if (l.halted) throw new Halted();
         add(l, 'note', { text: failure === null ? `Ran the setup command: ${repo.setup_command}` : `The setup command failed (${repo.setup_command}):\n${failure}` });
         if (failure !== null) chat.tell.push(`The setup command of this copy (${repo.setup_command}) failed. It said last:\n  ${indented(failure)}`);

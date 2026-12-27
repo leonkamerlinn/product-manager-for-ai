@@ -326,6 +326,84 @@ CREATE TABLE IF NOT EXISTS task_runtime (
   updated_at TEXT NOT NULL
 );
 
+-- A build as an agent of a runner handed it in. next is the step it waits for: verify (the runner
+-- checks it), review, fix (its builder), finish (the orchestrator), deliver (the runner pushes it
+-- and opens the pull request), or over. outcome says what became of it, and the newest ones are
+-- counted: how often in a row it was refused, or sent back.
+CREATE TABLE IF NOT EXISTS hand_ins (
+  id INTEGER PRIMARY KEY,
+  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  number INTEGER NOT NULL,
+  revision_id INTEGER NOT NULL,
+  next TEXT NOT NULL,
+  outcome TEXT,
+  deliver TEXT,
+  by_orchestrator INTEGER NOT NULL DEFAULT 0,
+  builder TEXT,
+  session_id TEXT,
+  summary TEXT NOT NULL,
+  test_steps TEXT NOT NULL DEFAULT '[]',
+  branch TEXT,
+  commit_sha TEXT,
+  base_sha TEXT,
+  tests TEXT,
+  refusal TEXT,
+  stuck TEXT,
+  mark TEXT,
+  mark_reason TEXT,
+  late_told_at TEXT,
+  rebased INTEGER NOT NULL DEFAULT 0,
+  undelivered TEXT,
+  created_at TEXT NOT NULL,
+  verified_at TEXT,
+  ended_at TEXT
+);
+CREATE INDEX IF NOT EXISTS hand_ins_task ON hand_ins (task_id, id);
+
+-- What a reviewer said of a hand-in. One that was not reviewed after all has its reason in mark_reason.
+CREATE TABLE IF NOT EXISTS reviews (
+  hand_in_id INTEGER PRIMARY KEY REFERENCES hand_ins(id) ON DELETE CASCADE,
+  commit_sha TEXT NOT NULL,
+  verdict TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  problems TEXT NOT NULL DEFAULT '[]',
+  profile TEXT NOT NULL,
+  model TEXT,
+  effort TEXT,
+  created_at TEXT NOT NULL
+);
+
+-- What the owner said about the review of one task. No row: as the runner's settings say.
+CREATE TABLE IF NOT EXISTS task_review (
+  task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+  wanted INTEGER,
+  profile TEXT
+);
+
+-- Who the owner wants to build one task, and with which model. No row: as the plan says.
+CREATE TABLE IF NOT EXISTS task_builder (
+  task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+  builder TEXT NOT NULL,
+  model TEXT
+);
+
+-- Who a plan suggests to build it, and why.
+CREATE TABLE IF NOT EXISTS plan_builders (
+  revision_id INTEGER PRIMARY KEY REFERENCES revisions(id) ON DELETE CASCADE,
+  builder TEXT NOT NULL,
+  why TEXT NOT NULL
+);
+
+-- The sessions of a task that are gone on in: of who builds it (work), and of the orchestrator that
+-- finishes it (finish). A review has none here: each one starts anew.
+CREATE TABLE IF NOT EXISTS task_sessions (
+  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  role TEXT NOT NULL,
+  agent_profile TEXT,
+  session_id TEXT,
+  PRIMARY KEY (task_id, role)
+);
+
 -- A refresh token that was exchanged stays usable for a short time, in case the answer was lost on
 -- the way: until the time in until, or until one of the tokens issued in its place is used.
 CREATE TABLE IF NOT EXISTS oauth_refresh_grace (

@@ -205,7 +205,25 @@ export function apiRouter(domain: Domain, helper: HelperRunner, problems: Proble
     res.json({ execution: domain.setExecution(id(req), req.body) });
   });
 
-  /** After the runner gave up on a task: let it try the step again. */
+  /** "Try again", for finished work that could not be pushed or opened as a pull request. */
+  r.post('/tasks/:id/deliver-again', (req, res) => {
+    res.json({ hand_in: domain.deliverAgain(id(req)) });
+  });
+
+  /** "Show it to me now": the owner does not wait for the review. */
+  r.post('/tasks/:id/show-now', (req, res) => {
+    res.json({ hand_in: domain.showNow(id(req)) });
+  });
+
+  r.put('/tasks/:id/review', (req, res) => {
+    res.json({ review: domain.setReview(id(req), req.body) });
+  });
+
+  /** Who builds the task: { builder: 'claude' | 'antigravity' | null, model }. Null: as the plan says. */
+  r.put('/tasks/:id/builder', (req, res) => {
+    res.json({ builder: domain.setBuilder(id(req), req.body) });
+  });
+
   r.post('/tasks/:id/runtime/retry', (req, res) => {
     res.json({ runtime: domain.retryRuntime(id(req)) });
   });

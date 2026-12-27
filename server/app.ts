@@ -15,7 +15,7 @@ import { runnerRouter } from './runnerApi.ts';
 import { openRouterHelper, type HelperRunner } from './helper.ts';
 import { createAuth } from './auth.ts';
 import { createProblems, type Problems } from './problems.ts';
-import { createPush, pushRouter, watchNeedsYou } from './push.ts';
+import { createPush, pushRouter, watchLateReviews, watchNeedsYou } from './push.ts';
 import type { Post } from './publicPost.ts';
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '../..');
@@ -156,13 +156,12 @@ export async function startServer(opts: StartOptions = {}): Promise<Server & { p
   const server = createServer(app);
 
   // A task starts to need the user: the browsers that switched on Notify me hear it, open or not.
-  const watch = watchNeedsYou(domain, push, {
-    onError: (e) => {
-      const err = e instanceof Error ? e : new Error(String(e));
-      problems.record({ level: 'error', source: 'server', where: 'push', message: err.message, stack: err.stack });
-    },
-  });
-  server.on('close', () => watch.stop());
+  const onError = (e: unknown) => {
+    const err = e instanceof Error ? e : new Error(String(e));
+    problems.record({ level: 'error', source: 'server', where: 'push', message: err.message, stack: err.stack });
+  };
+  const watches = [watchNeedsYou(domain, push, { onError }), watchLateReviews(domain, push, { onError })];
+  server.on('close', () => watches.forEach((w) => w.stop()));
 
   if (opts.dev) {
     const { createServer: createVite } = await import('vite');

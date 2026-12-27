@@ -3,6 +3,7 @@
 import { execFile } from 'node:child_process';
 import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
+import { keptNote, putBack } from './keep.ts';
 import { withRepoLock } from './lock.ts';
 import { copyState, settleCopy } from './oldCopies.ts';
 import { safeGitArgs } from './safeGit.ts';
@@ -108,6 +109,27 @@ export async function originUrl(repoPath: string): Promise<string | null> {
   return (await tryGit(repoPath, ['remote', 'get-url', '--push', 'origin']))?.trim() || null;
 }
 
+/** An address, or a setting's name with one in it, without the name and password that may be in it. */
+export const withoutLogin = (text: string): string => text.replace(/\/\/[^/\s]*@/g, '//');
+
+/** The setting that would send git's words to another place than the address it is given, for people to read; null when there is none. */
+export async function sentElsewhere(cwd: string, address: string): Promise<string | null> {
+  const settings = await git(cwd, ['config', '-z', '--get-regexp', '^(url|remote)\\.']).catch((e: Error) => {
+    // Nothing of the kind is set.
+    if (/it ended with 1$/.test(e.message)) return '';
+    throw e;
+  });
+  for (const setting of settings.split('\0').filter(Boolean)) {
+    const cut = setting.indexOf('\n');
+    const [name, value] = cut < 0 ? [setting, ''] : [setting.slice(0, cut), setting.slice(cut + 1)];
+    if (/^url\..*\.(?:insteadof|pushinsteadof)$/is.test(name) ? address.startsWith(value) : name.startsWith(`remote.${address}.`)) return withoutLogin(name);
+  }
+  return null;
+}
+
+/** The whole name of what `baseRef` gives: git takes a tag or a branch that is called "origin/main" too before the remote's. */
+export const wholeRef = (base: string): string => (base.startsWith('origin/') ? `refs/remotes/${base}` : `refs/heads/${base}`);
+
 /** Where the repository's remote `origin` is fetched from; null when it has no `origin`. */
 export async function fetchUrl(repoPath: string): Promise<string | null> {
   return (await tryGit(repoPath, ['remote', 'get-url', 'origin'])) || null;
@@ -167,6 +189,8 @@ export async function worktrees(repoPath: string): Promise<{ path: string; branc
  * no branch, and an agent may have switched it, even to the default branch.
  */
 export const branchNote = (path: string) => `${path}.branch`;
+/** What the copy was set up for (build.ts), beside it as well. */
+export const setupNote = (path: string) => `${path}.setup`;
 const notedBranch = (path: string): string | null => {
   try {
     return readFileSync(branchNote(path), 'utf8').trim() || null;
@@ -185,6 +209,8 @@ export interface WorktreeRequest {
   recordedBranch: string | null;
   /** The task has been built, in part at least: a new copy without its branch would lack that. */
   hasWork: boolean;
+  /** Only the branch that the work is on will do: without it there is no copy, rather than an empty one. */
+  onlyWithWork?: boolean;
 }
 
 /** The task's work was only in a copy of a repository that is gone. Its files are in `setAside`. */
@@ -246,7 +272,11 @@ export async function ensureWorktree(req: WorktreeRequest): Promise<{ path: stri
   const { home, repoPath, taskId } = req;
   const path = worktreePath(home, req.project, taskId);
   return withRepoLock(home, repoPath, async () => {
-    const fetch = fetchOnce(repoPath);
+    // A build that was cut off may have changed what leads git and other agents here.
+    putBack(path);
+    // With no agent to follow, nothing that the repository names is run.
+    const safe = req.onlyWithWork ? await safeGitArgs(repoPath) : [];
+    const fetch = fetchOnce(repoPath, safe);
     const noted = notedBranch(path);
     const setAside = await settle({ home, project: req.project, repoPath, copy: path }, fetch);
     if (setAside && req.hasWork) {
@@ -254,7 +284,7 @@ export async function ensureWorktree(req: WorktreeRequest): Promise<{ path: stri
       if (!work || !(await hasBranch(repoPath, work))) throw new WorkGone(setAside);
     }
     // Forget worktrees whose folders are gone, or git refuses to make them again.
-    await git(repoPath, ['worktree', 'prune']);
+    await git(repoPath, [...safe, 'worktree', 'prune']);
     const trees = await worktrees(repoPath);
     const mine = existsSync(path) ? trees.find((t) => t.path === real(path)) : undefined;
     if (mine) {
@@ -276,16 +306,14 @@ export async function ensureWorktree(req: WorktreeRequest): Promise<{ path: stri
     const taken = new Set(trees.map((t) => t.branch).filter((b): b is string => b !== null));
     await fetch();
 
-    const onExisting = async (branch: string) => {
-      await git(repoPath, ['worktree', 'add', '--quiet', path, branch]);
+    const add = async (branch: string, how: string[]) => {
+      await git(repoPath, [...safe, 'worktree', 'add', '--quiet', ...(req.onlyWithWork ? ['--no-checkout'] : []), ...how]);
+      if (req.onlyWithWork) await fillCopy(repoPath, path, safe);
       writeFileSync(branchNote(path), `${branch}\n`);
       return { path, branch, created: true, setAside };
     };
-    const onNew = async (branch: string, from: string) => {
-      await git(repoPath, ['worktree', 'add', '--quiet', '--no-track', '-b', branch, path, from]);
-      writeFileSync(branchNote(path), `${branch}\n`);
-      return { path, branch, created: true, setAside };
-    };
+    const onExisting = (branch: string) => add(branch, [path, branch]);
+    const onNew = (branch: string, from: string) => add(branch, ['--no-track', '-b', branch, path, from]);
 
     // The branch on record is used when it can be. Never the default branch: work on it would not be the task's own.
     const base = await baseRef(repoPath);
@@ -299,11 +327,24 @@ export async function ensureWorktree(req: WorktreeRequest): Promise<{ path: stri
     const free = earlier.find((b) => !taken.has(b));
     if (free) return onExisting(free);
 
+    if (req.onlyWithWork) throw new Error(`The branch of task #${taskId}${recorded ? `, ${recorded},` : ''} is not in the repository, or another folder has it open.`);
+
     const wanted = branchFor(taskId, req.title);
     let branch = wanted;
     for (let n = 2; earlier.includes(branch); n++) branch = `${wanted}-${n}`;
     return onNew(branch, base);
   });
+}
+
+/** Puts the files into a copy that was made without them, with the settings that are in force in the copy itself: its branch may bring in some of its own. */
+async function fillCopy(repoPath: string, path: string, safe: string[]): Promise<void> {
+  try {
+    await git(path, [...(await safeGitArgs(path)), 'reset', '--quiet', '--hard']);
+  } catch (e) {
+    // Without its files it would look as if they had all been deleted.
+    await git(repoPath, [...safe, 'worktree', 'remove', '--force', path]).catch(() => {});
+    throw e;
+  }
 }
 
 /** The branches the runner made for a task in a repository: `pm/<id>` and `pm/<id>-…`. */
@@ -371,14 +412,7 @@ export async function ensureChatWorktree(req: ChatWorktreeRequest): Promise<{ pa
       for (let n = 2; await refExists(repoPath, `refs/heads/${branch}`); n++) branch = `${wanted}-${n}`;
       await git(repoPath, [...safe, 'worktree', 'add', '--quiet', '--no-checkout', '--no-track', '-b', branch, path, base]);
     }
-    try {
-      // The files come after, with the settings that are in force in the copy itself.
-      await git(path, [...(await safeGitArgs(path)), 'reset', '--quiet', '--hard']);
-    } catch (e) {
-      // Without its files it would look as if they had all been deleted.
-      await git(repoPath, [...safe, 'worktree', 'remove', '--force', path]).catch(() => {});
-      throw e;
-    }
+    await fillCopy(repoPath, path, safe);
     return { path, branch, base, created: true, setAside };
   });
 }
@@ -474,7 +508,7 @@ export async function removeIfFinished(req: RemoveRequest): Promise<boolean> {
   return withRepoLock(req.home, req.repoPath, async () => {
     // Without --force git refuses a folder with changes, should some have appeared since the look above.
     const removed = (await tryGit(req.repoPath, ['worktree', 'remove', path])) !== null && !existsSync(path);
-    if (removed) rmSync(branchNote(path), { force: true });
+    if (removed) for (const note of [branchNote(path), setupNote(path), keptNote(path)]) rmSync(note, { recursive: true, force: true });
     return removed;
   });
 }

@@ -26,7 +26,7 @@ test('what runs, and what each account can do', () => {
         connection: 'reconnecting',
         connection_detail: 'No network.',
         config_error: 'x '.repeat(200),
-        running: [{ task_id: 5, title: 'Login\nloops', project: 'shop', profile: 'claude2', step: 'build:1', attempt: 1, started_at: ago(61), pid: 9 }],
+        running: [{ task_id: 5, title: 'Login\nloops', project: 'shop', profile: 'antigravity', step: 'build:1', attempt: 1, started_at: ago(61), pid: 9 }],
         waiting: 2,
         profiles: [
           { name: 'claude', ok: false, detail: 'not signed in', limited_until: null },
@@ -42,7 +42,7 @@ test('what runs, and what each account can do', () => {
   assert.equal(s.head[3].length, 120);
   assert.equal(s.count, 'Running (1 of 4)');
   assert.deepEqual(s.running, [
-    { text: '#5 Login loops (shop): building the plan with claude2, for 1 h', to: '#/t/5' },
+    { text: '#5 Login loops (shop): building the plan with Antigravity, for 1 h', to: '#/t/5' },
     { text: 'Chat 1 (shop): working', to: '#/c/1' },
     { text: 'Chat 2 (shop): asks you something', to: '#/c/2' },
   ]);

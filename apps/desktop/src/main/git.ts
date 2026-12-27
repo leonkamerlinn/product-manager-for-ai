@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { gitSnapshot, type GitView } from '../../../../runner/gitView.ts';
 import { safeGitArgs } from '../../../../runner/safeGit.ts';
-import { baseRef, deliveryOf, nameOnGitHub, originUrl, worktrees } from '../../../../runner/worktree.ts';
+import { baseRef, deliveryOf, nameOnGitHub, originUrl, sentElsewhere, withoutLogin, worktrees } from '../../../../runner/worktree.ts';
 import type { Branch, Branches, Delivery, Pair, Place, PullRequest, Where } from '../shared/bridge.ts';
 import { isOwn } from '../shared/place.ts';
 import { files } from './files.ts';
@@ -84,20 +84,6 @@ export function ownersGit(o: { gh?: string }): OwnersGit {
   /** `owner/name` on GitHub. */
   async function onGitHub(folder: Folder): Promise<string | null> {
     return nameOnGitHub((await git(folder.repo, 'remote', 'get-url', 'origin').catch(() => '')).trim());
-  }
-
-  /** An address is used as it is only when no rule rewrites it and no remote has it for its name. */
-  async function sentElsewhere(path: string, address: string): Promise<string | null> {
-    const settings = await git(path, 'config', '-z', '--get-regexp', '^(url|remote)\\.').catch((e: { code?: unknown }) => {
-      if (e.code === 1) return '';
-      throw e;
-    });
-    for (const setting of settings.split('\0').filter(Boolean)) {
-      const cut = setting.indexOf('\n');
-      const [name, value] = cut < 0 ? [setting, ''] : [setting.slice(0, cut), setting.slice(cut + 1)];
-      if (/^url\..*\.(?:insteadof|pushinsteadof)$/is.test(name) ? address.startsWith(value) : name.startsWith(`remote.${address}.`)) return name;
-    }
-    return null;
   }
 
   // gh runs git where it is started: it is started outside the copy, and told what it needs.
@@ -260,9 +246,9 @@ export function ownersGit(o: { gh?: string }): OwnersGit {
       if (!ahead) throw new Error('There is nothing kept yet. Keep something first.');
       // To the address the pull request is on, not to whatever the copy's settings call "origin".
       const to = (await git(folder.path, 'remote', 'get-url', '--push', '--all', 'origin')).trim();
-      if (nameOnGitHub(to)?.toLowerCase() !== repo.toLowerCase()) throw new Error(`The project is ${repo} on GitHub, and its remote pushes to ${to.replace(/\s+/g, ', ')}. Push the branch in the terminal.`);
+      if (nameOnGitHub(to)?.toLowerCase() !== repo.toLowerCase()) throw new Error(`The project is ${repo} on GitHub, and its remote pushes to ${withoutLogin(to).replace(/\s+/g, ', ')}. Push the branch in the terminal.`);
       const rule = await sentElsewhere(folder.path, to);
-      if (rule) throw new Error(`The repository's git settings send ${to} to another address (${rule}). Remove the setting, or push the branch in the terminal.`);
+      if (rule) throw new Error(`The repository's git settings send ${withoutLogin(to)} to another address (${rule}). Remove the setting, or push the branch in the terminal.`);
       await git(folder.path, 'push', '--quiet', '--no-signed', '--receive-pack=git-receive-pack', to, `refs/heads/${branch}:refs/heads/${branch}`);
       const open = await pullRequest(repo, branch);
       const head = (await git(folder.path, 'rev-parse', 'HEAD')).trim();

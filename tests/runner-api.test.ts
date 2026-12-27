@@ -92,7 +92,7 @@ describe('local mode', () => {
     assert.equal(q.data.items[0].key, 'claim');
     assert.equal(q.data.items[0].project, 'alpha');
     assert.ok(q.data.items[0].prompt.includes(`Task: #${t.id} Add a multiply function`));
-    assert.deepEqual(q.data.tasks, [{ id: t.id, status: 'draft', pr_url: null }]);
+    assert.deepEqual(q.data.tasks, [{ id: t.id, status: 'draft', pr_url: null, undelivered: false, by_hand: false }]);
 
     assert.equal((await api('GET', '/runner/queue')).status, 400, 'a queue is asked for by runner id');
     assert.equal((await api('GET', '/runner/queue?runner=runner-unknown')).status, 409);
@@ -109,6 +109,39 @@ describe('local mode', () => {
     assert.equal((await api('PUT', `/runner/tasks/${t.id}/runtime`, { runner_id: RUNNER, state: 'asleep' })).status, 400);
     assert.equal((await api('PUT', '/runner/tasks/99999/runtime', { runner_id: RUNNER, state: 'running' })).status, 404);
     assert.equal((await api('GET', '/runner/nothing-here')).status, 404);
+  });
+
+  test('a build by Antigravity over /runner: started with all it needs, its pictures, and what came of it', async () => {
+    const on = { can: ['deliver', 'review'], review: { on: true, profile: null, model: 'opus', effort: 'high' }, antigravity: { model: null, models: ['gemini-4-neon-low'] } };
+    await api('PUT', '/runner/hello', hello([{ name: 'gamma', deliver: 'branch' }], on));
+    const t = await newTask('gamma', 'Add an export');
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+    assert.equal((await fetch(`${base}/api/tasks/${t.id}/attachments`, { method: 'POST', headers: { 'content-type': 'image/png', 'x-filename': 'the%20list.png' }, body: png })).status, 201);
+    await api('PUT', `/runner/tasks/${t.id}/runtime`, { runner_id: RUNNER, state: 'running', agent_profile: 'claude', item_key: 'claim', attempts: 1 });
+    await tool('claim_task', { task_id: t.id });
+    assert.equal((await tool('submit_plan', { task_id: t.id, plan: 'p', build_with: 'antigravity' })).isError, true);
+    assert.equal((await tool('submit_plan', { task_id: t.id, plan: 'the plan', build_with: 'antigravity', build_with_why: 'A pattern.' })).isError, false);
+    const { hash } = (await api('GET', `/api/tasks/${t.id}/preview?kind=accept`)).data;
+    assert.equal((await api('POST', `/api/tasks/${t.id}/send`, { kind: 'accept', hash })).status, 200);
+    const queued = async () => (await api('GET', `/runner/queue?runner=${RUNNER}`)).data.items.find((i: any) => i.task_id === t.id);
+    const { key, execution, prompt } = await queued();
+    assert.deepEqual(execution, { agent_profile: 'antigravity', model: null, effort_level: null });
+    assert.equal((await api('POST', `/runner/tasks/${t.id}/build`, { runner_id: RUNNER, key: 'build:9' })).status, 409);
+    const told = await api('POST', `/runner/tasks/${t.id}/build`, { runner_id: RUNNER, key, branch: 'pm/1', worktree_path: '/w/1' });
+    assert.equal(told.status, 200, JSON.stringify(told.data));
+    assert.equal(told.data.prompt, prompt);
+    const [name] = told.data.pictures as string[];
+    assert.ok(prompt.includes(`pictures/${name}`), prompt);
+    assert.match(prompt, /the list\.png/);
+    const got = await fetch(`${base}/runner/tasks/${t.id}/pictures/${name}`);
+    assert.deepEqual([got.status, Buffer.from(await got.arrayBuffer()).equals(png)], [200, true]);
+    for (const wrong of ['nothing.png', '..%2F..%2Fpm.db']) assert.equal((await fetch(`${base}/runner/tasks/${t.id}/pictures/${wrong}`)).status, 404);
+    await api('PUT', `/runner/tasks/${t.id}/runtime`, { runner_id: RUNNER, state: 'running', agent_profile: 'antigravity', item_key: told.data.key, attempts: 1 });
+    const over = await api('POST', `/runner/tasks/${t.id}/built`, { runner_id: RUNNER, key: told.data.key, session_id: 's', result: 'stuck', reason: 'It needs a library.' });
+    assert.deepEqual([over.status, over.data.hand_in.next, over.data.hand_in.stuck], [200, 'finish', 'It needs a library.']);
+    const set = await api('PUT', `/api/tasks/${t.id}/builder`, { builder: 'claude' });
+    assert.deepEqual(set.data, { builder: { builder: 'claude', model: null } });
+    await api('PUT', '/runner/hello', hello([{ name: 'alpha', deliver: 'pr' }]));
   });
 
   test('a runner leaves a note on a task, for the owner and for the next agent', async () => {

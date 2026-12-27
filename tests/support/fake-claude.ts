@@ -9,6 +9,11 @@
 //   resetsAt        for `limit`: when the limit is over, in epoch seconds
 //   prUrl           for `work`: the pull request the build is handed in with
 //   ignoreSettings  for `work`: the hooks of `--settings` are not run, as when the CLI finds the file invalid
+//   commitsLate     for `work`: one more commit after the hand-in, as an agent may
+//   then            for `work`: a command to run after the hand-in
+//   reviews         a file with a list: what it answers when it is started for a review, one for each time (the last
+//                   one again after that). `verdict`: the fixed fields; `do`: a command it runs before; `wait`: it never ends
+//   noCommit        for `work`: the build changes nothing in the repository
 //   said            for `names`: the text the model answers with
 // What `preview-setup` asks is answered from the folder FAKE_PREVIEW names, whatever the mode: its
 // answers.json is a list of forms, one for each time it is asked (`{ wait: true }`: never; `{ error }`:
@@ -31,6 +36,10 @@ const spec = JSON.parse(process.env.FAKE_CLAUDE || '{}') as {
   resetsAt?: number;
   prUrl?: string;
   ignoreSettings?: boolean;
+  commitsLate?: boolean;
+  noCommit?: boolean;
+  reviews?: string;
+  then?: string;
   said?: string;
 };
 const flag = (name: string) => {
@@ -121,7 +130,8 @@ say({
   type: 'system',
   subtype: 'init',
   cwd: process.cwd(),
-  mcp_servers: [{ name: 'pm', status: mode === 'nomcp' ? 'failed' : 'connected', source: 'dynamic' }],
+  // A review is started with none.
+  mcp_servers: args.includes('--json-schema') ? [] : [{ name: 'pm', status: mode === 'nomcp' ? 'failed' : 'connected', source: 'dynamic' }],
   model: flag('--model') ?? 'claude-sonnet-5-5',
   permissionMode: flag('--permission-mode') ?? 'default',
 });
@@ -144,6 +154,18 @@ if (mode === 'limit') {
   say({ type: 'assistant', error: 'rate_limit', is_api_error_message: true });
   result({ is_error: true, terminal_reason: 'api_error', result: "You've hit your limit." });
   process.exit(1);
+}
+
+if (args.includes('--json-schema')) {
+  const all = JSON.parse(readFileSync(spec.reviews!, 'utf8')) as { verdict?: Record<string, unknown>; do?: string; wait?: boolean }[];
+  const count = `${spec.reviews!}.count`;
+  const before = existsSync(count) ? Number(readFileSync(count, 'utf8')) : 0;
+  writeFileSync(count, String(before + 1));
+  const now = all[Math.min(before, all.length - 1)];
+  if (now.do) execFileSync('sh', ['-c', now.do], { stdio: 'ignore' });
+  if (now.wait) await new Promise((r) => setTimeout(r, 60_000));
+  result(now.verdict ? { result: JSON.stringify(now.verdict), structured_output: now.verdict } : { result: 'It looks fine to me.' });
+  process.exit(0);
 }
 
 if (mode === 'hang') {
@@ -200,13 +222,19 @@ if (mode === 'work' || mode === 'gone') {
     if (/claim_task/.test(step)) {
       await call('claim_task', { task_id: taskId });
       await call('submit_plan', { task_id: taskId, plan: '1. Add the file.\n2. Test it.', questions: [] });
-    } else if (/submit_plan/.test(step) && !/^Implement the accepted plan/.test(step)) {
+    } else if (/submit_plan/.test(step) && !/^(The user sent you a message on this task|Implement the accepted plan|Your work came back|Finish this task yourself)/.test(step)) {
       await call('submit_plan', { task_id: taskId, plan: '1. Add the file.\n2. Test it.', questions: [], changes: 'Changed as asked.' });
-    } else if (/start_implementation|Implement the accepted plan/.test(step)) {
+    } else if (/^The user sent you a message on this task/.test(step)) {
+      // Read, and nothing to do about it: the build is handed in as it is.
+      await call('get_task', { task_id: taskId });
+      await call('submit_for_review', { task_id: taskId, summary: 'Read it.', test_steps: [], branch: git('rev-parse', '--abbrev-ref', 'HEAD') });
+    } else if (/start_implementation|Implement the accepted plan|Your work came back|Finish this task yourself/.test(step)) {
       const branch = git('rev-parse', '--abbrev-ref', 'HEAD');
       // A build that an earlier run began is not begun again.
       if (/start_implementation/.test(step)) await call('start_implementation', { task_id: taskId, branch, worktree_path: process.cwd() });
-      writeFileSync(join(process.cwd(), `task-${taskId}.txt`), `built by the fake agent\n`);
+      if (!spec.noCommit) writeFileSync(join(process.cwd(), `task-${taskId}.txt`), `built by the fake agent\n`);
+      // What it was sent back for is put right by this file: a test command can ask for it.
+      if (/Your work came back|Finish this task yourself/.test(step)) appendFileSync(join(process.cwd(), 'fixed.txt'), `${step.slice(0, 20)}\n`);
       git('add', '.');
       if (git('status', '--porcelain')) git('commit', '-q', '-m', `task ${taskId}`);
       const handIn = {
@@ -221,6 +249,12 @@ if (mode === 'work' || mode === 'gone') {
       // A real agent would now put right what the hook says. This one gives up: the step stays open.
       if (refused !== null) say({ type: 'user', tool: 'submit_for_review', is_error: true, text: `Blocked by a hook: ${refused}`.slice(0, 600) });
       else await call('submit_for_review', handIn);
+      if (spec.then) execFileSync('sh', ['-c', spec.then], { stdio: 'ignore' });
+      if (spec.commitsLate) {
+        writeFileSync(join(process.cwd(), 'late.txt'), 'after the hand-in\n');
+        git('add', '.');
+        git('commit', '-q', '-m', 'one more thing');
+      }
     }
   } catch (e) {
     result({ is_error: true, terminal_reason: 'error', result: (e as Error).message });

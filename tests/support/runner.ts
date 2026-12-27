@@ -10,6 +10,14 @@ export function fakeClaudeCommand(dir: string, fake: 'fake-claude.ts' | 'fake-ch
   return path;
 }
 
+/** The same for `agy` (`fake-agy.ts`). */
+export function fakeAgyCommand(dir: string): string {
+  const path = join(dir, 'agy');
+  writeFileSync(path, `#!/bin/sh\nexec "${process.execPath}" --disable-warning=ExperimentalWarning "${join(import.meta.dirname, 'fake-agy.ts')}" "$@"\n`);
+  chmodSync(path, 0o755);
+  return path;
+}
+
 /** What the fake CLI wrote down about each of its starts. */
 export function starts(record: string): { args: string[]; cwd: string; configDir: string | null; stdinClosed: boolean; sessionId: string; resumed: boolean; pid: number }[] {
   if (!existsSync(record)) return [];

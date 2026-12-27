@@ -16,6 +16,9 @@ export function patchOf(before: object, after: object): Record<string, unknown> 
         if (fields) named[name] = fields;
       }
       if (Object.keys(named).length) patch[key] = named;
+    } else if ((key === 'orchestrator' || key === 'antigravity') && isObject(a) && isObject(b)) {
+      const fields = patchOf(a, b);
+      if (fields) patch[key] = fields;
     } else if (JSON.stringify(a) !== JSON.stringify(b)) patch[key] = b === undefined || b === '' ? null : b;
   }
   return Object.keys(patch).length ? patch : null;

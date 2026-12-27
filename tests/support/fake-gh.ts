@@ -17,6 +17,16 @@ interface Repo {
   pushed_at: string | null;
 }
 
+export interface PullRequest {
+  url: string;
+  number: number;
+  state: State;
+  headRefName: string;
+  title: string;
+  body: string;
+  base: string;
+}
+
 export interface FakeGh {
   command: string;
   /** For git in the tests: GitHub's addresses lead to the bare repositories here. */
@@ -34,6 +44,10 @@ export interface FakeGh {
   organizations(names: string[]): void;
   /** A clone gets half of the files and then waits (`slow`), or ends with these words (`breaks`); null: as usual. */
   clones(how: 'slow' | { breaks: string } | null): void;
+  /** The pull requests there are, as they were opened and changed. */
+  opened(): PullRequest[];
+  /** One is merged or closed, or its text is changed by a person. */
+  change(url: string, more: Partial<PullRequest>): void;
   /** A push over `ssh` ends with these words; null: as usual. */
   pushes(breaks: string | null): void;
   calls(): string[][];
@@ -87,6 +101,11 @@ export function fakeGh(dir: string): FakeGh {
       if (breaks === null) flag('push-breaks', false);
       else writeFileSync(join(dir, 'push-breaks'), `${breaks}\n`);
     },
+    opened: () => jsonOf<PullRequest[]>(join(dir, 'gh-opened.json'), []),
+    change(url, more) {
+      const all = jsonOf<PullRequest[]>(join(dir, 'gh-opened.json'), []);
+      writeFileSync(join(dir, 'gh-opened.json'), JSON.stringify(all.map((p) => (p.url === url ? { ...p, ...more } : p))));
+    },
     calls: () =>
       existsSync(log)
         ? readFileSync(log, 'utf8')
@@ -102,6 +121,15 @@ const reposOf = (dir: string) => jsonOf<Repo[]>(join(dir, 'gh-repos.json'), []);
 
 /** `gh api <path>`, with the one `--jq` that each of Plan desk's calls has. */
 function api(dir: string, args: string[]): number {
+  // gh api --method PATCH repos/<name>/pulls/<number> -f body=…
+  const patch = args[1] === '--method' && args[2] === 'PATCH' && /^repos\/(.+)\/pulls\/(\d+)$/.exec(args[3]);
+  if (patch) {
+    const url = `https://github.com/${patch[1]}/pull/${patch[2]}`;
+    const gh = fakeGh(dir);
+    if (args[4] !== '-f' || !args[5].startsWith('body=') || !gh.opened().some((p) => p.url === url)) throw new Error(`the fake gh cannot change ${url}`);
+    gh.change(url, { body: args[5].slice('body='.length) });
+    return 0;
+  }
   const path = args.find((a, i) => i > 0 && !a.startsWith('-') && args[i - 1] !== '--jq')!;
   const jq = args[args.indexOf('--jq') + 1];
   const lines = (want: string, all: string[]) => {
@@ -201,7 +229,8 @@ function main(): number {
   const all = existsSync(opened) ? (JSON.parse(readFileSync(opened, 'utf8')) as Record<string, string>[]) : [];
   if (args[0] === 'pr' && args[1] === 'list') {
     const heads = existsSync(join(dir, 'gh-heads.json')) ? (JSON.parse(readFileSync(join(dir, 'gh-heads.json'), 'utf8')) as Record<string, string>) : {};
-    console.log(JSON.stringify(all.filter((p) => p.headRefName === given('--head')).map((p) => ({ ...p, headRefOid: heads[p.headRefName] ?? '' }))));
+    const wanted = given('--state').toUpperCase();
+    console.log(JSON.stringify(all.filter((p) => p.headRefName === given('--head') && (!args.includes('--state') || wanted === 'ALL' || p.state === wanted)).map((p) => ({ ...p, headRefOid: heads[p.headRefName] ?? '' }))));
     return 0;
   }
   if (args[0] === 'pr' && args[1] === 'create') {

@@ -4,7 +4,7 @@ import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 import {
   hashText,
   holdText,
@@ -14,6 +14,8 @@ import {
   renderClaudeView,
   renderPeek,
   renderMessage,
+  renderReviewPrompt,
+  renderBuilderPrompt,
   renderRunnerPrompt,
   replyImageLabel,
   type MessageParts,
@@ -25,6 +27,9 @@ import type {
   AgentProfile,
   Answer,
   Attachment,
+  Builder,
+  BuilderChoice,
+  Builds,
   CheckAnswer,
   ClaudeView,
   Comment,
@@ -34,10 +39,13 @@ import type {
   GitContext,
   GitField,
   GitInput,
+  HandIn,
+  HandInResult,
   Hold,
   Kind,
   Message,
   MessageKind,
+  NextStep,
   Priority,
   Progress,
   Project,
@@ -47,6 +55,8 @@ import type {
   ReplyImage,
   Revision,
   RevisionDetail,
+  Reviewer,
+  ReviewChoice,
   RunnerInfo,
   RunnerItem,
   Runtime,
@@ -63,6 +73,7 @@ import type {
 import {
   AGENT_MODELS,
   AGENT_PROFILES,
+  BUILDERS,
   CHECK_KINDS,
   DELIVERIES,
   EFFORT_LEVELS,
@@ -73,18 +84,11 @@ import {
   TAGS,
   TEST_OUTCOMES,
 } from './types.ts';
+import { DomainError, type ErrorCode } from './errors.ts';
+import { createHandIns, isChore, isHandInStep, normalizeResult } from './handIns.ts';
 import { taskRefs } from './refs.ts';
 
-export type ErrorCode = 'not_found' | 'invalid_state' | 'invalid_input' | 'conflict';
-
-export class DomainError extends Error {
-  readonly code: ErrorCode;
-  constructor(code: ErrorCode, message: string) {
-    super(message);
-    this.code = code;
-    this.name = 'DomainError';
-  }
-}
+export { DomainError, type ErrorCode };
 
 export interface ChangeEvent {
   taskId: number | null;
@@ -132,6 +136,8 @@ export interface TaskSummary extends Task {
   test_step_count: number;
   /** The user asked Claude to check their results and Claude hasn't answered yet. */
   checking: boolean;
+  /** What the finished build waits for; null while it is being built, and when the task is not in progress. */
+  part: NextStep | null;
   priority: Priority;
   execution: ExecutionConfig;
   /** What a runner last reported about the task; null when no runner ever ran it. */
@@ -241,6 +247,37 @@ export function normalizeExecution(raw: unknown): ExecutionConfig {
   };
 }
 
+/** A review that has not started by then is told to the owner. */
+const REVIEW_LATE_MS = 60 * 60_000;
+
+/** Who can review: an account of Claude's. */
+const REVIEWERS = ['claude', 'claude2'] as const satisfies readonly AgentProfile[];
+
+function requireText(value: string | undefined, field: string): string {
+  const v = (value ?? '').trim();
+  if (!v) throw new DomainError('invalid_input', `${field} must not be empty.`);
+  return v;
+}
+
+/** The name Antigravity has where an account of Claude's would stand. */
+const ANTIGRAVITY = 'antigravity';
+const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
+
+/** What a run of an agent without Plan desk's tools ended with, as its runner says it. */
+function normalizeBuilt(raw: unknown): { runner_id: string; key: string; session_id: string | null } & ({ result: 'done'; summary: string; steps: TestStepInput[]; git: GitInput } | { result: 'stuck'; reason: string }) {
+  const refuse = (message: string): never => {
+    throw new DomainError('invalid_input', message);
+  };
+  if (!isRecord(raw) || typeof raw.runner_id !== 'string' || typeof raw.key !== 'string') return refuse('A build gives runner_id, key and result.');
+  const run = { runner_id: raw.runner_id, key: raw.key, session_id: shortText(raw.session_id, 200) ? raw.session_id : null };
+  if (raw.result === 'stuck') return { ...run, result: 'stuck', reason: requireText(typeof raw.reason === 'string' ? raw.reason.slice(0, 8000) : '', 'The reason') };
+  if (raw.result !== 'done') return refuse('result must be done or stuck.');
+  const git = normalizeGit({ branch: raw.branch as string, commit_sha: raw.commit as string });
+  return { ...run, result: 'done', summary: requireText(typeof raw.summary === 'string' ? raw.summary.slice(0, 20_000) : '', 'Summary'), steps: hasSteps(raw.test_steps as TestStepInput[]) ? normalizeSteps(raw.test_steps as TestStepInput[]) : [], git };
+}
+
+type Run = { runner_id: string; item_key: string | null; agent_profile: string | null; session_id: string | null };
+
 /** A runner counts as connected for this long after its last hello. It says hello every 30 seconds. */
 const RUNNER_QUIET_MS = 90_000;
 const RUNNER_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
@@ -253,6 +290,7 @@ type StoredRunner = Omit<RunnerInfo, 'id' | 'last_seen_at' | 'connected'> & { st
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const shortText = (v: unknown, max: number): v is string => typeof v === 'string' && v.trim().length > 0 && v.length <= max && !CONTROL_RE.test(v);
+const isModel = (v: unknown): v is string => typeof v === 'string' && MODEL_RE.test(v);
 const wholeNumber = (v: unknown, min: number, max: number): v is number => Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
 
 /** A runner's hello: who it is, what it serves and how it is doing. */
@@ -282,6 +320,25 @@ export function normalizeHello(raw: unknown): { id: string; info: StoredRunner; 
   if (!wholeNumber(raw.max_active_tasks, 1, 64)) refuse('max_active_tasks must be a whole number from 1 to 64.');
   if (!wholeNumber(raw.running, 0, 1000)) refuse('running must be a whole number, 0 or more.');
   if (typeof raw.paused !== 'boolean') refuse('paused must be true or false.');
+  const can = raw.can === undefined ? [] : raw.can;
+  if (!Array.isArray(can) || can.length > 20 || !can.every((c) => shortText(c, 50))) return refuse('can must be a list of words.');
+  let review: StoredRunner['review'] = null;
+  if (raw.review !== undefined && raw.review !== null) {
+    const r = raw.review;
+    if (!isRecord(r) || typeof r.on !== 'boolean' || (r.profile !== null && !shortText(r.profile, 50))) return refuse('review gives on (true or false), profile, model and effort.');
+    review = {
+      on: r.on,
+      profile: r.profile as string | null,
+      model: oneOf(r.model, AGENT_MODELS, 'Model must be fable, opus, sonnet or haiku.'),
+      effort: oneOf(r.effort, EFFORT_LEVELS, 'Effort must be low, medium, high, xhigh or max.'),
+    };
+  }
+  let antigravity: StoredRunner['antigravity'] = null;
+  if (raw.antigravity !== undefined && raw.antigravity !== null) {
+    const a = raw.antigravity;
+    if (!isRecord(a) || (a.model !== null && !isModel(a.model)) || !Array.isArray(a.models) || a.models.length > 200 || !a.models.every(isModel)) return refuse('antigravity gives model and models.');
+    antigravity = { model: a.model as string | null, models: a.models as string[] };
+  }
   if (raw.stopping !== undefined && typeof raw.stopping !== 'boolean') refuse('stopping must be true or false.');
   if (raw.starting !== undefined && typeof raw.starting !== 'boolean') refuse('starting must be true or false.');
   return {
@@ -294,6 +351,9 @@ export function normalizeHello(raw: unknown): { id: string; info: StoredRunner; 
       max_active_tasks: raw.max_active_tasks as number,
       running: raw.running as number,
       paused: raw.paused as boolean,
+      can: can as string[],
+      review,
+      antigravity,
       stopping: raw.stopping === true,
     },
     // Not stored: it is said once, by the first hello of a runner's process.
@@ -333,7 +393,7 @@ export function normalizeRuntime(raw: unknown): RuntimeInput {
 }
 
 /** Where each step stands in the order of work, by the first part of its key (see RunnerItem.key). */
-const STAGE: Record<string, number> = { msg: 1, check: 1, start: 2, build: 3, plan: 4, claim: 5 };
+const STAGE: Record<string, number> = { verify: 0, deliver: 0, msg: 1, check: 1, review: 1, fix: 1, finish: 1, start: 2, build: 3, plan: 4, claim: 5 };
 const NO_HELLO = 'This runner has not said hello yet (PUT /runner/hello).';
 
 /** A hold stops the start of building, so it can be set only in these. */
@@ -431,6 +491,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     }
   }
 
+  const handIns = createHandIns({ one, all, run, insert }, now);
+
   function emit(task: Task | null, projectId?: number, byUser?: true) {
     events.emit('change', { taskId: task?.id ?? null, projectId: task?.project_id ?? projectId, ...(byUser && { byUser }) } as ChangeEvent);
   }
@@ -466,10 +528,16 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     }));
   }
 
+  function buildWithOf(revisionId: number): RevisionDetail['build_with'] {
+    const row = one<{ builder: Builder; why: string }>('SELECT builder, why FROM plan_builders WHERE revision_id = ?', revisionId);
+    return row ? { ...row } : null;
+  }
+
   function revisionsOf(taskId: number): RevisionDetail[] {
     return all<Revision>('SELECT * FROM revisions WHERE task_id = ? ORDER BY number', taskId).map((r) => ({
       ...r,
       questions: questionsOf(r.id),
+      build_with: buildWithOf(r.id),
     }));
   }
 
@@ -544,8 +612,13 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
         id,
       ).map((x) => x.id),
       auto_done: autoDoneOf(id),
+      hand_ins: handIns.list(id),
       priority: priorityOf(id),
       execution: executionOf(id),
+      review: reviewChoiceOf(id),
+      reviewer: reviewerOf(id),
+      builder: builderChoiceOf(id),
+      builds: buildsOf(id),
       runtime: runtimeOf(id),
       hold: holdOf(task),
       blocks: all<{ id: number; title: string; status: Status }>(
@@ -746,6 +819,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
       check: task.status === 'needs_review' ? ((pendingCheck(task.id)?.kind as 'check' | 'check_done' | undefined) ?? null) : null,
       autoDone: !!autoDoneOf(task.id),
       hold: task.status === 'plan_accepted' ? activeHold(task) : null,
+      handedIn: handIns.open(task.id)?.next ?? null,
       unreadNote: !inView && task.status === 'plan_accepted' && unreadNotes(task.id) > 0,
     });
   }
@@ -762,12 +836,6 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
 
   function setStatus(task: Task, status: Status): void {
     run('UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?', status, now(), task.id);
-  }
-
-  function requireText(value: string | undefined, field: string): string {
-    const v = (value ?? '').trim();
-    if (!v) throw new DomainError('invalid_input', `${field} must not be empty.`);
-    return v;
   }
 
   // ---------- projects ----------
@@ -920,8 +988,121 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
         now(),
       );
     }
+    if (e.agent_profile === 'manual') takenByHand(task);
     emit(task);
     return e;
+  }
+
+  /** The owner took the task from the runner: what was handed in is theirs now, and what was being put right is for their session. */
+  function takenByHand(task: Task): void {
+    const h = handIns.open(task.id);
+    if (!h) return;
+    if (h.next === 'fix' || h.next === 'finish') handIns.end(task.id, 'by_hand');
+    else {
+      if (h.next === 'review' || (h.next === 'verify' && reviewerOf(task.id)?.on)) markUnreviewed(h, 'You set the task to run by hand before it was reviewed.');
+      giveToOwner(task, h, { undelivered: `You set it to run by hand before the runner had ${h.next === 'verify' ? 'checked' : 'pushed'} it.` });
+    }
+  }
+
+  // ---------- the review ----------
+  function reviewChoiceOf(taskId: number): ReviewChoice {
+    const row = one<{ wanted: number | null; profile: AgentProfile | null }>('SELECT wanted, profile FROM task_review WHERE task_id = ?', taskId);
+    return { on: row?.wanted == null ? null : row.wanted === 1, profile: row?.profile ?? null };
+  }
+
+  /** Who reviews the task, and finishes it when that is needed: by the runner's settings, but for what the owner said of this task. */
+  function reviewerOf(taskId: number): Reviewer | null {
+    const runner = runnerOf(projectNameOfTask(taskId)!);
+    if (!runner?.can.includes('review') || !runner.review) return null;
+    const choice = reviewChoiceOf(taskId);
+    return { ...runner.review, on: choice.on ?? runner.review.on, profile: choice.profile ?? runner.review.profile };
+  }
+
+  /** The owner's word on one task's review. The whole of it: what is left out is as the settings say. */
+  function setReview(taskId: number, raw: unknown): ReviewChoice {
+    const task = getTask(taskId);
+    const { on = null, profile: named = null } = isRecord(raw) ? raw : {};
+    if (on !== null && typeof on !== 'boolean') throw new DomainError('invalid_input', 'Whether a task is reviewed is given as on: true, false or null.');
+    const profile = oneOf(named, REVIEWERS, 'The reviewer must be claude or claude2.');
+    tx(() => {
+      run('DELETE FROM task_review WHERE task_id = ?', taskId);
+      if (on !== null || profile) insert('INSERT INTO task_review (task_id, wanted, profile) VALUES (?, ?, ?)', taskId, on === null ? null : on ? 1 : 0, profile);
+      if (handIns.open(taskId)?.next === 'review' && !(reviewerOf(taskId)?.on ?? on)) toOwnerNow(task, 'The review was turned off while the build waited for it.');
+    });
+    emit(task);
+    return reviewChoiceOf(taskId);
+  }
+
+  // ---------- who builds ----------
+  function builderChoiceOf(taskId: number): BuilderChoice {
+    return { builder: null, model: null, ...one<BuilderChoice>('SELECT builder, model FROM task_builder WHERE task_id = ?', taskId) };
+  }
+
+  /** The owner's word, then the plan's, then Claude. The plan's counts only where Antigravity is on. */
+  function buildsOf(taskId: number): Builds {
+    const has = runnerOf(projectNameOfTask(taskId)!)?.antigravity ?? null;
+    const choice = builderChoiceOf(taskId);
+    const plan = one<{ builder: Builder }>("SELECT b.builder FROM plan_builders b JOIN revisions r ON r.id = b.revision_id WHERE r.task_id = ? AND r.state IN ('open', 'accepted') ORDER BY r.number DESC LIMIT 1", taskId)?.builder;
+    const says = has ? plan : undefined;
+    const by = choice.builder ?? says ?? 'claude';
+    return { by, model: by === ANTIGRAVITY ? (choice.model ?? has?.model ?? null) : null, because: choice.builder ? 'owner' : says ? 'plan' : 'default', off: by === ANTIGRAVITY && !has };
+  }
+
+  /** The owner's word on who builds one task. The whole of it: what is left out is as the plan says. */
+  function setBuilder(taskId: number, raw: unknown): BuilderChoice {
+    const task = getTask(taskId);
+    const { builder: named = null, model: wanted = null } = isRecord(raw) ? raw : {};
+    const builder = oneOf(named, BUILDERS, 'Built by must be claude or antigravity.');
+    if (wanted !== null && !isModel(wanted)) throw new DomainError('invalid_input', "The model must be one of Antigravity's, by its short name.");
+    tx(() => {
+      run('DELETE FROM task_builder WHERE task_id = ?', taskId);
+      if (builder) insert('INSERT INTO task_builder (task_id, builder, model) VALUES (?, ?, ?)', taskId, builder, builder === ANTIGRAVITY ? wanted : null);
+    });
+    emit(task);
+    return builderChoiceOf(taskId);
+  }
+
+  /** Is this step Antigravity's? It builds and puts right what it built; nothing of the orchestrator's, and no rebase: it cannot write to git. */
+  function isAntigravitys(taskId: number, key: string): boolean {
+    if (key.startsWith('fix:') && handIns.hasConflict(taskId)) return false;
+    const builds = /^(?:start|build|fix):/.test(key) || (key.startsWith('msg:') && getTask(taskId).status === 'in_progress');
+    return builds && executionOf(taskId).agent_profile !== 'manual' && roleOf(taskId, key) === 'work' && buildsOf(taskId).by === ANTIGRAVITY;
+  }
+
+  /** The owner has it without a review that was wanted. What the orchestrator finished has a mark of its own. */
+  function markUnreviewed(h: HandIn, reason: string): void {
+    handIns.set(h.id, h.by_orchestrator ? { mark: 'not_independent' } : { mark: 'not_reviewed', mark_reason: reason });
+  }
+
+  /** The owner does not wait for the runner or the reviewer. What is still to be pushed is pushed all the same. */
+  function toOwnerNow(task: Task, reason: string): void {
+    const h = handIns.open(task.id)!;
+    if (h.next !== 'deliver') markUnreviewed(h, reason);
+    inOwnersHands(task, h.summary, h.test_steps, false);
+    if (h.next === 'review') goOn(getTask(task.id), h);
+  }
+
+  /** The reviews that have not started an hour after they could, with the reason: the owner is told once. */
+  function lateReviews(): { id: number; title: string; project: string; hand_in: number; reason: string }[] {
+    const hourAgo = new Date(clock() - REVIEW_LATE_MS).toISOString();
+    return handIns.waitingForReview(hourAgo).flatMap((h) => {
+      const task = getTask(h.task_id);
+      const [project, runtime] = [projectNameOfTask(task.id)!, runtimeOf(task.id)];
+      const mine = runtime?.item_key === `review:${h.id}` ? runtime : null;
+      if (task.status !== 'in_progress' || mine?.state === 'running' || (mine?.started_at ?? '') > hourAgo) return [];
+      const reason = !runnerOf(project)?.connected ? 'The runner on your Mac is not connected.' : mine?.state === 'waiting' && mine.detail ? mine.detail : 'It has not started yet.';
+      return [{ id: task.id, title: task.title, project, hand_in: h.id, reason }];
+    });
+  }
+
+  /** "Show it to me now". */
+  function showNow(taskId: number): HandIn {
+    const task = getTask(taskId);
+    const h = handIns.open(taskId);
+    if (task.status !== 'in_progress' || !h || h.next === 'fix' || h.next === 'finish') throw new DomainError('invalid_state', `Task ${taskId} has no finished build that waits.`);
+    tx(() => toOwnerNow(task, 'You had it shown to you before it was reviewed.'));
+    emit(task);
+    return handIns.get(h.id)!;
   }
 
   /**
@@ -1061,6 +1242,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
       run('INSERT INTO task_closed_from (task_id, status) VALUES (?, ?) ON CONFLICT(task_id) DO UPDATE SET status = excluded.status', id, task.status);
       // A plan still waiting for the user's review no longer waits.
       run("UPDATE revisions SET state = 'superseded' WHERE task_id = ? AND state = 'open'", id);
+      handIns.end(id, 'closed');
       setStatus(task, 'closed');
     });
     emit(task);
@@ -1115,6 +1297,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
         }
         run('DELETE FROM task_closed WHERE task_id = ?', id);
         run('DELETE FROM task_closed_from WHERE task_id = ?', id);
+        if (status === 'needs_review') handIns.reopened(id);
         setStatus(task, status);
       }
       run(
@@ -1499,6 +1682,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
       } else if (kind === 'review_changes') {
         setStatus(b.task, 'planning');
       }
+      if (!CHECK_KINDS.includes(kind)) handIns.interrupt(taskId);
       return one<Message>('SELECT * FROM messages WHERE id = ?', id)!;
     });
     emit(b.task);
@@ -1582,6 +1766,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
         (SELECT COUNT(*) FROM test_steps s WHERE s.task_id = t.id AND s.sent_message_id IS NULL
            AND s.round = (SELECT MAX(round) FROM test_steps s2 WHERE s2.task_id = t.id)) AS test_step_count,
         (t.status = 'needs_review' AND ${PENDING_CHECK_SQL}) AS checking,
+        CASE WHEN t.status = 'in_progress' THEN (SELECT h.next FROM hand_ins h WHERE h.task_id = t.id AND h.next != 'over' ORDER BY h.id DESC LIMIT 1) END AS part,
         COALESCE((SELECT pr.priority FROM task_priority pr WHERE pr.task_id = t.id), 'normal') AS priority,
         x.agent_profile AS exec_profile, x.model AS exec_model, x.effort_level AS exec_effort,
         EXISTS(SELECT 1 FROM task_runtime rt WHERE rt.task_id = t.id) AS has_runtime,
@@ -1856,7 +2041,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     return updated;
   }
 
-  function submitPlan(taskId: number, input: { plan: string; questions?: QuestionInput[]; changes?: string }): Revision {
+  function submitPlan(taskId: number, input: { plan: string; questions?: QuestionInput[]; changes?: string; buildWith?: Builder; buildWithWhy?: string }): Revision {
     const task = getTask(taskId);
     visibleToClaude(task);
     notClosed(task);
@@ -1881,6 +2066,9 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     if (prev > 0 && !changes) {
       throw new DomainError('invalid_input', `Describe what changed since revision ${prev} in \`changes\`.`);
     }
+    const builder = oneOf(input.buildWith, BUILDERS, 'build_with must be claude or antigravity.');
+    const why = input.buildWithWhy?.trim().slice(0, 1000) ?? '';
+    if (builder === ANTIGRAVITY && !why) throw new DomainError('invalid_input', 'Say in build_with_why why Antigravity should build it.');
     // Question numbers continue across revisions, so "Q3" always means one question.
     const firstIdx = lastQuestionNumber(taskId) + 1;
     const revision = tx(() => {
@@ -1904,6 +2092,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
           q.recommendation,
         ),
       );
+      if (builder) insert('INSERT INTO plan_builders (revision_id, builder, why) VALUES (?, ?, ?)', id, builder, why);
+      handIns.replanned(taskId);
       setStatus(task, 'waiting_for_me');
       return one<Revision>('SELECT * FROM revisions WHERE id = ?', id)!;
     });
@@ -1947,7 +2137,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
       }
     });
     emit(task);
-    return renderBrief({ ...detail, git: gitOf(taskId) }, accepted, acceptMessage);
+    return renderBrief({ ...detail, git: gitOf(taskId) }, accepted, acceptMessage, deliveringRun(taskId) ? 'runner' : 'agent');
   }
 
   function reportProgress(taskId: number, note: string, git?: GitInput): Progress {
@@ -1975,25 +2165,204 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     }
     const text = requireText(summary, 'Summary');
     const g = normalizeGit(git);
-    const steps = hasSteps(testSteps) ? normalizeSteps(testSteps) : null;
-    // The user let Claude mark it done, unless there is something for them to test, or a comment
-    // they were writing to Claude (they should see the work first).
-    const unsentComments = one<{ n: number }>('SELECT COUNT(*) AS n FROM comments WHERE task_id = ? AND sent_message_id IS NULL', taskId)!.n;
-    const markDoneNow = !!autoDoneOf(taskId) && !steps && unsentComments === 0;
+    const steps = hasSteps(testSteps) ? normalizeSteps(testSteps) : [];
+    // One that is open is answered by another, whoever hands it in: nothing gets past the check. "Me by hand" ends them.
+    const before = handIns.open(taskId);
+    const by = buildingRun(taskId) ?? (before && { runner_id: null, agent_profile: null, session_id: null });
     tx(() => {
-      const t = now();
       saveGit(taskId, g);
-      if (steps) addRound(taskId, steps);
-      insert("INSERT INTO progress (task_id, kind, text, created_at) VALUES (?, 'review_summary', ?, ?)", taskId, text, t);
-      if (markDoneNow) {
-        run('UPDATE task_auto_done SET used_at = ? WHERE task_id = ?', t, taskId);
-        setStatus(task, 'done');
-      } else {
-        setStatus(task, 'needs_review');
-      }
+      if (by) handedIn(taskId, by, text, steps);
+      else inOwnersHands(task, text, steps, true);
     });
     emit(task);
     return getTask(taskId);
+  }
+
+  /** Keeps what a run handed in: it waits for the runner's check now. */
+  function handedIn(taskId: number, by: { runner_id: string | null; agent_profile: string | null; session_id: string | null }, summary: string, steps: TestStepInput[]): void {
+    const deliver = handIns.open(taskId)?.deliver ?? (by.runner_id ? deliveryBy(by.runner_id, projectNameOfTask(taskId)!) : null);
+    const accepted = one<{ id: number }>("SELECT id FROM revisions WHERE task_id = ? AND state = 'accepted' ORDER BY number DESC LIMIT 1", taskId);
+    handIns.create({ taskId, revisionId: accepted?.id ?? 0, deliver, builder: by.agent_profile, sessionId: by.session_id, branch: gitOf(taskId)?.branch ?? null, summary, steps });
+  }
+
+  // ---------- builds by an agent without Plan desk's tools ----------
+  /** The step that waits, when it is the one the runner names and Antigravity's to do. */
+  function antigravitysStep(taskId: number, runnerId: string, key: string): Task {
+    const task = getTask(taskId);
+    if (!runnerById(runnerId)) throw new DomainError('invalid_state', NO_HELLO);
+    if (stepOf(task)?.key !== key || !isAntigravitys(taskId, key)) throw new DomainError('invalid_state', `Task ${taskId} does not wait for that step any more.`);
+    return task;
+  }
+
+  /** The user's pictures, by the names their files have here. */
+  const picturesOf = (taskId: number) => claudeView(taskId).images.slice(0, 20).map((i) => ({ name: basename(i.path), label: i.label, path: i.path }));
+
+  function builderPrompt(taskId: number): string {
+    const detail = getTaskDetail(taskId);
+    const accepted = detail.revisions.filter((r) => r.state === 'accepted').at(-1)!;
+    const acceptMessage = detail.messages.filter((m) => m.kind === 'accept' && m.revision_id === accepted.id).at(-1);
+    const h = handIns.open(taskId);
+    return renderBuilderPrompt({ detail, accepted, acceptMessage, handIn: h?.next === 'fix' ? h : null, pictures: picturesOf(taskId) });
+  }
+
+  /**
+   * The runner starts such an agent: the task is being built from now on, and what the owner wrote is
+   * read. Gives the whole prompt, and the step's name as it is after that.
+   */
+  function beginBuild(taskId: number, raw: unknown): { key: string; prompt: string; pictures: string[] } {
+    const { runner_id, key, branch, worktree_path } = (isRecord(raw) ? raw : {}) as Record<string, string | undefined>;
+    antigravitysStep(taskId, String(runner_id), String(key));
+    const prompt = builderPrompt(taskId);
+    startImplementation(taskId, { branch, worktree_path });
+    return { key: stepOf(getTask(taskId))!.key, prompt, pictures: picturesOf(taskId).map((p) => p.name) };
+  }
+
+  /** What came of it. */
+  function built(taskId: number, raw: unknown): HandIn {
+    const r = normalizeBuilt(raw);
+    const task = antigravitysStep(taskId, r.runner_id, r.key);
+    const by = { runner_id: r.runner_id, agent_profile: ANTIGRAVITY, session_id: r.session_id };
+    tx(() => {
+      if (r.result === 'done') {
+        saveGit(taskId, r.git);
+        handedIn(taskId, by, r.summary, r.steps);
+      } else {
+        handedIn(taskId, by, '', []);
+        handIns.gaveUp(taskId, r.reason);
+      }
+    });
+    emit(task);
+    return handIns.open(taskId)!;
+  }
+
+  /** The run that works on the task now, when its runner delivers what is handed in. Also when that runner has gone quiet meanwhile: the work waits for it. */
+  function deliveringRun(taskId: number): Run | null {
+    const row = one<Run>("SELECT runner_id, item_key, agent_profile, session_id FROM task_runtime WHERE task_id = ? AND state = 'running'", taskId);
+    return row && runnerById(row.runner_id)?.can.includes('deliver') ? row : null;
+  }
+
+  /** That one, when it is not the reviewer's: what is handed in meanwhile is not theirs. */
+  function buildingRun(taskId: number): Run | null {
+    const by = deliveringRun(taskId);
+    return by?.item_key?.startsWith('review:') ? null : by;
+  }
+
+  const deliveryBy = (runnerId: string, project: string): Delivery | null => runnerById(runnerId)?.projects.find((p) => p.name === project)?.deliver ?? null;
+
+  /** The build is finished: the owner tests it. `mayFinish`: it is done at once when they allowed that. */
+  function inOwnersHands(task: Task, summary: string, steps: TestStepInput[], mayFinish: boolean): void {
+    // Not when there is something for them to test, or a comment they were writing to Claude (they
+    // should see the work first).
+    const unsentComments = one<{ n: number }>('SELECT COUNT(*) AS n FROM comments WHERE task_id = ? AND sent_message_id IS NULL', task.id)!.n;
+    const t = now();
+    if (steps.length) addRound(task.id, steps);
+    insert("INSERT INTO progress (task_id, kind, text, created_at) VALUES (?, 'review_summary', ?, ?)", task.id, summary, t);
+    if (mayFinish && !!autoDoneOf(task.id) && !steps.length && unsentComments === 0) {
+      run('UPDATE task_auto_done SET used_at = ? WHERE task_id = ?', t, task.id);
+      setStatus(task, 'done');
+    } else {
+      setStatus(task, 'needs_review');
+    }
+  }
+
+  /** A hand-in is over, one way or the other, and the owner has the task. `undelivered`: why its work is on this Mac only. */
+  function giveToOwner(task: Task, h: HandIn, o: { undelivered?: string } = {}): void {
+    const undelivered = o.undelivered ?? null;
+    handIns.given(h.id, { undelivered });
+    const { mark } = handIns.get(h.id)!;
+    // They may have it already: what is delivered then is what they asked to have tried again.
+    if (task.status === 'in_progress') inOwnersHands(task, h.summary, h.test_steps, undelivered === null && mark !== 'not_reviewed' && mark !== 'not_independent');
+  }
+
+  /** What a runner says became of the step that a hand-in waited for. */
+  function handInResult(taskId: number, handInId: number, raw: unknown): HandIn {
+    const task = getTask(taskId);
+    const r = normalizeResult(raw);
+    if (!runnerById(String((raw as { runner_id?: unknown }).runner_id))) throw new DomainError('invalid_state', NO_HELLO);
+    const h = handIns.get(handInId);
+    if (!h || h.task_id !== taskId) throw new DomainError('not_found', `Task ${taskId} has no such hand-in.`);
+    const allowed: Record<HandInResult['result'], NextStep[]> = {
+      verified: ['verify'],
+      changed: ['review', 'deliver'],
+      refused: ['verify', 'deliver'],
+      conflict: ['verify', 'deliver'],
+      delivered: ['deliver'],
+      undelivered: ['verify', 'deliver'],
+      reviewed: ['review'],
+      unreviewed: ['review'],
+    };
+    if (!allowed[r.result].includes(h.next)) throw new DomainError('invalid_state', `Hand-in ${h.number} of task ${taskId} does not wait for that any more.`);
+    if (r.result === 'reviewed' && r.commit !== h.commit_sha) throw new DomainError('invalid_state', `The review is of another commit than hand-in ${h.number} of task ${taskId}.`);
+    // Brought up to date by the runner, and not delivered after all.
+    const moved = (r.result === 'refused' || r.result === 'conflict' || r.result === 'undelivered') && h.next === 'deliver' ? (r.commit ?? null) : null;
+    const git = moved ? normalizeGit({ commit_sha: moved }) : r.result === 'verified' ? normalizeGit({ branch: r.branch, commit_sha: r.commit }) : r.result === 'delivered' ? normalizeGit({ ...(r.pr_url !== null && { pr_url: r.pr_url }), commit_sha: r.commit }) : {};
+    if (r.result === 'delivered' && r.pr_url !== null && !git.pr_url) throw new DomainError('invalid_input', 'pr_url must say where the pull request is.');
+    tx(() => {
+      saveGit(taskId, git);
+      if (moved) handIns.set(h.id, { commit_sha: moved, rebased: 1 });
+      switch (r.result) {
+        case 'verified':
+          handIns.set(h.id, { commit_sha: r.commit, base_sha: r.base, branch: git.branch ?? null, tests: r.tests, verified_at: new Date(clock()).toISOString(), refusal: null });
+          moveOn(task, handIns.get(h.id)!);
+          break;
+        case 'delivered':
+          // Said to change nothing, so nobody was asked to read it; and there are commits after all.
+          if (r.pr_url !== null && h.mark === null && h.base_sha === h.commit_sha && reviewerOf(taskId)?.on) markUnreviewed(h, 'It had no commits when it was checked, and has some now.');
+          handIns.set(h.id, { commit_sha: r.commit, tests: r.tests, rebased: r.rebased || h.rebased ? 1 : 0 });
+          giveToOwner(task, h);
+          break;
+        case 'undelivered':
+          giveToOwner(task, h, { undelivered: r.reason });
+          break;
+        case 'reviewed':
+          handIns.reviewed(h, r);
+          if (r.ok) goOn(task, h);
+          break;
+        case 'changed':
+          // The review was of other commits. The owner who has it already does not wait for a second one.
+          if (h.mark === 'reviewed') {
+            if (task.status === 'in_progress') handIns.unreview(h.id);
+            else markUnreviewed(h, 'Commits were added after the review.');
+          }
+          handIns.set(h.id, { next: 'verify' });
+          break;
+        case 'unreviewed':
+          markUnreviewed(h, r.reason);
+          goOn(task, h);
+          break;
+        default:
+          // With the owner already, or with nobody left to put it right: the reason is theirs to read.
+          if (task.status !== 'in_progress' || !handIns.sendBack(h, r.result, r.reason)) giveToOwner(task, h, { undelivered: r.reason });
+      }
+    });
+    emit(task);
+    return handIns.get(h.id)!;
+  }
+
+  /** A checked hand-in is reviewed next, unless it is the orchestrator's own, the owner has it already, or there is nothing to read. */
+  function moveOn(task: Task, h: HandIn): void {
+    if (h.by_orchestrator) handIns.set(h.id, { mark: 'not_independent' });
+    else if (h.mark === null && task.status === 'in_progress' && h.base_sha !== h.commit_sha && reviewerOf(task.id)?.on) return handIns.set(h.id, { next: 'review' });
+    goOn(task, h);
+  }
+
+  /** Then it goes to GitHub, where the project works with pull requests, or to the owner. */
+  function goOn(task: Task, h: HandIn): void {
+    if (h.deliver === 'pr') handIns.set(h.id, { next: 'deliver' });
+    else giveToOwner(task, h, h.deliver === 'branch' ? {} : { undelivered: `The runner does not serve ${projectNameOfTask(task.id)} any more, so it did not push this.` });
+  }
+
+  /** The owner's "Try again" on work that could not be delivered. */
+  function deliverAgain(taskId: number): HandIn {
+    const task = getTask(taskId);
+    const h = handIns.newest(taskId);
+    if (!h || h.next !== 'over' || h.undelivered === null || (task.status !== 'needs_review' && task.status !== 'done')) {
+      throw new DomainError('invalid_state', `Nothing of task ${taskId} waits to be delivered.`);
+    }
+    if (executionOf(taskId).agent_profile === 'manual') throw new DomainError('invalid_state', 'The task is set to run by hand. Set "Run by" to a runner profile first.');
+    handIns.set(h.id, { next: h.commit_sha ? 'deliver' : 'verify', ended_at: null });
+    emit(task);
+    return handIns.get(h.id)!;
   }
 
   /**
@@ -2032,8 +2401,9 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
   type RunnerRow = { id: string; info: string; last_seen_at: string };
 
   function readRunner(row: RunnerRow): RunnerInfo {
-    const { stopping, ...info } = JSON.parse(row.info) as StoredRunner;
-    return { id: row.id, ...info, last_seen_at: row.last_seen_at, connected: !stopping && clock() - Date.parse(row.last_seen_at) < RUNNER_QUIET_MS };
+    // `can` is not in what an older runner's last hello left here.
+    const { stopping, can = [], review = null, antigravity = null, ...info } = JSON.parse(row.info) as StoredRunner;
+    return { id: row.id, ...info, can, review, antigravity, last_seen_at: row.last_seen_at, connected: !stopping && clock() - Date.parse(row.last_seen_at) < RUNNER_QUIET_MS };
   }
 
   function runnerById(id: string): RunnerInfo | null {
@@ -2143,10 +2513,58 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     };
   }
 
+  /** Whose session a step is part of. A review's is nobody's: the next one starts anew. */
+  function roleOf(taskId: number, key: string | null): 'work' | 'finish' | null {
+    if (key?.startsWith('review:')) return null;
+    return key?.startsWith('finish:') || handIns.isFinishing(taskId) ? 'finish' : 'work';
+  }
+
+  /** The runtime as the next run of a step needs it: with the session that this step goes on in, and its account. */
+  function runtimeFor(taskId: number, key: string): Runtime | null {
+    const runtime = sessionFor(taskId, key);
+    // Claude cannot go on in a session of Antigravity's, nor the other way round, and what one of them failed at the other has not tried.
+    const foreign = !!runtime?.agent_profile && (runtime.agent_profile === ANTIGRAVITY) !== isAntigravitys(taskId, key);
+    return foreign ? { ...runtime!, state: 'stopped', agent_profile: null, session_id: null, attempts: 0, detail: '' } : runtime;
+  }
+
+  function sessionFor(taskId: number, key: string): Runtime | null {
+    const runtime = runtimeOf(taskId);
+    const role = roleOf(taskId, key);
+    // A task from before sessions were kept apart has only the one of its last run.
+    if (!runtime || (role === 'work' && !one('SELECT 1 AS x FROM task_sessions WHERE task_id = ?', taskId))) return runtime;
+    const mine = role && one<{ agent_profile: string | null; session_id: string | null }>('SELECT agent_profile, session_id FROM task_sessions WHERE task_id = ? AND role = ?', taskId, role);
+    return { ...runtime, agent_profile: mine ? mine.agent_profile : null, session_id: mine ? mine.session_id : null };
+  }
+
+  /** Who runs a step: the task's own setting; for a review, and for what the orchestrator finishes, the reviewer; for a fix, whoever built it. */
+  function executionFor(taskId: number, key: string): RunnerItem['execution'] {
+    const own = executionOf(taskId);
+    if (own.agent_profile === 'manual') return own;
+    const reviewer = reviewerOf(taskId);
+    if (reviewer && (key.startsWith('review:') || roleOf(taskId, key) === 'finish')) return { agent_profile: reviewer.profile as AgentProfile | null, model: reviewer.model, effort_level: reviewer.effort };
+    if (isAntigravitys(taskId, key)) return { agent_profile: ANTIGRAVITY, model: buildsOf(taskId).model, effort_level: null };
+    if (key.startsWith('fix:') && !own.agent_profile) {
+      const builder = handIns.open(taskId)?.builder ?? null;
+      return { ...own, agent_profile: builder === ANTIGRAVITY ? null : (builder as AgentProfile | null) };
+    }
+    return own;
+  }
+
   function setRuntime(taskId: number, raw: unknown): Runtime {
     const task = getTask(taskId);
     const r = normalizeRuntime(raw);
     if (!runnerById(r.runner_id)) throw new DomainError('invalid_state', NO_HELLO);
+    const role = roleOf(taskId, r.item_key);
+    if (role) {
+      run(
+        `INSERT INTO task_sessions (task_id, role, agent_profile, session_id) VALUES (?, ?, ?, ?)
+         ON CONFLICT(task_id, role) DO UPDATE SET agent_profile = excluded.agent_profile, session_id = excluded.session_id`,
+        taskId,
+        role,
+        r.agent_profile,
+        r.session_id,
+      );
+    }
     run(
       `INSERT INTO task_runtime (task_id, runner_id, execution_location, agent_profile, session_id, state, item_key, attempts, detail, started_at, updated_at)
        VALUES (?, ?, 'local_mac', ?, ?, ?, ?, ?, ?, ?, ?)
@@ -2198,6 +2616,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     const accepted = () =>
       one<{ id: number }>("SELECT id FROM revisions WHERE task_id = ? AND state = 'accepted' ORDER BY number DESC LIMIT 1", t.id)?.id ?? 0;
     let key: string | null = null;
+    const handedIn = handIns.open(t.id);
+    const itsStep = handedIn && `${handedIn.next}:${handedIn.id}`;
     if (t.status === 'draft') key = t.released ? 'claim' : null;
     else if (t.status === 'planning') {
       key =
@@ -2208,11 +2628,13 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     // An accepted plan on hold is not handed out, except to read a message the user sent on it.
     // The acceptance itself is unread until the brief carries it, so only a later message counts.
     else if (t.status === 'plan_accepted') key = !activeHold(t) ? `start:${accepted()}` : unreadNotes(t.id) > 0 ? `msg:${newestUnread(t.id, true)}` : null;
-    else if (t.status === 'in_progress') key = unreadCount(t.id) > 0 ? `msg:${newestUnread(t.id)}` : `build:${accepted()}`;
+    else if (t.status === 'in_progress') key = unreadCount(t.id) > 0 ? `msg:${newestUnread(t.id)}` : (itsStep ?? `build:${accepted()}`);
     else if (t.status === 'needs_review') {
       const check = pendingCheck(t.id);
-      key = check ? `check:${check.id}` : null;
+      key = check ? `check:${check.id}` : itsStep;
     }
+    // The owner had it tried again after they marked it done.
+    else if (t.status === 'done') key = itsStep;
     return key ? { key, rank: STAGE[key.split(':')[0]] } : null;
   }
 
@@ -2233,7 +2655,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
   function isRunners(t: Task): boolean {
     const profile = executionOf(t.id).agent_profile;
     if (profile === 'manual') return false;
-    return (t.status === 'draft' && !!t.released) || profile !== null || !!one('SELECT 1 AS x FROM task_runtime WHERE task_id = ?', t.id);
+    return (t.status === 'draft' && !!t.released) || profile !== null || builderChoiceOf(t.id).builder === ANTIGRAVITY || !!one('SELECT 1 AS x FROM task_runtime WHERE task_id = ?', t.id);
   }
 
   /** What a session started by hand should work on. A connected runner's tasks are left to the runner. */
@@ -2243,26 +2665,42 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     const ranked: { rank: number; item: ActionItem }[] = [];
     for (const t of all<Task>('SELECT * FROM tasks WHERE project_id = ? ORDER BY id', p.id)) {
       const step = stepOf(t);
-      if (step && !(runner && isRunners(t))) ranked.push({ rank: step.rank, item: actionItem(t) });
+      // What a runner's agent handed in waits for the runner, also while that is away.
+      if (step && !isHandInStep(step.key) && !(runner && isRunners(t))) ranked.push({ rank: step.rank, item: actionItem(t) });
     }
     return inOrderOfWork(ranked);
   }
 
-  function runnerItem(t: Task, key: string, project: string, deliver: Delivery): RunnerItem {
+  function reviewPrompt(taskId: number): string {
+    const detail = getTaskDetail(taskId);
+    const accepted = detail.revisions.filter((r) => r.state === 'accepted').at(-1)!;
+    const acceptMessage = detail.messages.filter((m) => m.kind === 'accept' && m.revision_id === accepted.id).at(-1);
+    return renderReviewPrompt(detail, accepted, acceptMessage, handIns.open(taskId)!);
+  }
+
+  /** An older runner does not know the steps of a hand-in. */
+  const knows = (runner: RunnerInfo, key: string): boolean => !isHandInStep(key) || runner.can.includes(key.startsWith('review:') ? 'review' : 'deliver');
+
+  function runnerItem(t: Task, key: string, project: string, deliver: Delivery, handsIn: RunnerItem['hands_in']): RunnerItem {
     const item = actionItem(t);
     return {
       ...item,
       project,
       key,
-      execution: executionOf(t.id),
-      runtime: runtimeOf(t.id),
+      execution: executionFor(t.id, key),
+      runtime: runtimeFor(t.id, key),
       deliver,
       git: gitOf(t.id),
       waits_for_prs: all<{ task_id: number; pr_url: string }>(
         'SELECT w.other_id AS task_id, g.pr_url FROM task_waits_for w JOIN task_git g ON g.task_id = w.other_id WHERE w.task_id = ? AND g.pr_url IS NOT NULL ORDER BY w.other_id',
         t.id,
       ).map((w) => ({ task_id: w.task_id, pr_url: w.pr_url })),
-      prompt: renderRunnerPrompt({ project, taskId: t.id, title: t.title, status: t.status, nextStep: item.next_step, deliver }),
+      undelivered_waits: all<{ id: number }>('SELECT other_id AS id FROM task_waits_for WHERE task_id = ? ORDER BY other_id', t.id)
+        .map((w) => w.id)
+        .filter(handIns.isUndelivered),
+      hands_in: handsIn,
+      hand_in: isHandInStep(key) ? handIns.open(t.id) : null,
+      prompt: isChore(key) ? '' : key.startsWith('review:') ? reviewPrompt(t.id) : isAntigravitys(t.id, key) ? builderPrompt(t.id) : renderRunnerPrompt({ project, taskId: t.id, title: t.title, status: t.status, nextStep: item.next_step, deliver, handsIn, handIn: isHandInStep(key) ? handIns.open(t.id) : null, asksWhoBuilds: (t.status === 'draft' || t.status === 'planning') && !!runnerOf(project)?.antigravity }),
     };
   }
 
@@ -2271,7 +2709,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
    * the order of work. And, for the tasks it says it has worktrees for, where each one stands, so it
    * can tidy up (a task that is gone, or of a project it no longer serves, is left out).
    */
-  function runnerQueue(runnerId: string, have: number[] = []): { items: RunnerItem[]; tasks: { id: number; status: Status; pr_url: string | null }[] } {
+  function runnerQueue(runnerId: string, have: number[] = []): { items: RunnerItem[]; tasks: { id: number; status: Status; pr_url: string | null; undelivered: boolean; by_hand: boolean }[] } {
     const runner = runnerById(runnerId);
     if (!runner) throw new DomainError('invalid_state', NO_HELLO);
     const ranked: { rank: number; item: RunnerItem }[] = [];
@@ -2283,7 +2721,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
       if (activeRunner(name)?.id !== runner.id) continue;
       for (const t of all<Task>('SELECT * FROM tasks WHERE project_id = ? ORDER BY id', p.id)) {
         const step = stepOf(t);
-        if (step && isRunners(t)) ranked.push({ rank: step.rank, item: runnerItem(t, step.key, name, deliver) });
+        if (step && isRunners(t) && knows(runner, step.key)) ranked.push({ rank: step.rank, item: runnerItem(t, step.key, name, deliver, handsInOf(runner)) });
       }
     }
     const ids = [...new Set(have.filter((n) => Number.isInteger(n) && n > 0))].slice(0, 500);
@@ -2294,7 +2732,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
              WHERE t.id IN (${ids.map(() => '?').join(', ')}) AND t.project_id IN (${served.map(() => '?').join(', ')}) ORDER BY t.id`,
             ...ids,
             ...served,
-          ).map((r) => ({ id: r.id, status: r.status, pr_url: r.pr_url }))
+          ).map((r) => ({ id: r.id, status: r.status, pr_url: r.pr_url, undelivered: handIns.isUndelivered(r.id), by_hand: executionOf(r.id).agent_profile === 'manual' }))
         : [];
     return { items: inOrderOfWork(ranked), tasks };
   }
@@ -2311,9 +2749,14 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     if (!isRunners(t)) {
       return { text: null, reason: 'A session by hand started this task. Set "Run by" to a runner profile to hand it to the runner.' };
     }
+    if (step.key.startsWith('verify:')) return { text: null, reason: 'The runner checks what was handed in. It starts no agent for that.' };
+    if (step.key.startsWith('deliver:')) return { text: null, reason: 'The runner pushes the work and opens the pull request. It starts no agent for that.' };
     const deliver = runner.projects.find((p) => p.name === project)!.deliver;
-    return { text: renderRunnerPrompt({ project, taskId, title: t.title, status: t.status, nextStep: nextStep(t), deliver }), key: step.key };
+    return { text: runnerItem(t, step.key, project, deliver, handsInOf(runner)).prompt, key: step.key };
   }
+
+  /** Who does what comes after the commit. */
+  const handsInOf = (runner: RunnerInfo): RunnerItem['hands_in'] => (runner.can.includes('deliver') ? 'runner' : 'agent');
 
   /** Accepted plans that a hold keeps Claude from starting, so it can say what it is waiting for. */
   function onHold(project: string): ActionItem[] {
@@ -2383,6 +2826,16 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     setPriority,
     setExecution,
     retryRuntime,
+    deliverAgain,
+    showNow,
+    lateReviews,
+    toldOfLate: handIns.toldOfLate,
+    setReview,
+    setBuilder,
+    beginBuild,
+    built,
+    picturesOf,
+    handInResult,
     runnerPrompt,
     setHold,
     seeNotes,

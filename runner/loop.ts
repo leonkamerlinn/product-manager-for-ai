@@ -5,17 +5,21 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Limits } from './chat/chats.ts';
-import { ServerError, type Delivery, type HelloBody, type Queue, type RunnerClient, type RunnerItem, type Runtime, type RuntimeBody } from './client.ts';
+import { notTaken, ServerError, type Delivery, type HelloBody, type Queue, type RunnerClient, type RunnerItem, type Runtime, type RuntimeBody } from './client.ts';
 import { startOf, stopLeftovers, writeChildren, type Child } from './children.ts';
 import { expandHome, watchConfig, type RunnerConfig } from './config.ts';
 import { ClaudeDriver, sessionGone, type AgentDriver, type RunningAgent, type StreamFacts } from './drivers.ts';
 import { followEvents, type Down } from './events.ts';
-import { hasWork, noRun, runStep, type RunOutcome } from './run.ts';
-import { schedule, type PlannedRun, type Schedule } from './scheduler.ts';
+import { hasWork, noRun, runStep, type RunDeps, type RunOutcome } from './run.ts';
+import { atItsLimit, schedule, type PlannedRun, type Schedule } from './scheduler.ts';
 import { noteServers } from './servers.ts';
 import { watchRun } from './watch.ts';
 import { clearStatus, writeStatus, type RunnerStatus } from './status.ts';
+import { ANTIGRAVITY, AntigravityDriver } from './antigravity.ts';
+import { runBuild } from './build.ts';
 import { withRepoLock } from './lock.ts';
+import { isChore } from '../server/domain/handIns.ts';
+import { createChores } from './chores.ts';
 import { settleCopy } from './oldCopies.ts';
 import { lookAtPlaces, readPlaces } from './places.ts';
 import { awayReason, deliveryOf, prState, removeIfFinished, repoIsThere, settleInReview, worktreePath, worktreeTaskIds, type PrState } from './worktree.ts';
@@ -27,6 +31,8 @@ export const SYNC_MS = 60_000;
 export const MAX_ATTEMPTS = 3;
 const RETRY_DELAY_MS = 15_000;
 const CHECK_DRIVERS_MS = 5 * 60_000;
+/** Antigravity's list of models comes over the network, and changes seldom. */
+const ASK_MODELS_MS = 6 * 3_600_000;
 /** How long GitHub's answer about a pull request that is not merged yet is good for. */
 const PR_CHECK_MS = 60_000;
 /** How often the worktrees of finished tasks are looked at. */
@@ -39,6 +45,8 @@ const BACK_OFF_MS = 5 * 60_000;
 const BACK_OFF_MAX_MS = 60 * 60_000;
 /** On a stop, how long the agents get to end before the runner goes on without them. */
 const STOP_WAIT_MS = 15_000;
+/** So many looks at the queue in a row with an answer that Plan desk does not take in, and it is a problem. */
+const UNTOLD_LOOKS = 3;
 
 const NOT_DONE = 'The agent ended its reply without doing the step.';
 const BY_OWNER = 'You stopped it. It goes on when you start it again.';
@@ -76,6 +84,8 @@ export interface RunnerDeps {
   gh?: string;
   prCheckMs?: number;
   tidyMs?: number;
+  /** The pauses between the tries of a delivery. */
+  choreRetryMs?: number[];
   /** How long a run may take. Default: the config's `run_timeout_minutes`. */
   runTimeoutMs?: number;
   /** What `status` says may have changed (the desktop app's window follows it). */
@@ -122,6 +132,17 @@ interface ActiveRun {
   cut: boolean;
   /** The owner stopped it. */
   byOwner: boolean;
+  /** Its step is gone, and nothing it does would count. */
+  over: boolean;
+  /** Ends what comes before there is an agent. */
+  halt: AbortController;
+  /** Its step is getting another name just now. */
+  renaming: boolean;
+  /** The last look at the queue that may still have the step by its old name. */
+  renamedAt: number;
+  /** Plan desk could not be told what came of it: why, and at how many looks when it was there. */
+  untold: string;
+  untoldLooks: number;
   ended: Promise<void>;
 }
 
@@ -131,6 +152,7 @@ const hhmm = (ms: number) => iso(ms).slice(11, 16);
 const isBuild = (key: string) => key.startsWith('start:') || key.startsWith('build:');
 const short = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 const sameServer = (a: string, b: string) => a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
+const times = (n: number) => ['once', 'twice', 'three times'][n - 1] ?? `${n} times`;
 const sentence = (text: string) => (/[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`);
 
 /** A task that waits for the owner's start. */
@@ -186,6 +208,9 @@ export function createRunner(deps: RunnerDeps): Runner {
   let drivers: Record<string, AgentDriver> = {};
   let health: Record<string, { ok: boolean; detail: string }> = {};
   let checkedAt = 0;
+  /** Antigravity's models, and when it was asked for them. */
+  let models: string[] = [];
+  let modelsAt = 0;
   /** By repository path: how its work is delivered, as its remote said last. It is asked each time, and this is for a folder that is gone. */
   const deliveries = new Map<string, Delivery>();
   /** The projects as the last hello said them. */
@@ -227,10 +252,32 @@ export function createRunner(deps: RunnerDeps): Runner {
   let stopping = false;
   let stopped: Promise<void> | null = null;
   const counts = { events: 0, syncs: 0 };
+  /** How often the queue was asked for. */
+  let looks = 0;
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const follow = new AbortController();
   let following: Promise<void> = Promise.resolve();
   let stopWatching: (() => void) | null = null;
+
+  const chores = createChores({
+    home,
+    config: () => config,
+    gh: deps.gh,
+    retryMs: deps.choreRetryMs,
+    now,
+    log,
+    send: async (taskId, handInId, result) => {
+      await withHello(() => client.handInResult(taskId, handInId, { runner_id: runnerId, ...result }));
+    },
+    tell: tellTask,
+    waits: sayWaiting,
+    goesOn: async (item) => {
+      const prior = item.runtime;
+      await report(item.task_id, { state: 'stopped', agent_profile: prior?.agent_profile ?? null, session_id: prior?.session_id ?? null, item_key: item.key, attempts: 0, detail: '', started_at: null });
+    },
+    changed: () => void sync(),
+    later: (ms, fn) => later(ms, fn),
+  });
 
   // ---------- what the runner knows about its connection ----------
   const up = () => {
@@ -275,10 +322,11 @@ export function createRunner(deps: RunnerDeps): Runner {
         })),
       waiting,
       skipped,
-      profiles: Object.keys(config.drivers).map((name) => ({
+      profiles: [...Object.keys(config.drivers), ...(config.antigravity.on ? [ANTIGRAVITY] : [])].map((name) => ({
         name,
         ...stateOf(name),
         limited_until: (limited[name] ?? 0) > t ? iso(limited[name]) : null,
+        ...(name === ANTIGRAVITY && { models }),
       })),
       config_error: configError,
       last_problem: lastProblem,
@@ -305,6 +353,12 @@ export function createRunner(deps: RunnerDeps): Runner {
     }
   }
 
+  /** Ends a run, whatever it is at. */
+  const halt = (run: ActiveRun): void => {
+    run.halt.abort();
+    run.agent?.stop();
+  };
+
   function stopRun(taskId: number): boolean {
     const run = active.get(taskId);
     if (!run || run.outcome) return false;
@@ -312,7 +366,7 @@ export function createRunner(deps: RunnerDeps): Runner {
     ownerStopped.set(taskId, { key: run.item.key, why: null });
     saveStopped();
     log(`Task #${taskId}: you stopped step ${run.item.key}.`);
-    run.agent?.stop();
+    halt(run);
     return true;
   }
 
@@ -364,6 +418,8 @@ export function createRunner(deps: RunnerDeps): Runner {
     drivers = deps.makeDrivers
       ? deps.makeDrivers(config)
       : Object.fromEntries(Object.entries(config.drivers).map(([name, d]) => [name, new ClaudeDriver(name, d, { serverUrl: config.server, env: deps.driverEnv })]));
+    if (config.antigravity.on) drivers[ANTIGRAVITY] ??= new AntigravityDriver(config.antigravity, { env: deps.driverEnv });
+    modelsAt = 0;
   }
 
   async function checkDrivers(): Promise<void> {
@@ -371,6 +427,12 @@ export function createRunner(deps: RunnerDeps): Runner {
       Object.entries(drivers).map(async ([name, d]) => [name, await d.check().catch((e: Error) => ({ ok: false, detail: e.message }))] as const),
     );
     health = Object.fromEntries(checked);
+    const antigravity = drivers[ANTIGRAVITY];
+    if (!antigravity) models = [];
+    else if (antigravity instanceof AntigravityDriver && (modelsAt === 0 || now() - modelsAt > ASK_MODELS_MS)) {
+      const said = await antigravity.models();
+      if (said.length) [models, modelsAt] = [said, now()];
+    }
     checkedAt = now();
   }
 
@@ -387,6 +449,7 @@ export function createRunner(deps: RunnerDeps): Runner {
 
   /** Why a profile cannot work, as a run with it showed; null when the run does not say so. */
   function troubleOf(profile: string, facts: StreamFacts): string | null {
+    if (profile === ANTIGRAVITY) return facts.signedOut ? `Antigravity is signed out. Run ${config.antigravity.command} login in a terminal; its steps go on by themselves after that.` : null;
     const d = config.drivers[profile];
     // The folder is named either way: the user's own terminal may have another one set.
     const cli = d?.config_dir ? `CLAUDE_CONFIG_DIR=${d.config_dir} ${d.command}` : `env -u CLAUDE_CONFIG_DIR ${d?.command ?? 'claude'}`;
@@ -442,6 +505,9 @@ export function createRunner(deps: RunnerDeps): Runner {
         max_active_tasks: config.max_active_tasks,
         running,
         paused: config.paused,
+        can: ['deliver', 'review'],
+        review: { on: config.orchestrator.review, profile: config.orchestrator.profile ?? null, model: config.orchestrator.model, effort: config.orchestrator.effort },
+        antigravity: config.antigravity.on ? { model: config.antigravity.model ?? null, models } : null,
         ...more,
       });
       helloRunning = running;
@@ -518,12 +584,28 @@ export function createRunner(deps: RunnerDeps): Runner {
     timers.add(timer);
   };
 
+  /** Plan desk begins the build of an agent that cannot do so itself, and the step has another name from then on. */
+  async function beginBuild(run: ActiveRun, where: { branch: string; worktree_path: string }, running: () => Promise<unknown>): Promise<{ prompt: string; pictures: string[] }> {
+    run.renaming = true;
+    try {
+      const told = await withHello(() => client.beginBuild(run.item.task_id, { runner_id: runnerId, key: run.item.key, ...where }));
+      run.item = { ...run.item, key: told.key };
+      await running();
+      return told;
+    } finally {
+      run.renamedAt = looks;
+      run.renaming = false;
+    }
+  }
+
   async function begin(planned: PlannedRun): Promise<void> {
     const { item, profile } = planned;
     const prior = item.runtime;
     // The count is Plan desk's, so a runner that was restarted goes on counting. A new step starts at one.
     const attempts = (prior && prior.item_key === item.key ? prior.attempts : 0) + 1;
-    const sessionId = planned.sessionId ?? randomUUID();
+    const antigravity = profile === ANTIGRAVITY;
+    // Antigravity gives its sessions their names itself.
+    const sessionId = planned.sessionId ?? (antigravity ? '' : randomUUID());
     let done!: () => void;
     const run: ActiveRun = {
       item,
@@ -536,10 +618,17 @@ export function createRunner(deps: RunnerDeps): Runner {
       outcome: null,
       cut: false,
       byOwner: false,
+      over: false,
+      halt: new AbortController(),
+      renaming: false,
+      renamedAt: 0,
+      untold: '',
+      untoldLooks: 0,
       ended: new Promise<void>((r) => (done = r)),
     };
     active.set(item.task_id, run);
-    const told = await report(item.task_id, { state: 'running', agent_profile: profile, session_id: sessionId, item_key: item.key, attempts, detail: '', started_at: run.startedAt });
+    const running = () => report(item.task_id, { state: 'running', agent_profile: profile, session_id: sessionId || null, item_key: run.item.key, attempts, detail: '', started_at: run.startedAt });
+    const told = await running();
     if (!told) {
       // Plan desk does not know of the run, so there is none. The next look at the queue tries again.
       active.delete(item.task_id);
@@ -548,42 +637,45 @@ export function createRunner(deps: RunnerDeps): Runner {
     }
     log(`Task #${item.task_id} "${short(item.title, 60)}": step ${item.key} with ${profile}, attempt ${attempts}.`);
     const driver = drivers[profile];
-    const going = driver
-      ? runStep(
-          {
-            home,
-            config,
-            driver,
-            now,
-            timeoutMs: deps.runTimeoutMs,
-            watch: ({ runId }) =>
-              watchRun({
-                home,
-                taskId: item.task_id,
-                runId,
-                step: item.key,
-                profile,
-                model: item.execution.model,
-                effort: item.execution.effort_level,
-                resumed: run.resume,
-                title: item.title,
-                project: item.project,
-                taskUrl: `${config.server.replace(/\/+$/, '')}/#/t/${item.task_id}`,
-              }),
-            onAgent: (agent) => {
-              run.agent = agent;
-              if (stopping || run.byOwner) agent.stop();
-              else saveStatus();
-              void remember(run, agent.pid);
-            },
-          },
-          { ...planned, sessionId, resume: run.resume },
-        )
-      : Promise.reject(new Error(`No driver named "${profile}" on this Mac.`));
+    const common = (d: AgentDriver): RunDeps => ({
+      home,
+      config,
+      driver: d,
+      now,
+      timeoutMs: deps.runTimeoutMs,
+      watch: ({ runId }) =>
+        watchRun({
+          home,
+          taskId: item.task_id,
+          runId,
+          step: run.item.key,
+          profile,
+          model: item.execution.model,
+          effort: item.execution.effort_level,
+          resumed: run.resume,
+          title: item.title,
+          project: item.project,
+          taskUrl: `${config.server.replace(/\/+$/, '')}/#/t/${item.task_id}`,
+        }),
+      tell: (text) => tellTask(item.task_id, text),
+      onAgent: (agent) => {
+        run.agent = agent;
+        if (stopping || run.byOwner || run.over) agent.stop();
+        else saveStatus();
+        void remember(run, agent.pid);
+      },
+    });
+    const step = { ...planned, sessionId, resume: run.resume };
+    const going = !driver
+      ? Promise.reject(new Error(`No driver named "${profile}" on this Mac.`))
+      : antigravity
+        ? runBuild({ ...common(driver), signal: run.halt.signal, begin: (where) => beginBuild(run, where, running), picture: (name) => client.picture(item.task_id, name) }, step)
+        : runStep(common(driver), step);
     void going
       .catch((e: Error): RunOutcome => noRun(sessionId, `The run could not be started: ${e.message}`))
       .then((outcome) => {
         run.outcome = outcome;
+        if (outcome.late) run.over = true;
         if (outcome.workGone) {
           // On file at once: the next run would find no old copy, and begin as if nothing had been there.
           ownerStopped.set(item.task_id, { key: item.key, why: workGone(outcome.workGone) });
@@ -604,10 +696,55 @@ export function createRunner(deps: RunnerDeps): Runner {
     const o = run.outcome;
     // It knows a copy that is no longer there.
     if (o?.fresh || o?.workGone) return null;
-    if (!o?.started) return run.resume ? run.sessionId : null;
+    if (!o?.started) return (run.resume && run.sessionId) || null;
     // Stopped by the owner before it said a word: the session is as it was.
-    return o.facts.init || (run.byOwner && run.resume) ? run.sessionId : null;
+    return (o.facts.init || (run.byOwner && run.resume) ? o.sessionId : null) || null;
   };
+
+  /** Tells what came of the hand-in a run was about, or of a build by an agent that cannot say so itself. False when Plan desk could not be told: it is said again at the next look. */
+  async function sayResult(run: ActiveRun): Promise<boolean> {
+    const o = run.outcome!;
+    const { task_id, key } = run.item;
+    if ((!o.result && !o.built) || run.over) return true;
+    try {
+      if (o.built) await withHello(() => client.built(task_id, { ...o.built!, runner_id: runnerId, key, session_id: o.sessionId || null }));
+      else await withHello(() => client.handInResult(task_id, run.item.hand_in!.id, { runner_id: runnerId, ...o.result! }));
+    } catch (e) {
+      // It waits for that no more: the owner wrote meanwhile, or closed it.
+      if (e instanceof ServerError && (e.status === 409 || e.status === 404)) log(`Task #${run.item.task_id}: what step ${run.item.key} found came too late.`);
+      else if (notTaken(e)) o.failure = (e as Error).message;
+      else {
+        failed(e, `What step ${run.item.key} of task #${run.item.task_id} found`);
+        run.untold = (e as Error).message;
+        return false;
+      }
+    }
+    o.result = null;
+    o.built = null;
+    return true;
+  }
+
+  /**
+   * Ends the runs that work for nothing: a review that nobody waits for any more, a build by
+   * Antigravity whose step is gone or is Claude's now (it could not tell by itself), and the finishing
+   * of a task that is closed or that the owner took over. Any other run ends its step by itself.
+   * `look`: which look at the queue this one is.
+   */
+  function stopTheOver(queue: Queue, look: number): void {
+    for (const run of active.values()) {
+      if (run.outcome || run.over) continue;
+      const { key, task_id } = run.item;
+      const task = queue.tasks.find((t) => t.id === task_id);
+      const taken = !task || task.status === 'closed' || task.status === 'done' || !!task.by_hand;
+      const item = queue.items.find((i) => i.task_id === task_id && i.key === key);
+      if (run.profile === ANTIGRAVITY) {
+        if (run.renaming || look <= run.renamedAt || item?.execution.agent_profile === ANTIGRAVITY) continue;
+      } else if (key.startsWith('review:') ? item : !(key.startsWith('finish:') && taken)) continue;
+      run.over = true;
+      log(`Task #${task_id}: step ${key} is not waited for any more. It is stopped.`);
+      halt(run);
+    }
+  }
 
   /** A run ended before this look at the queue: say how it went. */
   async function settle(run: ActiveRun, queue: Queue): Promise<void> {
@@ -651,10 +788,10 @@ export function createRunner(deps: RunnerDeps): Runner {
       started_at: run.startedAt,
     };
     if (!still) {
-      log(`Task #${item.task_id}: step ${item.key} is done.`);
+      log(`Task #${item.task_id}: step ${item.key} is ${run.over ? 'over' : 'done'}.`);
       // The CLI ignores, without a word, a settings file it finds invalid: then nothing checked the hand-in.
       const status = queue.tasks.find((t) => t.id === item.task_id)?.status;
-      if (isBuild(item.key) && !o.gatePassed && (status === 'needs_review' || status === 'done')) {
+      if (item.hands_in !== 'runner' && isBuild(item.key) && !o.gatePassed && (status === 'needs_review' || status === 'done')) {
         await problem(
           'warning',
           where,
@@ -667,6 +804,9 @@ export function createRunner(deps: RunnerDeps): Runner {
       body.attempts = run.attempts - 1;
       body.detail = ownerStopped.get(item.task_id)?.why ?? '';
       log(`Task #${item.task_id}: ${body.detail}`);
+    } else if (run.over) {
+      // Somebody else does it now.
+      body.attempts = run.attempts - 1;
     } else if (run.byOwner) {
       body.attempts = run.attempts - 1;
       body.detail = BY_OWNER;
@@ -677,7 +817,7 @@ export function createRunner(deps: RunnerDeps): Runner {
     } else if (atLimit) {
       // Not a failed attempt: the step was cut short, and goes on in the same session.
       body.attempts = run.attempts - 1;
-      body.detail = `The ${run.profile} profile reached its usage limit (over at ${hhmm(limited[run.profile])} UTC). The step goes on under another profile, or when the limit is over.`;
+      body.detail = run.profile === ANTIGRAVITY ? atItsLimit(limited[run.profile], now()) : `The ${run.profile} profile reached its usage limit (over at ${hhmm(limited[run.profile])} UTC). The step goes on under another profile, or when the limit is over.`;
       log(`Task #${item.task_id}: ${body.detail}`);
     } else if (trouble) {
       // No attempt of the task is used, and nothing more is started with the profile for a while.
@@ -705,6 +845,18 @@ export function createRunner(deps: RunnerDeps): Runner {
       if (couldNotStart.get(item.task_id) !== why) await problem('warning', where, `Task #${item.task_id} "${short(item.title, 80)}" could not be started: ${why}`, context);
       couldNotStart.set(item.task_id, why);
       log(`Task #${item.task_id}: ${body.detail}`);
+    } else if (item.key.startsWith('review:') && run.attempts >= maxAttempts) {
+      // The owner does not wait for a verdict that does not come.
+      o.result = { result: 'unreviewed', reason: `The review was tried ${times(run.attempts)}, and gave no verdict. The last time: ${sentence(o.failure ?? NOT_DONE)}` };
+      if (!(await sayResult(run))) return void active.set(item.task_id, run);
+      items.splice(items.findIndex((i) => i.key === item.key), 1);
+      later(0, () => void sync());
+    } else if (run.profile === ANTIGRAVITY && run.attempts >= maxAttempts) {
+      // As good as stuck: the orchestrator goes on.
+      o.built = { result: 'stuck', reason: `Antigravity tried ${times(run.attempts)}, and each time it failed. The last time: ${sentence(o.failure ?? NOT_DONE)}` };
+      if (!(await sayResult(run))) return void active.set(item.task_id, run);
+      items.splice(items.findIndex((i) => i.key === item.key), 1);
+      later(0, () => void sync());
     } else {
       body.detail = o.failure ?? NOT_DONE;
       if (run.attempts >= maxAttempts) {
@@ -731,7 +883,11 @@ export function createRunner(deps: RunnerDeps): Runner {
       detail: body.detail ?? '',
       started_at: run.startedAt,
     };
-    for (const i of items) if (i.task_id === item.task_id) i.runtime = runtime;
+    // A review has a session of its own: what comes after it goes on in another one, which Plan desk named.
+    const review = (key: string) => key.startsWith('review:');
+    // So have Claude and Antigravity.
+    const same = (i: RunnerItem) => review(i.key) === review(item.key) && (i.execution.agent_profile === ANTIGRAVITY) === (run.profile === ANTIGRAVITY);
+    for (const i of items) if (i.task_id === item.task_id && same(i)) i.runtime = runtime;
   }
 
   // ---------- builds that wait for a pull request ----------
@@ -752,7 +908,12 @@ export function createRunner(deps: RunnerDeps): Runner {
     const held: Record<number, string> = {};
     if (config.paused) return held;
     for (const item of items) {
-      if (!isBuild(item.key) || !item.waits_for_prs.length || active.has(item.task_id) || item.execution.agent_profile === 'manual') continue;
+      if (!isBuild(item.key) || active.has(item.task_id) || item.execution.agent_profile === 'manual') continue;
+      const [away] = item.undelivered_waits ?? [];
+      if (away !== undefined) {
+        held[item.task_id] = `Task #${away} is finished, but its work is not on GitHub yet. Press Try again there, or push its branch yourself and set this task to run by hand.`;
+        continue;
+      }
       for (const { task_id, pr_url } of item.waits_for_prs) {
         const state = await prStateOf(pr_url);
         if (state === 'merged') continue;
@@ -792,7 +953,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       const project = trees.get(task.id);
       const repo = project === undefined ? undefined : config.repos[project];
       const inReview = task.status === 'needs_review';
-      if (project === undefined || !repo || active.has(task.id) || (!inReview && task.status !== 'done' && task.status !== 'closed')) continue;
+      if (project === undefined || !repo || active.has(task.id) || chores.busy().includes(task.id) || (!inReview && task.status !== 'done' && task.status !== 'closed')) continue;
       const repoPath = expandHome(repo.path);
       if (!repoIsThere(repoPath)) continue;
       try {
@@ -807,6 +968,8 @@ export function createRunner(deps: RunnerDeps): Runner {
           log(`Task #${task.id} is in review, and its worktree is of another folder: it is in ${found.setAside} now.`);
           continue;
         }
+        // Finished, and only here so far: "Try again" needs the copy.
+        if (task.undelivered) continue;
         const setAside = await withRepoLock(home, repoPath, () => settleCopy({ home, project, repoPath, copy: worktreePath(home, project, task.id) }));
         if (setAside) {
           tellTask(task.id, replaced(project, setAside));
@@ -837,8 +1000,13 @@ export function createRunner(deps: RunnerDeps): Runner {
       await hello();
       await notePlaces();
     }
+    // What a review said, first: the queue goes by it. What could not be said holds up its own task only.
+    const told: ActiveRun[] = [];
+    for (const run of ended) if (await sayResult(run)) told.push(run);
     let queue: Queue;
+    let look: number;
     try {
+      look = ++looks;
       queue = await withHello(() => client.queue(runnerId, [...trees.keys()]));
       up();
     } catch (e) {
@@ -847,8 +1015,15 @@ export function createRunner(deps: RunnerDeps): Runner {
       return;
     }
     if (stopping) return;
+    stopTheOver(queue, look);
     inQueue = new Set(queue.items.map((i) => i.task_id));
-    for (const run of ended) await settle(run, queue);
+    for (const run of told) await settle(run, queue);
+    for (const run of ended) {
+      // Plan desk is there, and has trouble with this one: the task stands still, and nobody would know why.
+      if (told.includes(run) || ++run.untoldLooks !== UNTOLD_LOOKS) continue;
+      const { task_id, key, project } = run.item;
+      await problem('error', `task #${task_id}`, `Plan desk does not take in what came of step ${key} of task #${task_id}: ${run.untold} The runner goes on trying.`, { task_id, project, step: key });
+    }
     // Before the next agent starts: it reads them on the task.
     await sayUntold();
     if (now() - checkedAt > CHECK_DRIVERS_MS) await checkDrivers();
@@ -857,14 +1032,16 @@ export function createRunner(deps: RunnerDeps): Runner {
     for (const [id, s] of ownerStopped) held[id] = s.why ?? BY_OWNER;
     const gone = away();
     for (const i of queue.items) if (gone.has(i.project)) held[i.task_id] = awayReason(i.project);
-    const plan = schedule({ items: queue.items, running: [...active.keys()], config, limited, notBefore, unusable: unusable(), held, now: now() });
+    // First: what is out of date by now is stopped before an agent starts in the same copy.
+    await chores.look({ items: queue.items, running: active, held });
+    const plan = schedule({ items: queue.items, running: [...active.keys()], busy: chores.busy(), config, limited, notBefore, unusable: unusable(), held, now: now() });
     for (const h of plan.held) await sayWaiting(h.item, h.reason);
     for (const planned of plan.start) {
       if (stopping) break;
       await begin(planned);
     }
     skipped = plan.skipped;
-    waiting = queue.items.filter((i) => !active.has(i.task_id)).length;
+    waiting = queue.items.filter((i) => !active.has(i.task_id) && !isChore(i.key)).length;
     // The project's page says how many run, and how the profiles are: tell it when that changed.
     if (!stopping && (active.size !== helloRunning || profilesChanged)) {
       profilesChanged = false;
@@ -988,10 +1165,10 @@ export function createRunner(deps: RunnerDeps): Runner {
     for (const run of runs) {
       if (run.outcome) continue;
       run.cut = true;
-      run.agent?.stop();
+      halt(run);
     }
     let giveUp: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([Promise.all(runs.map((r) => r.ended)), new Promise((r) => (giveUp = setTimeout(r, STOP_WAIT_MS)))]);
+    await Promise.race([Promise.all([...runs.map((r) => r.ended), chores.stop()]), new Promise((r) => (giveUp = setTimeout(r, STOP_WAIT_MS)))]);
     clearTimeout(giveUp);
     for (const run of runs) {
       await report(run.item.task_id, {

@@ -18,7 +18,7 @@ test('allowedServersOf: every server when the account lists none; Plan desk alwa
 });
 
 test("a run's settings name the allowed servers when there is a list", () => {
-  const gate = { home: '/h', repo: '/r', worktree: '/w', branch: 'pm/1', base: 'origin/main', deliver: 'pr' as const, marker: '/m', test: null };
+  const gate = { home: '/h', repo: '/r', worktree: '/w', branch: 'pm/1', base: 'origin/main', deliver: 'pr' as const, handsIn: 'agent' as const, marker: '/m', test: null };
   const listed = JSON.parse(runSettings({ gate, allowedServers: ['pm', 'playwright'] })) as { allowedMcpServers?: unknown };
   assert.deepEqual(listed.allowedMcpServers, [{ serverName: 'pm' }, { serverName: 'playwright' }]);
   assert.equal('allowedMcpServers' in JSON.parse(runSettings({ gate, allowedServers: null })), false);

@@ -1,7 +1,9 @@
 // Left: what waits for the owner, what is being worked on, and the projects.
+import { nameOf } from '../../../../web/src/builders.ts';
 import { api, useLoad, type ProjectInfo, type TaskSummary } from '../../../../web/src/api.ts';
 import { href } from '../../../../web/src/nav.ts';
 import type { Chat, RunnerView } from '../shared/bridge.ts';
+import { stepPart } from '../shared/steps.ts';
 import { drafts, runner } from './desk.ts';
 import { ago, clock, Icon, Pencil } from './parts.tsx';
 import { to, type Route } from './route.ts';
@@ -43,7 +45,7 @@ function foot(view: RunnerView | null): string[] {
   return [
     status.connection === 'sign_in_needed' ? 'The runner needs you to sign in' : status.connection === 'reconnecting' ? 'The runner is reconnecting' : status.paused ? 'The runner is paused' : `Runner connected, ${status.running.length} of ${status.max_active_tasks} working`,
     ...status.profiles.map((p) =>
-      p.limited_until && Date.parse(p.limited_until) > now ? `${p.name} at its limit until ${clock(p.limited_until)}` : p.ok ? `${p.name} ready` : `${p.name} not usable`,
+      p.limited_until && Date.parse(p.limited_until) > now ? `${nameOf(p.name)} at its limit until ${clock(p.limited_until)}` : p.ok ? `${nameOf(p.name)} ready` : `${nameOf(p.name)} not usable`,
     ),
   ];
 }
@@ -86,7 +88,7 @@ export function Sidebar({ route, projects, problem }: { route: Route; projects: 
           <small className="busy">
             <Pencil />
             <span className="cut">
-              {r.project}, {ago(r.started_at)}
+              {[stepPart(r.step), r.project, ago(r.started_at)].filter(Boolean).join(', ')}
             </span>
           </small>
         </a>

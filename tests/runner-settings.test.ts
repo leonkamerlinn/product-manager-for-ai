@@ -72,6 +72,31 @@ test('several settings in one patch, in the order given', () => {
   assert.deepEqual(keys(out), ['server', 'repos.shop.deliver', 'repos.shop.test_command']);
 });
 
+test('the settings of the Senior Orchestrator, one by one, and back to their defaults', () => {
+  const out = change(base(), { orchestrator: { profile: 'claude2', review: false } }, FILE);
+  assert.deepEqual(out.config.orchestrator, { profile: 'claude2', model: 'opus', effort: 'high', review: false });
+  assert.deepEqual(keys(out), ['orchestrator.profile', 'orchestrator.review']);
+  assert.equal(set('orchestrator.effort', 'xhigh').config.orchestrator.effort, 'xhigh');
+  assert.equal(set('orchestrator.review', 'false').config.orchestrator.review, false);
+  assert.deepEqual(set('orchestrator.profile', null, out.config).config.orchestrator, { model: 'opus', effort: 'high', review: false });
+  assert.throws(() => set('orchestrator.model', 'gpt'), /orchestrator\.model must be one of/);
+  assert.throws(() => set('orchestrator.name', 'x'), /^Error: orchestrator\.name is not a setting/);
+  assert.throws(() => change(base(), { orchestrator: { name: 'x' } }, FILE), /^Error: orchestrator\.name is not a setting/);
+  assert.throws(() => change(base(), { orchestrator: null }, FILE), /is not a setting/);
+});
+
+test('Antigravity: its own switch, command and model', () => {
+  const on = set('antigravity.on', 'true');
+  assert.deepEqual(on.config.antigravity, { on: true, command: 'agy' });
+  assert.deepEqual(keys(on), ['antigravity.on']);
+  const model = set('antigravity.model', 'gemini-4-carbon-high', on.config);
+  assert.deepEqual(model.config.antigravity, { on: true, command: 'agy', model: 'gemini-4-carbon-high' });
+  assert.deepEqual(set('antigravity.model', null, model.config).config.antigravity, { on: true, command: 'agy' });
+  assert.throws(() => set('antigravity.on', 'maybe'), /antigravity\.on must be true or false/);
+  assert.throws(() => set('antigravity.name', 'x'), /^Error: antigravity\.name is not a setting/);
+  assert.throws(() => change(base(), { antigravity: null }, FILE), /is not a setting/);
+});
+
 test('what already is so is not a change', () => {
   assert.deepEqual(set('max_active_tasks', '2').changed, []);
   assert.deepEqual(set('server', ' http://127.0.0.1:4317/ ').changed, []);

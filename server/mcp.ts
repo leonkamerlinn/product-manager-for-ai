@@ -7,7 +7,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { DomainError, type Domain } from './domain/tasks.ts';
 import { holdText, RUNNER_SERVES_NOTE, wrapMessage } from './domain/render.ts';
 import type { Problems } from './problems.ts';
-import { PRIORITIES, STATUSES, TAGS, type ActionItem, type GitInput } from './domain/types.ts';
+import { BUILDERS, PRIORITIES, STATUSES, TAGS, type ActionItem, type GitInput } from './domain/types.ts';
 
 export const INSTRUCTIONS = `This is the user's product-management app. Tasks (issues and features) are planned here and implemented only after the user accepts the plan in the app.
 
@@ -383,11 +383,13 @@ export function createMcpServer(domain: Domain, problems?: Problems): McpServer 
           .default([])
           .describe('Questions for the user. Empty if nothing needs deciding.'),
         changes: z.string().optional().describe('Required from revision 2: what changed since the previous revision, and your answers to questions the user asked in comments'),
+        build_with: z.enum(BUILDERS).optional().describe('Who should build it. Only when the prompt you were started with asks for it'),
+        build_with_why: z.string().max(1000).optional().describe('Why, in one sentence for the user. Required with antigravity'),
       },
     },
-    async ({ task_id, plan, questions, changes }) => {
+    async ({ task_id, plan, questions, changes, build_with, build_with_why }) => {
       try {
-        const rev = domain.submitPlan(task_id, { plan, questions, changes });
+        const rev = domain.submitPlan(task_id, { plan, questions, changes, buildWith: build_with, buildWithWhy: build_with_why });
         const numbered = domain
           .getTaskDetail(task_id)
           .revisions.find((r) => r.id === rev.id)!
@@ -464,6 +466,7 @@ export function createMcpServer(domain: Domain, problems?: Problems): McpServer 
       try {
         const task = domain.submitForReview(task_id, summary, gitOf(git), test_steps);
         if (task.status === 'done') return text(`Task #${task_id} is done: the user allowed you to mark it done when you finished. Next: wait_for_activity.`);
+        if (task.status === 'in_progress') return text(`Task #${task_id} is handed in. The runner takes it from here: it checks the work and passes it on. End your reply now.`);
         return text(`Task #${task_id} is ready for the user's review. Next: wait_for_activity.`);
       } catch (e) {
         return fail(e, 'submit_for_review', { task_id });

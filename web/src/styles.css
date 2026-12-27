@@ -1196,6 +1196,111 @@ textarea:focus {
   flex-basis: 100%;
   margin: 0;
 }
+/* Who built, who reviewed, what was sent back: a line each. */
+.hand-ins {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.hand-in {
+  display: grid;
+  grid-template-columns: 9.5em minmax(0, 1fr) minmax(0, 2fr) 7em;
+  gap: 2px 14px;
+  align-items: baseline;
+  padding: 8px 0;
+}
+.hand-in + .hand-in {
+  border-top: 1px solid var(--line);
+}
+.hand-in-what {
+  font-weight: 600;
+}
+.hand-in-who {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+/* Nobody to name: the words get the room. */
+.hand-in-who:empty {
+  display: none;
+}
+.hand-in-what:has(+ .hand-in-who:empty) {
+  grid-column: span 2;
+}
+.hand-in-said {
+  overflow-wrap: anywhere;
+}
+.hand-in-back .hand-in-said,
+.hand-in-you .hand-in-what {
+  color: var(--you);
+}
+.hand-in-now .hand-in-said {
+  color: var(--claude);
+}
+.hand-in-at {
+  text-align: right;
+  white-space: nowrap;
+}
+.hand-in-more {
+  grid-column: 2 / -1;
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  min-width: 0;
+}
+.hand-in-more > .md {
+  max-width: 100%;
+}
+.hand-ins-before {
+  margin-bottom: 8px;
+}
+.review-problems {
+  max-width: 100%;
+}
+.review-problems > summary {
+  color: var(--accent);
+  cursor: pointer;
+}
+.review-problems ol {
+  display: grid;
+  gap: 12px;
+  margin: 10px 0 0;
+  padding-left: 1.4em;
+}
+.review-problems code {
+  overflow-wrap: anywhere;
+}
+.review-fix {
+  margin-top: 4px;
+}
+.block.review-word-ok {
+  border-color: color-mix(in srgb, var(--go) 45%, var(--line));
+}
+.block.review-word-you {
+  background: var(--you-soft);
+  border-color: var(--you-soft);
+}
+.review-word-you h2 {
+  color: var(--you);
+}
+@media (max-width: 600px) {
+  .hand-in {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .hand-in-said {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .hand-in-at {
+    grid-column: 3;
+    grid-row: 1;
+  }
+  .hand-in-said:empty {
+    display: none;
+  }
+  .hand-in-more {
+    grid-column: 1 / -1;
+  }
+}
 /* The runner stopped trying: something for you to look at, with what went wrong. */
 .run-gave-up {
   background: var(--danger-soft);
@@ -1220,7 +1325,25 @@ textarea:focus {
   gap: 8px;
 }
 .run-wait {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
   margin: 0;
+  overflow-wrap: anywhere;
+}
+.run-wait > p {
+  margin: 0;
+  min-width: 0;
+}
+/* Whom the plan suggests to build it: right above the button that accepts it. */
+.who-builds {
+  margin: 0 0 12px;
+  padding-left: 10px;
+  border-left: 2px solid var(--line-strong);
+}
+.who-builds p {
+  margin: 2px 0 0;
   overflow-wrap: anywhere;
 }
 .task-meta .tag-editor:has(.tag-picker) {

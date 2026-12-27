@@ -2,6 +2,7 @@
 // changes nothing. A driver's check is the same one the runner reports in its hello.
 import { execFile } from 'node:child_process';
 import { expandHome, type DriverConfig, type RunnerConfig } from './config.ts';
+import { AntigravityDriver } from './antigravity.ts';
 import { ClaudeDriver } from './drivers.ts';
 import { deliveryOf } from './worktree.ts';
 
@@ -63,6 +64,12 @@ export async function doctor(config: RunnerConfig, opts: DoctorOptions = {}): Pr
     );
   } else if (names.length > 1) {
     good(`Every profile calls Plan desk's MCP server "${[...servers][0]}".`);
+  }
+
+  if (config.antigravity.on) {
+    const { ok: there, detail } = await new AntigravityDriver(config.antigravity, { env: opts.env }).check();
+    if (there) good(`Antigravity: ${detail}, signed in`);
+    else bad(/^Antigravity/.test(detail) ? detail : `Antigravity: ${detail}`);
   }
 
   // git, and the repositories.

@@ -36,7 +36,8 @@ export interface RunnerStatus {
   waiting: number;
   /** Why each of those did not start. */
   skipped: { task_id: number; reason: string }[];
-  profiles: { name: string; ok: boolean; detail: string; limited_until: string | null }[];
+  /** Also Antigravity, while it is on; it alone has `models`. */
+  profiles: { name: string; ok: boolean; detail: string; limited_until: string | null; models?: string[] }[];
   /** What is wrong with the config file, when the runner goes on with the last good one. */
   config_error: string | null;
   last_problem: { at: string; message: string } | null;
