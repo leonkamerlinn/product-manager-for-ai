@@ -7,9 +7,10 @@ import type { HandInResult, RunnerItem } from '../server/domain/types.ts';
 import { lastMarker, Refused, type WorkToCheck } from './checks.ts';
 import { ServerError } from './client.ts';
 import { expandHome, type RunnerConfig } from './config.ts';
+import { ensureGuardHooks, guardEnv } from './guard.ts';
 import { bringUpToDate, Conflict, hasCommits, Never, openPullRequest, pushWork } from './deliver.ts';
 import { safeGitArgs } from './safeGit.ts';
-import { baseRef, ensureWorktree, git, WorkGone } from './worktree.ts';
+import { baseRef, ensureWorktree, git, originUrl, WorkGone } from './worktree.ts';
 
 export interface ChoresDeps {
   home: string;
@@ -69,7 +70,9 @@ export function createChores(deps: ChoresDeps): Chores {
     });
     if (tree.setAside) deps.tell(item.task_id, `The folder of ${item.project} is another clone now, and this task's old copy was set aside. Files that were not committed are only there: ${tree.setAside}`);
     const safe = await safeGitArgs(tree.path);
-    return { repoPath, work: { home, repo: repoPath, worktree: tree.path, branch: tree.branch, base: await baseRef(repoPath, safe), test: repo.test_command ?? null, safe, signal } };
+    // The project's tests have an agent's work in them: they push no more than the agent could.
+    const env = guardEnv({ hooks: ensureGuardHooks(home), branch: tree.branch, origin: await originUrl(repoPath), runnerPushes: true });
+    return { repoPath, work: { home, repo: repoPath, worktree: tree.path, branch: tree.branch, base: await baseRef(repoPath, safe), test: repo.test_command ?? null, safe, env, signal } };
   }
 
   /** The hook of the run checked it, and nothing changed since; or else the runner checks it now. */

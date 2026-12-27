@@ -30,6 +30,11 @@ test('what was checked is said: the commit, the base, and whether there were tes
   await assert.rejects(checkWork({ ...w.work, test: 'echo "2 failed"; exit 1' }), (e: Error) => e instanceof Refused && /2 failed/.test(e.message));
 });
 
+test('the tests get what they are given for their environment', async () => {
+  const w = world();
+  await checkWork({ ...w.work, test: 'test "$PLANDESK_HOOKS" = /h', env: { PLANDESK_HOOKS: '/h' } });
+});
+
 test('a stop ends the tests and what they started', async () => {
   const w = world();
   const pid = join(w.home, 'pid');

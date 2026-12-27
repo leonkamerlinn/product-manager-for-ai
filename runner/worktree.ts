@@ -108,6 +108,21 @@ export async function originUrl(repoPath: string): Promise<string | null> {
   return (await tryGit(repoPath, ['remote', 'get-url', '--push', 'origin']))?.trim() || null;
 }
 
+/** The setting that would send git's words to another place than the address it is given; null when there is none. */
+export async function sentElsewhere(cwd: string, address: string): Promise<string | null> {
+  const settings = await git(cwd, ['config', '-z', '--get-regexp', '^(url|remote)\\.']).catch((e: Error) => {
+    // Nothing of the kind is set.
+    if (/it ended with 1$/.test(e.message)) return '';
+    throw e;
+  });
+  for (const setting of settings.split('\0').filter(Boolean)) {
+    const cut = setting.indexOf('\n');
+    const [name, value] = cut < 0 ? [setting, ''] : [setting.slice(0, cut), setting.slice(cut + 1)];
+    if (/^url\..*\.(?:insteadof|pushinsteadof)$/is.test(name) ? address.startsWith(value) : name.startsWith(`remote.${address}.`)) return name;
+  }
+  return null;
+}
+
 /** Where the repository's remote `origin` is fetched from; null when it has no `origin`. */
 export async function fetchUrl(repoPath: string): Promise<string | null> {
   return (await tryGit(repoPath, ['remote', 'get-url', 'origin'])) || null;
@@ -248,7 +263,9 @@ export async function ensureWorktree(req: WorktreeRequest): Promise<{ path: stri
   const { home, repoPath, taskId } = req;
   const path = worktreePath(home, req.project, taskId);
   return withRepoLock(home, repoPath, async () => {
-    const fetch = fetchOnce(repoPath);
+    // With no agent to follow, nothing that the repository names is run.
+    const safe = req.onlyWithWork ? await safeGitArgs(repoPath) : [];
+    const fetch = fetchOnce(repoPath, safe);
     const noted = notedBranch(path);
     const setAside = await settle({ home, project: req.project, repoPath, copy: path }, fetch);
     if (setAside && req.hasWork) {
@@ -256,7 +273,7 @@ export async function ensureWorktree(req: WorktreeRequest): Promise<{ path: stri
       if (!work || !(await hasBranch(repoPath, work))) throw new WorkGone(setAside);
     }
     // Forget worktrees whose folders are gone, or git refuses to make them again.
-    await git(repoPath, ['worktree', 'prune']);
+    await git(repoPath, [...safe, 'worktree', 'prune']);
     const trees = await worktrees(repoPath);
     const mine = existsSync(path) ? trees.find((t) => t.path === real(path)) : undefined;
     if (mine) {
@@ -279,12 +296,12 @@ export async function ensureWorktree(req: WorktreeRequest): Promise<{ path: stri
     await fetch();
 
     const onExisting = async (branch: string) => {
-      await git(repoPath, ['worktree', 'add', '--quiet', path, branch]);
+      await git(repoPath, [...safe, 'worktree', 'add', '--quiet', path, branch]);
       writeFileSync(branchNote(path), `${branch}\n`);
       return { path, branch, created: true, setAside };
     };
     const onNew = async (branch: string, from: string) => {
-      await git(repoPath, ['worktree', 'add', '--quiet', '--no-track', '-b', branch, path, from]);
+      await git(repoPath, [...safe, 'worktree', 'add', '--quiet', '--no-track', '-b', branch, path, from]);
       writeFileSync(branchNote(path), `${branch}\n`);
       return { path, branch, created: true, setAside };
     };

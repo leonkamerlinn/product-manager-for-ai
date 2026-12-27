@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { gitSnapshot, type GitView } from '../../../../runner/gitView.ts';
 import { safeGitArgs } from '../../../../runner/safeGit.ts';
-import { baseRef, deliveryOf, nameOnGitHub, originUrl, worktrees } from '../../../../runner/worktree.ts';
+import { baseRef, deliveryOf, nameOnGitHub, originUrl, sentElsewhere, worktrees } from '../../../../runner/worktree.ts';
 import type { Branch, Branches, Delivery, Pair, Place, PullRequest, Where } from '../shared/bridge.ts';
 import { isOwn } from '../shared/place.ts';
 import { files } from './files.ts';
@@ -84,20 +84,6 @@ export function ownersGit(o: { gh?: string }): OwnersGit {
   /** `owner/name` on GitHub. */
   async function onGitHub(folder: Folder): Promise<string | null> {
     return nameOnGitHub((await git(folder.repo, 'remote', 'get-url', 'origin').catch(() => '')).trim());
-  }
-
-  /** An address is used as it is only when no rule rewrites it and no remote has it for its name. */
-  async function sentElsewhere(path: string, address: string): Promise<string | null> {
-    const settings = await git(path, 'config', '-z', '--get-regexp', '^(url|remote)\\.').catch((e: { code?: unknown }) => {
-      if (e.code === 1) return '';
-      throw e;
-    });
-    for (const setting of settings.split('\0').filter(Boolean)) {
-      const cut = setting.indexOf('\n');
-      const [name, value] = cut < 0 ? [setting, ''] : [setting.slice(0, cut), setting.slice(cut + 1)];
-      if (/^url\..*\.(?:insteadof|pushinsteadof)$/is.test(name) ? address.startsWith(value) : name.startsWith(`remote.${address}.`)) return name;
-    }
-    return null;
   }
 
   // gh runs git where it is started: it is started outside the copy, and told what it needs.

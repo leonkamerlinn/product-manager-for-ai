@@ -54,6 +54,14 @@ test("without the gate's marker the runner runs the tests, and what fails goes b
   assert.deepEqual(w.problems(), []);
 });
 
+test('tests that the runner starts itself cannot push the project anywhere either', async (t) => {
+  const w = await world(t, { github: true, spec: { ignoreSettings: true }, repo: { test_command: 'if git push origin HEAD:main 2> said.txt; then exit 1; fi; grep -q "The runner pushes" said.txt; ok=$?; rm said.txt; exit $ok' } });
+  await w.make().start();
+  const id = await toBuild(w, 'Pushes in its tests');
+  const d = await inReview(w, id);
+  assert.deepEqual([d.hand_ins.length, d.hand_ins[0].tests], [1, 'passed']);
+});
+
 test('commits made after the hand-in are checked and delivered too', async (t) => {
   const w = await world(t, { github: true, spec: { commitsLate: true }, repo: { test_command: 'test -f README.md' } });
   await w.make().start();

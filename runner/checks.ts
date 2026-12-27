@@ -28,6 +28,8 @@ export interface WorkToCheck {
   testTimeout?: number;
   /** What goes between `git` and its command, for a git outside the agent's session (safeGit.ts). */
   safe?: string[];
+  /** Added to the environment of the tests: the guard on pushes, when the runner starts them (guard.ts). */
+  env?: Record<string, string>;
   /** Ends the tests. */
   signal?: AbortSignal;
   /** More to do after a rebase, in the words of the advice. */
@@ -55,11 +57,12 @@ function tail(output: string): string {
 }
 
 /** Runs the repository's tests in the worktree. Throws `Refused` when they fail or take too long. */
-export function runTests(command: string, cwd: string, limitS: number, signal?: AbortSignal): Promise<void> {
+export function runTests(command: string, cwd: string, limitS: number, o: { signal?: AbortSignal; env?: Record<string, string> } = {}): Promise<void> {
+  const { signal } = o;
   return new Promise((done, fail) => {
     const stopped = () => new Error(`The tests (${command}) were stopped.`);
     if (signal?.aborted) return fail(stopped());
-    const child = spawn('sh', ['-c', command], { cwd, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    const child = spawn('sh', ['-c', command], { cwd, stdio: ['ignore', 'pipe', 'pipe'], detached: true, env: { ...process.env, ...o.env } });
     let output = '';
     const keep = (chunk: Buffer) => {
       output = (output + chunk.toString('utf8')).slice(-64 * 1024);
@@ -146,7 +149,7 @@ export async function checkWork(o: WorkToCheck): Promise<Checked> {
 
   // 3. The tests pass, on what is said to be checked.
   const head = await git(tree, ['rev-parse', 'HEAD']);
-  if (o.test) await runTests(o.test, tree, o.testTimeout ?? TEST_TIMEOUT_S, o.signal);
+  if (o.test) await runTests(o.test, tree, o.testTimeout ?? TEST_TIMEOUT_S, o);
   return { head, baseHead, tests: o.test ? 'passed' : 'none' };
 }
 

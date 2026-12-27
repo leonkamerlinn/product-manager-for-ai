@@ -115,6 +115,36 @@ test('a push that breaks off says why', async () => {
   await assert.rejects(w.push(w.head), (e: Error) => !(e instanceof Refused) && !(e instanceof Never));
 });
 
+test('it goes to the address that was looked at, and to that one only', async () => {
+  const w = await world();
+  // Two places to push to: which of them is the project's?
+  sh(w.repo, 'config', '--add', 'remote.origin.pushurl', `git@github.com:${NAME}.git`);
+  sh(w.repo, 'config', '--add', 'remote.origin.pushurl', '/tmp/elsewhere.git');
+  await assert.rejects(w.push(w.head), Never);
+  sh(w.repo, 'config', '--unset-all', 'remote.origin.pushurl');
+  // A setting that sends the address somewhere else.
+  const other = join(tmp('other'), 'x.git');
+  sh(w.repo, 'init', '-q', '--bare', other);
+  sh(w.repo, 'config', `url.${other}.insteadOf`, `git@github.com:${NAME}.git`);
+  await assert.rejects(w.push(w.head), Never);
+  sh(w.repo, 'config', '--unset', `url.${other}.insteadOf`);
+  sh(w.repo, 'config', `remote.git@github.com:${NAME}.git.pushurl`, other);
+  await assert.rejects(w.push(w.head), Never);
+  assert.equal(sh(other, 'for-each-ref'), '');
+  assert.equal(w.there(), '');
+});
+
+test('tags and submodules are not pushed along, whatever the settings say', async () => {
+  const w = await world();
+  sh(w.repo, 'config', 'push.followTags', 'true');
+  sh(w.repo, 'config', 'push.recurseSubmodules', 'only');
+  sh(w.tree, 'tag', '-a', 'v9', '-m', 'v9');
+  await w.push(w.head);
+  assert.equal(w.there(), w.head);
+  assert.equal(sh(w.remote, 'tag'), '');
+  assert.equal(sh(w.repo, 'rev-parse', `refs/remotes/origin/${BRANCH}`), w.head, 'what is there now is known here');
+});
+
 // ---------- up to date ----------
 test('up to date and checked already: nothing is done again', async () => {
   const w = await world();

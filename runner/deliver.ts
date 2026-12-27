@@ -8,7 +8,7 @@ import { resolve } from 'node:path';
 import type { HandIn, HandInMark } from '../server/domain/types.ts';
 import { AGAIN, contains, fetchBase, inOrder, Refused, runTests, TEST_TIMEOUT_S, type WorkToCheck } from './checks.ts';
 import { run } from './github.ts';
-import { fetchUrl, git, nameOnGitHub, originUrl } from './worktree.ts';
+import { fetchUrl, git, nameOnGitHub, sentElsewhere } from './worktree.ts';
 
 /** The branch and the default branch changed the same lines: somebody has to decide. */
 export class Conflict extends Error {}
@@ -40,7 +40,7 @@ export async function bringUpToDate(o: WorkToCheck & { checked: string | null })
     try {
       await git(tree, [...safe, '-c', 'rerere.enabled=false', '-c', 'rebase.autoStash=false', '-c', 'rebase.updateRefs=false', 'rebase', '--quiet', baseHead], { timeoutMs: PUSH_MS });
     } catch (e) {
-      const files = (await git(tree, ['diff', '--name-only', '--diff-filter=U']).catch(() => '')).split('\n').filter(Boolean);
+      const files = (await git(tree, [...safe, 'diff', '--no-ext-diff', '--name-only', '--diff-filter=U']).catch(() => '')).split('\n').filter(Boolean);
       await takeBack(tree, safe);
       if (!files.length) throw e;
       const shown = files.slice(0, 20).map((f) => `  ${f}`);
@@ -50,7 +50,7 @@ export async function bringUpToDate(o: WorkToCheck & { checked: string | null })
   }
   const commit = await git(tree, ['rev-parse', 'HEAD']);
   if (commit === o.checked) return { commit, rebased: false, tests: null };
-  if (o.test) await runTests(o.test, tree, o.testTimeout ?? TEST_TIMEOUT_S, o.signal);
+  if (o.test) await runTests(o.test, tree, o.testTimeout ?? TEST_TIMEOUT_S, o);
   return { commit, rebased: o.checked !== null, tests: o.test ? 'passed' : 'none' };
 }
 
@@ -74,10 +74,16 @@ export async function hasCommits(o: Pick<Push, 'repo' | 'base' | 'commit' | 'saf
 
 /** `owner/name` on GitHub, where the project is fetched from and pushed to. */
 async function onGitHub(repo: string): Promise<{ name: string; address: string }> {
-  const [from, address] = [await fetchUrl(repo), await originUrl(repo)];
+  const from = await fetchUrl(repo);
   const name = from && nameOnGitHub(from);
+  const all = (await git(repo, ['remote', 'get-url', '--push', '--all', 'origin']).catch(() => '')).split('\n').filter(Boolean);
+  if (all.length > 1) throw new Never('The remote of the project pushes to more than one place, so nothing was pushed. Push the branch yourself.');
+  const [address] = all;
   if (!name || !address) throw new Never('The remote of the project is not on GitHub, so nothing was pushed.');
   if (nameOnGitHub(address)?.toLowerCase() !== name.toLowerCase()) throw new Never(`The project is ${name} on GitHub, and its remote pushes to ${nameOnGitHub(address) ?? 'another place'}. Push the branch yourself.`);
+  // It is used as an address from here on: no rule may lead that elsewhere.
+  const rule = await sentElsewhere(repo, address);
+  if (rule) throw new Never(`The repository's git settings send ${name} to another address (${rule}). Remove the setting, or push the branch yourself.`);
   return { name, address };
 }
 
@@ -100,7 +106,9 @@ export async function pushWork(o: Push): Promise<void> {
       throw new Refused(`On GitHub the branch ${branch} has commits that were never on it here (the newest is ${there.slice(0, 7)}). Nothing was pushed. Bring them in (git fetch origin, then git rebase origin/${branch}), run the tests, ${AGAIN}.`);
     }
   }
-  await go(['push', '--quiet', '--no-signed', '--receive-pack=git-receive-pack', `--force-with-lease=${ref}:${there ?? ''}`, 'origin', `${commit}:${ref}`]);
+  await go(['push', '--quiet', '--no-signed', '--no-follow-tags', '--recurse-submodules=no', '--receive-pack=git-receive-pack', `--force-with-lease=${ref}:${there ?? ''}`, address, `${commit}:${ref}`]);
+  // What git itself writes down when it pushes to a remote by its name.
+  await git(repo, [...safe, 'update-ref', `refs/remotes/origin/${branch}`, commit]);
 }
 
 // ---------- the pull request ----------
