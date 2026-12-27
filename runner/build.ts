@@ -100,8 +100,10 @@ function commitText(summary: string, folders: string[]): string {
 }
 
 /** Commits what was left in the copy. Gives the branch's newest commit. */
-async function commit(tree: string, message: string, safe: string[]): Promise<string> {
-  await git(tree, [...safe, 'add', '--all']);
+export async function commitAll(tree: string, message: string, safe: string[]): Promise<string> {
+  // `git add` would look into the repositories that are on record in this one, with their own settings (safeGit.ts).
+  const inside = (await git(tree, [...safe, 'ls-files', '-z', '--stage'])).split('\0').filter((line) => line.startsWith('160000 ')).map((line) => line.slice(line.indexOf('\t') + 1));
+  await git(tree, [...safe, 'add', '--all', '--', ':/', ...inside.map((path) => `:(top,exclude,literal)${path}`)]);
   if (await git(tree, [...safe, 'diff', '--cached', '--name-only'])) await git(tree, [...safe, 'commit', '--quiet', '--no-verify', '-m', message]);
   return git(tree, ['rev-parse', 'HEAD']);
 }
@@ -180,7 +182,7 @@ async function cameOf(raw: unknown, item: RunnerItem, copy: Copy, touched: strin
   const repositories = await inner(copy.path, safe);
   if (repositories.length) return { result: 'stuck', reason: `Antigravity left a repository of its own in the project: ${some(repositories)}. What is in it would not come along.` };
   const summary = answer.summary || item.title;
-  const head = await commit(copy.path, commitText(summary, [copy.path, copy.repo]), safe);
+  const head = await commitAll(copy.path, commitText(summary, [copy.path, copy.repo]), safe);
   if (!(await hasChanged(item, { ...copy, commit: head, safe }))) throw new Error('Antigravity said that it was done, and changed nothing.');
   return { result: 'done', summary, test_steps: answer.steps, branch: copy.branch, commit: head };
 }
@@ -210,6 +212,7 @@ export async function runBuild(deps: BuildDeps, run: StepRun): Promise<RunOutcom
     if (copy.not) return { ...none, built: { result: 'stuck', reason: copy.not } };
     prompt = told.prompt;
     gitFolder = await git(copy.path, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+    keep(copy.path, CLOSED);
     await layOut(folder, { test: deps.config.repos[item.project].test_command, pictures: told.pictures, picture: deps.picture });
   } catch (e) {
     rmSync(folder, { recursive: true, force: true });
@@ -218,7 +221,6 @@ export async function runBuild(deps: BuildDeps, run: StepRun): Promise<RunOutcom
     return { ...none, failure: `The build could not be begun: ${(e as Error).message}` };
   }
 
-  const kept = keep(copy.path, CLOSED);
   const watch = deps.watch?.({ runId: basename(logPath, '.jsonl') });
   watch?.started({ worktree: copy.path, branch: copy.branch, base: copy.base });
   const { end, tooLong } = await untilOver(
@@ -250,7 +252,7 @@ export async function runBuild(deps: BuildDeps, run: StepRun): Promise<RunOutcom
   try {
     rmSync(folder, { recursive: true, force: true });
     // Before any git, which the file .git leads, and before Claude comes here.
-    const touched = putBack(kept);
+    const touched = putBack(copy.path);
     if (touched.some((path) => path === '.git' || path.startsWith('.git/'))) throw new Error("Antigravity changed the copy's own .git file, which says where the repository is. It was put back.");
     if (!done.failure) done.built = await cameOf(end.facts.structured, item, copy, touched);
   } catch (e) {

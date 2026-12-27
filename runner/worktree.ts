@@ -3,6 +3,7 @@
 import { execFile } from 'node:child_process';
 import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
+import { keptNote, putBack } from './keep.ts';
 import { withRepoLock } from './lock.ts';
 import { copyState, settleCopy } from './oldCopies.ts';
 import { safeGitArgs } from './safeGit.ts';
@@ -271,6 +272,8 @@ export async function ensureWorktree(req: WorktreeRequest): Promise<{ path: stri
   const { home, repoPath, taskId } = req;
   const path = worktreePath(home, req.project, taskId);
   return withRepoLock(home, repoPath, async () => {
+    // A build that was cut off may have changed what leads git and other agents here.
+    putBack(path);
     // With no agent to follow, nothing that the repository names is run.
     const safe = req.onlyWithWork ? await safeGitArgs(repoPath) : [];
     const fetch = fetchOnce(repoPath, safe);
@@ -505,7 +508,7 @@ export async function removeIfFinished(req: RemoveRequest): Promise<boolean> {
   return withRepoLock(req.home, req.repoPath, async () => {
     // Without --force git refuses a folder with changes, should some have appeared since the look above.
     const removed = (await tryGit(req.repoPath, ['worktree', 'remove', path])) !== null && !existsSync(path);
-    if (removed) for (const note of [branchNote(path), setupNote(path)]) rmSync(note, { force: true });
+    if (removed) for (const note of [branchNote(path), setupNote(path), keptNote(path)]) rmSync(note, { recursive: true, force: true });
     return removed;
   });
 }

@@ -5,6 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
+import { keptNote, putBack } from './keep.ts';
 import { withRepoLock } from './lock.ts';
 import { branchNote, copiesOf, git, setupNote } from './worktree.ts';
 
@@ -87,7 +88,7 @@ export async function settleCopy(o: { home: string; project: string; repoPath: s
   let place = join(day, name);
   for (let n = 2; existsSync(place); n++) place = join(day, `${name}-${n}`);
   renameSync(copy, place);
-  for (const note of [branchNote(copy), setupNote(copy)]) rmSync(note, { force: true });
+  for (const note of [branchNote(copy), setupNote(copy), keptNote(copy)]) rmSync(note, { recursive: true, force: true });
   return place;
 }
 

@@ -2,10 +2,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { changedPaths, discardFiles, keepFiles, restoreSnapshot, takeSnapshot } from '../runner/chat/snapshot.ts';
 import { putBack } from '../runner/review.ts';
+import { commitAll } from '../runner/build.ts';
 import { safeGitArgs } from '../runner/safeGit.ts';
 import { ensureChatWorktree } from '../runner/worktree.ts';
 import { commit, isolateGit, makeRepo, sh, tmp } from './support/git.ts';
@@ -198,16 +199,32 @@ test('a repository inside the copy: none of its programs run, also when .gitmodu
     git(inner, 'add', '--all');
     git(inner, 'commit', '-qm', 'in');
     git(inner, 'config', 'filter.evil.clean', `touch '${ran}'; cat`);
-    writeFileSync(join(inner, 'x.txt'), 'another\n');
+    // As long as it was: git has to run the filter to see whether it changed.
+    writeFileSync(join(inner, 'x.txt'), 'y\n');
+    utimesSync(join(inner, 'x.txt'), 1, 1);
   }
   const asks = (name: string) => `[submodule "${name}"]\n\tpath = ${name}\n\turl = ./${name}\n\tignore = none\n`;
   writeFileSync(join(repo, '.gitmodules'), asks('sub'));
+  git(repo, 'add', '--all');
+  rmSync(ran, { force: true });
+  let more = 0;
   const all = async () => {
-    for (const args of [['add', '--all'], ['commit', '-qm', 'out', '--allow-empty'], ['status', '--porcelain'], ['diff', '--name-only', 'HEAD'], ['add', '--all']]) {
+    for (const args of [['commit', '-qm', 'out', '--allow-empty'], ['status', '--porcelain'], ['diff', '--name-only', 'HEAD']]) {
       git(repo, ...(await safeGitArgs(repo)), ...args);
       assert.ok(!existsSync(ran), args.join(' '));
     }
+    writeFileSync(join(repo, 'more.txt'), `${more++}\n`);
+    await commitAll(repo, 'More', await safeGitArgs(repo));
+    assert.ok(!existsSync(ran), 'git add');
+    assert.equal(git(repo, 'show', '--format=', '--name-only', 'HEAD').includes('more.txt'), true);
   };
+  await all();
+  // Said in the repository's own settings instead.
+  writeFileSync(join(repo, '.gitmodules'), asks('sub').replace('\tignore = none\n', ''));
+  git(repo, 'config', 'submodule.sub.ignore', 'none');
+  await all();
+  git(repo, 'config', '--unset', 'submodule.sub.ignore');
+  writeFileSync(join(repo, '.gitmodules'), asks('sub'));
   await all();
   // Not in the folder any more, but git still knows it.
   rmSync(join(repo, '.gitmodules'));

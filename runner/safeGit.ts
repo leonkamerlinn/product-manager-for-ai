@@ -42,8 +42,8 @@ function named(cwd: string): Promise<Setting[]> {
 }
 
 /**
- * The repositories inside this one that `.gitmodules` asks git to look into: that is stronger than
- * `diff.ignoreSubmodules`. The file as it is in the folder, and as git knows it.
+ * The repositories inside this one that git is asked to look into: that is stronger than
+ * `diff.ignoreSubmodules`. By its settings, or by `.gitmodules`, as it is in the folder and as git knows it.
  */
 async function lookedInto(cwd: string): Promise<string[]> {
   const env = { ...process.env, LC_ALL: 'C', GIT_NO_LAZY_FETCH: '1' };
@@ -58,12 +58,13 @@ async function lookedInto(cwd: string): Promise<string[]> {
   const say = (...args: string[]) => new Promise<string | null>((done) => execFile('git', ['-c', 'core.fsmonitor=false', ...args], { cwd, timeout: 30_000, env }, (error, stdout) => done(error ? null : stdout.trimEnd())));
   const [top, known] = await Promise.all([say('rev-parse', '--show-toplevel'), say('rev-parse', '--verify', '--quiet', ':.gitmodules')]);
   const file = top && join(top, '.gitmodules');
-  const lists = await Promise.all([file && existsSync(file) ? ask('--file', file) : [], known ? ask('--blob', known) : []]);
+  const lists = await Promise.all([ask(), file && existsSync(file) ? ask('--file', file) : [], known ? ask('--blob', known) : []]);
   return [...new Set(lists.flat())];
 }
 
 /**
- * What goes between `git` and its command, in a folder an agent works in. `cwd` must be the folder
+ * What goes between `git` and its command, in a folder an agent works in. Not for `git add`: that
+ * looks into the repositories inside this one all the same, so they have to be left out by name. `cwd` must be the folder
  * the command works on: settings may be in force in one copy of a repository only. Fails when the
  * repository names a program in a way that cannot be switched off.
  */
@@ -73,7 +74,7 @@ export async function safeGitArgs(cwd: string): Promise<string[]> {
   args.push('gc.auto=0', 'maintenance.auto=false', 'submodule.recurse=false', 'diff.ignoreSubmodules=dirty', 'status.submoduleSummary=false', 'protocol.ext.allow=never');
   const [all, inner] = await Promise.all([named(cwd), lookedInto(cwd)]);
   for (const name of inner) {
-    if (/[=\n]/.test(name)) throw new Error(`The repository's .gitmodules has a name that cannot be switched off from outside (${name}), and git would look into that repository with its own settings.`);
+    if (/[=\n]/.test(name)) throw new Error(`The repository's settings or its .gitmodules have a name that cannot be switched off from outside (${name}), and git would look into that repository with its own settings.`);
     args.push(`${name}=dirty`);
   }
   const theirs = (s: Setting) => s.scope === 'global' || s.scope === 'system';
