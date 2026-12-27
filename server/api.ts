@@ -220,6 +220,11 @@ export function apiRouter(domain: Domain, helper: HelperRunner, problems: Proble
     res.json({ review: domain.setReview(id(req), req.body) });
   });
 
+  /** Who builds the task: { builder: 'claude' | 'antigravity' | null, model }. Null: as the plan says. */
+  r.put('/tasks/:id/builder', (req, res) => {
+    res.json({ builder: domain.setBuilder(id(req), req.body) });
+  });
+
   r.post('/tasks/:id/runtime/retry', (req, res) => {
     res.json({ runtime: domain.retryRuntime(id(req)) });
   });

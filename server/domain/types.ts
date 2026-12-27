@@ -78,6 +78,22 @@ export interface ReviewChoice {
   on: boolean | null;
   profile: AgentProfile | null;
 }
+/** Who can build: Claude, under the account that runs the task, or Antigravity, where the owner has it on. */
+export const BUILDERS = ['claude', 'antigravity'] as const;
+export type Builder = (typeof BUILDERS)[number];
+/** What the owner said about who builds one task; null: as the plan says. `model` is Antigravity's. */
+export interface BuilderChoice {
+  builder: Builder | null;
+  model: string | null;
+}
+/** Who builds a task, and who says so. */
+export interface Builds {
+  by: Builder;
+  model: string | null;
+  because: 'owner' | 'plan' | 'default';
+  /** The owner chose Antigravity, and the project's runner does not have it on. */
+  off: boolean;
+}
 export type HandInMark = 'reviewed' | 'not_reviewed' | 'not_independent';
 /** A build that an agent of a runner handed in, and how far it got. */
 export interface HandIn {
@@ -106,6 +122,8 @@ export interface HandIn {
   tests: 'passed' | 'none' | null;
   /** Why the runner refused it, or could not bring it up to date. */
   refusal: string | null;
+  /** Why the builder gave up: what it handed over is unfinished. */
+  stuck: string | null;
   /** What the reviewer said; null when there was no review. */
   review: Review | null;
   mark: HandInMark | null;
@@ -167,6 +185,8 @@ export interface RunnerInfo {
   can: string[];
   /** Its settings for the review; null when it cannot review. */
   review: Reviewer | null;
+  /** The owner lets Antigravity build, with these models (`model`: the one it takes by itself). Null: it is off. */
+  antigravity: { model: string | null; models: string[] } | null;
   last_seen_at: string;
   /** It said hello in the last 90 seconds and did not say it is stopping. */
   connected: boolean;
@@ -340,6 +360,8 @@ export interface QuestionWithAnswer extends Question {
 }
 
 export interface RevisionDetail extends Revision {
+  /** Who the plan suggests to build it. */
+  build_with: { builder: Builder; why: string } | null;
   questions: QuestionWithAnswer[];
 }
 
@@ -376,6 +398,9 @@ export interface TaskDetail {
   review: ReviewChoice;
   /** Who reviews it, by that and the runner's settings; null when no runner that can review serves the project. */
   reviewer: Reviewer | null;
+  /** What the owner said about who builds it, and who does by that. */
+  builder: BuilderChoice;
+  builds: Builds;
   /** What a runner last reported about the task; null when no runner ever ran it. */
   runtime: Runtime | null;
   /** Set when the user lets Claude mark the task done when it finishes; used_at once Claude did. */
@@ -451,7 +476,7 @@ export interface RunnerItem extends ActionItem {
    * The step is done when the task no longer has an item with this key.
    */
   key: string;
-  execution: ExecutionConfig;
+  execution: { agent_profile: AgentProfile | 'antigravity' | null; model: string | null; effort_level: EffortLevel | null };
   runtime: Runtime | null;
   deliver: Delivery;
   git: GitContext | null;

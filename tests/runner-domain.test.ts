@@ -90,6 +90,7 @@ test('hello registers the runner and its projects; it is connected for 90 second
     paused: false,
     can: [],
     review: null,
+    antigravity: null,
     last_seen_at: '2026-12-11T10:00:00.000Z',
     connected: true,
   });

@@ -1,6 +1,6 @@
 // The runner's calls to Plan desk. In local mode there is no token; in hosted mode `token`
 // gives the one to send (and renews it when needed).
-import type { Delivery, HandIn, HandInResult, Reviewer, RunnerInfo, RunnerItem, Runtime, RuntimeState, Status } from '../server/domain/types.ts';
+import type { Delivery, HandIn, HandInResult, Reviewer, RunnerInfo, RunnerItem, Runtime, RuntimeState, Status, TestStepInput } from '../server/domain/types.ts';
 
 export type { Delivery, HandIn, HandInResult, RunnerInfo, RunnerItem, Runtime, RuntimeState };
 
@@ -28,6 +28,8 @@ export interface HelloBody {
   /** `deliver`: it checks what is handed in, pushes it and opens the pull request. `review`: it reviews that too. An older Plan desk takes no notice. */
   can?: string[];
   review?: Reviewer;
+  /** The owner lets Antigravity build; null when not. */
+  antigravity?: { model: string | null; models: string[] } | null;
   /** The runner is going away on purpose: it counts as not connected at once. */
   stopping?: boolean;
   /** The runner's process has just started: what Plan desk still has as running under its id is not. */
@@ -53,6 +55,9 @@ export interface ProblemBody {
   context?: Record<string, string | number>;
 }
 
+/** What a build by an agent without Plan desk's tools came to. */
+export type Built = { result: 'done'; summary: string; test_steps: TestStepInput[]; branch: string; commit: string } | { result: 'stuck'; reason: string };
+
 export interface Queue {
   items: RunnerItem[];
   /** Where the tasks the runner has worktrees for stand. */
@@ -69,6 +74,12 @@ export interface RunnerClient {
   setRuntime(taskId: number, body: RuntimeBody): Promise<Runtime>;
   /** What became of a build that was handed in. */
   handInResult(taskId: number, handInId: number, body: HandInResult & { runner_id: string }): Promise<HandIn>;
+  /** An agent without Plan desk's tools begins on a step. `key` is the step's name as it is after that. */
+  beginBuild(taskId: number, body: { runner_id: string; key: string; branch: string; worktree_path: string }): Promise<{ key: string; prompt: string; pictures: string[] }>;
+  /** One of the user's pictures on the task. */
+  picture(taskId: number, name: string): Promise<Buffer>;
+  /** What came of that build. */
+  built(taskId: number, body: Built & { runner_id: string; key: string; session_id: string | null }): Promise<HandIn>;
   /** On the task's page, and in what its next agent reads. */
   addNote(taskId: number, text: string): Promise<void>;
   reportProblem(body: ProblemBody): Promise<void>;
@@ -131,6 +142,13 @@ export function createClient(opts: { server: string; token?: () => Promise<strin
     hello: async (body) => (await call<{ runner: RunnerInfo }>('PUT', '/runner/hello', body)).runner,
     setRuntime: async (taskId, body) => (await call<{ runtime: Runtime }>('PUT', `/runner/tasks/${taskId}/runtime`, body)).runtime,
     handInResult: async (taskId, handInId, body) => (await call<{ hand_in: HandIn }>('POST', `/runner/tasks/${taskId}/hand-ins/${handInId}`, body)).hand_in,
+    beginBuild: (taskId, body) => call('POST', `/runner/tasks/${taskId}/build`, body),
+    picture: async (taskId, name) => {
+      const res = await fetch(`${server}/runner/tasks/${taskId}/pictures/${encodeURIComponent(name)}`, { headers: await headers(), signal: AbortSignal.timeout(timeoutMs), redirect: 'manual' });
+      if (!res.ok) throw new ServerError(res.status, 'error', `Plan desk answered ${res.status} when it was asked for a picture of task #${taskId}.`);
+      return Buffer.from(await res.arrayBuffer());
+    },
+    built: async (taskId, body) => (await call<{ hand_in: HandIn }>('POST', `/runner/tasks/${taskId}/built`, body)).hand_in,
     addNote: async (taskId, text) => {
       await call<unknown>('POST', `/runner/tasks/${taskId}/notes`, { text });
     },

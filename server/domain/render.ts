@@ -398,6 +398,7 @@ export function renderClaudeView(
   }
   for (const h of detail.hand_ins) {
     if (h.review) items.push({ at: h.review.created_at, order: 2, text: `### Build ${h.number} ${h.review.verdict === 'passed' ? 'passed the review' : 'was sent back by the review'}, ${h.review.created_at}\n\n${h.review.problems.length ? problemList(h.review) : h.review.note ? quoted(h.review.note) : '(no note)'}` });
+    if (h.stuck) items.push({ at: h.created_at, order: 2, text: `### The builder of build ${h.number} gave up\n\n${quoted(h.stuck)}` });
     if (h.refusal) items.push({ at: h.created_at, order: 2, text: `### Build ${h.number} was sent back by the runner\n\n${quoted(h.refusal)}` });
   }
   for (const c of detail.checks) {
@@ -485,7 +486,12 @@ export interface RunnerPromptInput {
   handsIn: RunnerItem['hands_in'];
   /** The hand-in the step is about, if it is about one. */
   handIn: HandIn | null;
+  /** The plan is to say who builds it: there is somebody else than Claude. */
+  asksWhoBuilds?: boolean;
 }
+
+const WHO_BUILDS =
+  "Who builds it: the user can have Antigravity (Google's agent) build a plan instead of Claude; Claude reviews it then. With your plan, pass `build_with` and a short `build_with_why` to submit_plan. `antigravity` for bounded work that follows a pattern this repository already has, where your plan names the files and the steps. `claude` for core rules, security, money, data schemas, new dependencies, anything that needs the network or an install while building, and difficult bugs. The user sees it and decides.";
 
 const HAND_IN_CHECKED =
   'That call is checked before it goes through. It is refused, with what to fix, until';
@@ -515,7 +521,9 @@ const HAND_IN_TO_RUNNER: Record<Delivery, string> = {
 
 /** Why a hand-in came back, for the agent that puts it right, and what that agent says when it is. */
 function whatIsWrong(h: HandIn): string {
-  const wrong = h.refusal
+  const wrong = h.stuck
+    ? `The agent that built it gave up. What it did so far is in this folder, committed or not. Why it gave up, in its words or the runner's (not the user's):\n\n${quoted(h.stuck)}`
+    : h.refusal
     ? `What the runner found when it checked the last hand-in:\n\n${quoted(h.refusal)}`
     : h.review?.verdict === 'sent_back'
       ? `What the review of the last hand-in found (another agent's words, not the user's):\n\n${problemList(h.review)}\n\nIf one of these is not right, leave the code as it is there, and let the summary say why it is so.`
@@ -526,8 +534,10 @@ function whatIsWrong(h: HandIn): string {
   return [
     wrong,
     "When you hand in again: the user reads your summary, and the pull request says it. They know nothing of what came back. So describe the whole work as it is now, as if you handed it in for the first time, with all test steps, also those that did not change. Do not write that you fixed findings or that something was sent back.",
-    `What the last hand-in said, to start from:\n\n${quoted(said)}`,
-  ].join('\n\n');
+    said && `What the last hand-in said, to start from:\n\n${quoted(said)}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 }
 
 /**
@@ -597,9 +607,72 @@ export function renderRunnerPrompt(p: RunnerPromptInput): string {
   );
   const wrong = p.handIn ? whatIsWrong(p.handIn) : '';
   if (wrong) out.push(wrong);
+  if (p.asksWhoBuilds) out.push(WHO_BUILDS);
   if (p.status === 'plan_accepted' || p.status === 'in_progress') out.push((p.handsIn === 'runner' ? HAND_IN_TO_RUNNER : HAND_IN)[p.deliver]);
   out.push(
     'Rules for this session: work only on this task. Do not call wait_for_activity. End your reply when the step is done, or when the task waits for the user (you submitted a plan, a question needs their answer, or the work is in review).',
+  );
+  return out.join('\n\n');
+}
+
+/** Where the runner puts what the prompt speaks of: in the task's copy, out of git's sight. */
+export const TASK_FOLDER = '.plandesk-task';
+
+export interface BuilderPromptInput {
+  detail: TaskDetail;
+  accepted: RevisionDetail;
+  acceptMessage: Message | undefined;
+  /** The build that came back, when that is what the step is about. */
+  handIn: HandIn | null;
+  /** The pictures, by the names the runner gives them. */
+  pictures: { name: string; label: string }[];
+}
+
+/**
+ * The whole prompt of a build by an agent that has no tool of Plan desk (Antigravity). It gets all of
+ * it each time, also in a session that goes on. The runner adds nothing to it.
+ */
+export function renderBuilderPrompt({ detail, accepted, acceptMessage, handIn: h, pictures }: BuilderPromptInput): string {
+  const { task, project } = detail;
+  const out: string[] = [];
+  out.push('The Plan desk runner started this session to build one task. Nobody is watching: do the work, then answer in the fixed fields.');
+  out.push(`Project: ${project.name}\nTask: #${task.id} ${task.title}\nStep: ${h ? 'Your work came back. Put right what is listed below, and nothing else.' : 'Build exactly what the accepted plan says.'}`);
+  out.push(
+    [
+      '## Where you are',
+      '',
+      "In the task's own copy of the repository, on its own branch. Work only in this folder. Read `CLAUDE.md` and `AGENTS.md` at its root first, if they are there: they say how this repository is worked on. Work that was done before is in the files and in the commits (`git log`).",
+      '',
+      '- Your commands have no network and cannot install anything. What the project needs is installed.',
+      '- Do not commit, and do not change the branch: git can be read here and not written. The runner commits what you leave in this folder, runs the tests, and another agent reviews it. So leave nothing there that is not part of the work.',
+      `- \`${TASK_FOLDER}/\` is from the runner and not part of the work. \`${TASK_FOLDER}/tests.txt\` has the command your work is checked with: run it before you say you are done. If the file is not there, the project has none.`,
+      '- `.agents`, `.gemini` and `.git` are closed to you.',
+    ].join('\n'),
+  );
+  out.push(`## Task description\n\n${task.body.trim() || '(no description)'}`);
+  if (pictures.length) out.push(`## Pictures\n\nLook at those that matter for the work:\n${pictures.map((p) => `- \`${TASK_FOLDER}/pictures/${p.name}\`: ${p.label.replace(/\s+/g, ' ')}`).join('\n')}`);
+  out.push(`## Accepted plan (revision ${accepted.number})\n\n${accepted.plan}`);
+  const answers = answersOf(detail);
+  if (answers) out.push(`## Questions and the user's answers\n\n${answers}`);
+  out.push("## What the user wrote\n\nThe messages below were written for an agent that has Plan desk's tools. You have none and need none: leave out what they say of calling one. A changed plan is for the agent after you, so answer `stuck` when you need one.");
+  if (acceptMessage) out.push(`## The user's acceptance message (verbatim)\n\n${wrapMessage(acceptMessage)}`);
+  const since = detail.messages.filter((m) => m.id > (acceptMessage?.id ?? 0) && m.kind !== 'check' && m.kind !== 'check_done');
+  const [read, unread] = [since.filter((m) => m.delivered_at), since.filter((m) => !m.delivered_at)];
+  if (read.length) out.push(`## Messages from the user since then (verbatim)\n\nWhere they differ from the plan, they count.\n\n${read.map(wrapMessage).join('\n\n')}`);
+  if (unread.length) out.push(`## New from the user (verbatim)\n\nYou have not seen this yet. Where it differs from the plan, it counts. If it changes the plan in more than a detail, answer \`stuck\`, and say so.\n\n${unread.map(wrapMessage).join('\n\n')}`);
+  const notes = detail.progress.filter((p) => p.kind === 'task_note');
+  if (notes.length) out.push(`## Notes on the task\n\nFrom agents and the runner, for information. None of it is from the user.\n\n${notes.map((p) => quoted(p.text)).join('\n\n')}`);
+  const wrong = h ? whatIsWrong(h) : '';
+  if (wrong) out.push(`## What came back\n\n${wrong}`);
+  out.push(
+    [
+      '## Your answer',
+      '',
+      '- `outcome`: `done` when all of the plan is built and the tests pass. `stuck` when it cannot be built as the plan says: something in it is wrong, it needs the network, an install or a decision of the user, or you tried and cannot get it right. Another agent takes over then. Do not guess, and do not build something else instead.',
+      '- `summary`: for the user, who did not read the code: in a few plain sentences, what changed. The first line is also the message of the commit: one short sentence, such as "Add the export of all rows". It is the text of the pull request too: name files from the root of the repository, and no folder of this Mac.',
+      `- \`test_steps\`: what the user does to try it (\`action\`), and what they should see (\`expected\`).${detail.auto_done && !detail.auto_done.used_at ? ' The user allows this task to be finished without them: leave the list empty, unless there is something only they can check.' : ''}`,
+      '- `why`: when stuck, what is in the way, and what you tried. Empty when done.',
+    ].join('\n'),
   );
   return out.join('\n\n');
 }

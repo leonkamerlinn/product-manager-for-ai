@@ -48,6 +48,23 @@ export function runnerRouter(domain: Domain, problems: Problems): Router {
     res.json({ hand_in: domain.handInResult(id(req), Number(req.params.handIn), req.body) });
   });
 
+  /** A build by an agent that has no tool of Plan desk begins: what it is told. 409: the task waits for something else. */
+  r.post('/tasks/:id/build', (req, res) => {
+    res.json(domain.beginBuild(id(req), req.body));
+  });
+
+  /** What came of that build: it is handed in, or the agent gave up. */
+  r.post('/tasks/:id/built', (req, res) => {
+    res.json({ hand_in: domain.built(id(req), req.body) });
+  });
+
+  /** One of the user's pictures on the task. */
+  r.get('/tasks/:id/pictures/:name', (req, res) => {
+    const picture = domain.picturesOf(id(req)).find((p) => p.name === req.params.name);
+    if (!picture) throw new DomainError('not_found', 'The task has no such picture.');
+    res.sendFile(picture.path, { headers: { 'Content-Type': 'application/octet-stream', 'Content-Security-Policy': "default-src 'none'" } });
+  });
+
   /** What the owner and the task's next agent must know: where the files of an old copy are. */
   r.post('/tasks/:id/notes', (req, res) => {
     res.status(201).json({ note: domain.claudeAddNote(id(req), req.body?.text) });

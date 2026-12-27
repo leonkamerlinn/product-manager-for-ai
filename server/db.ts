@@ -348,6 +348,7 @@ CREATE TABLE IF NOT EXISTS hand_ins (
   base_sha TEXT,
   tests TEXT,
   refusal TEXT,
+  stuck TEXT,
   mark TEXT,
   mark_reason TEXT,
   late_told_at TEXT,
@@ -377,6 +378,20 @@ CREATE TABLE IF NOT EXISTS task_review (
   task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
   wanted INTEGER,
   profile TEXT
+);
+
+-- Who the owner wants to build one task, and with which model. No row: as the plan says.
+CREATE TABLE IF NOT EXISTS task_builder (
+  task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+  builder TEXT NOT NULL,
+  model TEXT
+);
+
+-- Who a plan suggests to build it, and why.
+CREATE TABLE IF NOT EXISTS plan_builders (
+  revision_id INTEGER PRIMARY KEY REFERENCES revisions(id) ON DELETE CASCADE,
+  builder TEXT NOT NULL,
+  why TEXT NOT NULL
 );
 
 -- The sessions of a task that are gone on in: of who builds it (work), and of the orchestrator that

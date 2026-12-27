@@ -4,7 +4,7 @@ import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 import {
   hashText,
   holdText,
@@ -15,6 +15,7 @@ import {
   renderPeek,
   renderMessage,
   renderReviewPrompt,
+  renderBuilderPrompt,
   renderRunnerPrompt,
   replyImageLabel,
   type MessageParts,
@@ -26,6 +27,9 @@ import type {
   AgentProfile,
   Answer,
   Attachment,
+  Builder,
+  BuilderChoice,
+  Builds,
   CheckAnswer,
   ClaudeView,
   Comment,
@@ -69,6 +73,7 @@ import type {
 import {
   AGENT_MODELS,
   AGENT_PROFILES,
+  BUILDERS,
   CHECK_KINDS,
   DELIVERIES,
   EFFORT_LEVELS,
@@ -248,6 +253,29 @@ const REVIEW_LATE_MS = 60 * 60_000;
 /** Who can review: an account of Claude's. */
 const REVIEWERS = ['claude', 'claude2'] as const satisfies readonly AgentProfile[];
 
+function requireText(value: string | undefined, field: string): string {
+  const v = (value ?? '').trim();
+  if (!v) throw new DomainError('invalid_input', `${field} must not be empty.`);
+  return v;
+}
+
+/** The name Antigravity has where an account of Claude's would stand. */
+const ANTIGRAVITY = 'antigravity';
+const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
+
+/** What a run of an agent without Plan desk's tools ended with, as its runner says it. */
+function normalizeBuilt(raw: unknown): { runner_id: string; key: string; session_id: string | null } & ({ result: 'done'; summary: string; steps: TestStepInput[]; git: GitInput } | { result: 'stuck'; reason: string }) {
+  const refuse = (message: string): never => {
+    throw new DomainError('invalid_input', message);
+  };
+  if (!isRecord(raw) || typeof raw.runner_id !== 'string' || typeof raw.key !== 'string') return refuse('A build gives runner_id, key and result.');
+  const run = { runner_id: raw.runner_id, key: raw.key, session_id: shortText(raw.session_id, 200) ? raw.session_id : null };
+  if (raw.result === 'stuck') return { ...run, result: 'stuck', reason: requireText(typeof raw.reason === 'string' ? raw.reason.slice(0, 8000) : '', 'The reason') };
+  if (raw.result !== 'done') return refuse('result must be done or stuck.');
+  const git = normalizeGit({ branch: raw.branch as string, commit_sha: raw.commit as string });
+  return { ...run, result: 'done', summary: requireText(typeof raw.summary === 'string' ? raw.summary.slice(0, 20_000) : '', 'Summary'), steps: hasSteps(raw.test_steps as TestStepInput[]) ? normalizeSteps(raw.test_steps as TestStepInput[]) : [], git };
+}
+
 type Run = { runner_id: string; item_key: string | null; agent_profile: string | null; session_id: string | null };
 
 /** A runner counts as connected for this long after its last hello. It says hello every 30 seconds. */
@@ -262,6 +290,7 @@ type StoredRunner = Omit<RunnerInfo, 'id' | 'last_seen_at' | 'connected'> & { st
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const shortText = (v: unknown, max: number): v is string => typeof v === 'string' && v.trim().length > 0 && v.length <= max && !CONTROL_RE.test(v);
+const isModel = (v: unknown): v is string => typeof v === 'string' && MODEL_RE.test(v);
 const wholeNumber = (v: unknown, min: number, max: number): v is number => Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
 
 /** A runner's hello: who it is, what it serves and how it is doing. */
@@ -304,6 +333,12 @@ export function normalizeHello(raw: unknown): { id: string; info: StoredRunner; 
       effort: oneOf(r.effort, EFFORT_LEVELS, 'Effort must be low, medium, high, xhigh or max.'),
     };
   }
+  let antigravity: StoredRunner['antigravity'] = null;
+  if (raw.antigravity !== undefined && raw.antigravity !== null) {
+    const a = raw.antigravity;
+    if (!isRecord(a) || (a.model !== null && !isModel(a.model)) || !Array.isArray(a.models) || a.models.length > 200 || !a.models.every(isModel)) return refuse('antigravity gives model and models.');
+    antigravity = { model: a.model as string | null, models: a.models as string[] };
+  }
   if (raw.stopping !== undefined && typeof raw.stopping !== 'boolean') refuse('stopping must be true or false.');
   if (raw.starting !== undefined && typeof raw.starting !== 'boolean') refuse('starting must be true or false.');
   return {
@@ -318,6 +353,7 @@ export function normalizeHello(raw: unknown): { id: string; info: StoredRunner; 
       paused: raw.paused as boolean,
       can: can as string[],
       review,
+      antigravity,
       stopping: raw.stopping === true,
     },
     // Not stored: it is said once, by the first hello of a runner's process.
@@ -492,10 +528,16 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     }));
   }
 
+  function buildWithOf(revisionId: number): RevisionDetail['build_with'] {
+    const row = one<{ builder: Builder; why: string }>('SELECT builder, why FROM plan_builders WHERE revision_id = ?', revisionId);
+    return row ? { ...row } : null;
+  }
+
   function revisionsOf(taskId: number): RevisionDetail[] {
     return all<Revision>('SELECT * FROM revisions WHERE task_id = ? ORDER BY number', taskId).map((r) => ({
       ...r,
       questions: questionsOf(r.id),
+      build_with: buildWithOf(r.id),
     }));
   }
 
@@ -575,6 +617,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
       execution: executionOf(id),
       review: reviewChoiceOf(id),
       reviewer: reviewerOf(id),
+      builder: builderChoiceOf(id),
+      builds: buildsOf(id),
       runtime: runtimeOf(id),
       hold: holdOf(task),
       blocks: all<{ id: number; title: string; status: Status }>(
@@ -794,12 +838,6 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     run('UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?', status, now(), task.id);
   }
 
-  function requireText(value: string | undefined, field: string): string {
-    const v = (value ?? '').trim();
-    if (!v) throw new DomainError('invalid_input', `${field} must not be empty.`);
-    return v;
-  }
-
   // ---------- projects ----------
   function registerProject(name: string): Project {
     const n = requireText(name, 'Project name');
@@ -993,6 +1031,41 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     });
     emit(task);
     return reviewChoiceOf(taskId);
+  }
+
+  // ---------- who builds ----------
+  function builderChoiceOf(taskId: number): BuilderChoice {
+    return { builder: null, model: null, ...one<BuilderChoice>('SELECT builder, model FROM task_builder WHERE task_id = ?', taskId) };
+  }
+
+  /** The owner's word, then the plan's, then Claude. The plan's counts only where Antigravity is on. */
+  function buildsOf(taskId: number): Builds {
+    const has = runnerOf(projectNameOfTask(taskId)!)?.antigravity ?? null;
+    const choice = builderChoiceOf(taskId);
+    const plan = one<{ builder: Builder }>("SELECT b.builder FROM plan_builders b JOIN revisions r ON r.id = b.revision_id WHERE r.task_id = ? AND r.state IN ('open', 'accepted') ORDER BY r.number DESC LIMIT 1", taskId)?.builder;
+    const says = has ? plan : undefined;
+    const by = choice.builder ?? says ?? 'claude';
+    return { by, model: by === ANTIGRAVITY ? (choice.model ?? has?.model ?? null) : null, because: choice.builder ? 'owner' : says ? 'plan' : 'default', off: by === ANTIGRAVITY && !has };
+  }
+
+  /** The owner's word on who builds one task. The whole of it: what is left out is as the plan says. */
+  function setBuilder(taskId: number, raw: unknown): BuilderChoice {
+    const task = getTask(taskId);
+    const { builder: named = null, model: wanted = null } = isRecord(raw) ? raw : {};
+    const builder = oneOf(named, BUILDERS, 'Built by must be claude or antigravity.');
+    if (wanted !== null && !isModel(wanted)) throw new DomainError('invalid_input', "The model must be one of Antigravity's, by its short name.");
+    tx(() => {
+      run('DELETE FROM task_builder WHERE task_id = ?', taskId);
+      if (builder) insert('INSERT INTO task_builder (task_id, builder, model) VALUES (?, ?, ?)', taskId, builder, builder === ANTIGRAVITY ? wanted : null);
+    });
+    emit(task);
+    return builderChoiceOf(taskId);
+  }
+
+  /** Is this step Antigravity's? It builds and puts right what it built; nothing of the orchestrator's. */
+  function isAntigravitys(taskId: number, key: string): boolean {
+    const builds = /^(?:start|build|fix):/.test(key) || (key.startsWith('msg:') && getTask(taskId).status === 'in_progress');
+    return builds && executionOf(taskId).agent_profile !== 'manual' && roleOf(taskId, key) === 'work' && buildsOf(taskId).by === ANTIGRAVITY;
   }
 
   /** The owner has it without a review that was wanted. What the orchestrator finished has a mark of its own. */
@@ -1966,7 +2039,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     return updated;
   }
 
-  function submitPlan(taskId: number, input: { plan: string; questions?: QuestionInput[]; changes?: string }): Revision {
+  function submitPlan(taskId: number, input: { plan: string; questions?: QuestionInput[]; changes?: string; buildWith?: Builder; buildWithWhy?: string }): Revision {
     const task = getTask(taskId);
     visibleToClaude(task);
     notClosed(task);
@@ -1991,6 +2064,9 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     if (prev > 0 && !changes) {
       throw new DomainError('invalid_input', `Describe what changed since revision ${prev} in \`changes\`.`);
     }
+    const builder = oneOf(input.buildWith, BUILDERS, 'build_with must be claude or antigravity.');
+    const why = input.buildWithWhy?.trim().slice(0, 1000) ?? '';
+    if (builder === ANTIGRAVITY && !why) throw new DomainError('invalid_input', 'Say in build_with_why why Antigravity should build it.');
     // Question numbers continue across revisions, so "Q3" always means one question.
     const firstIdx = lastQuestionNumber(taskId) + 1;
     const revision = tx(() => {
@@ -2014,6 +2090,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
           q.recommendation,
         ),
       );
+      if (builder) insert('INSERT INTO plan_builders (revision_id, builder, why) VALUES (?, ?, ?)', id, builder, why);
       handIns.replanned(taskId);
       setStatus(task, 'waiting_for_me');
       return one<Revision>('SELECT * FROM revisions WHERE id = ?', id)!;
@@ -2090,16 +2167,70 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     // One that is open is answered by another, whoever hands it in: nothing gets past the check. "Me by hand" ends them.
     const before = handIns.open(taskId);
     const by = buildingRun(taskId) ?? (before && { runner_id: null, agent_profile: null, session_id: null });
-    const deliver = before?.deliver ?? (by?.runner_id ? deliveryBy(by.runner_id, projectNameOfTask(taskId)!) : null);
     tx(() => {
       saveGit(taskId, g);
-      if (by) {
-        const accepted = one<{ id: number }>("SELECT id FROM revisions WHERE task_id = ? AND state = 'accepted' ORDER BY number DESC LIMIT 1", taskId);
-        handIns.create({ taskId, revisionId: accepted?.id ?? 0, deliver, builder: by.agent_profile, sessionId: by.session_id, branch: gitOf(taskId)?.branch ?? null, summary: text, steps });
-      } else inOwnersHands(task, text, steps, true);
+      if (by) handedIn(taskId, by, text, steps);
+      else inOwnersHands(task, text, steps, true);
     });
     emit(task);
     return getTask(taskId);
+  }
+
+  /** Keeps what a run handed in: it waits for the runner's check now. */
+  function handedIn(taskId: number, by: { runner_id: string | null; agent_profile: string | null; session_id: string | null }, summary: string, steps: TestStepInput[]): void {
+    const deliver = handIns.open(taskId)?.deliver ?? (by.runner_id ? deliveryBy(by.runner_id, projectNameOfTask(taskId)!) : null);
+    const accepted = one<{ id: number }>("SELECT id FROM revisions WHERE task_id = ? AND state = 'accepted' ORDER BY number DESC LIMIT 1", taskId);
+    handIns.create({ taskId, revisionId: accepted?.id ?? 0, deliver, builder: by.agent_profile, sessionId: by.session_id, branch: gitOf(taskId)?.branch ?? null, summary, steps });
+  }
+
+  // ---------- builds by an agent without Plan desk's tools ----------
+  /** The step that waits, when it is the one the runner names and Antigravity's to do. */
+  function antigravitysStep(taskId: number, runnerId: string, key: string): Task {
+    const task = getTask(taskId);
+    if (!runnerById(runnerId)) throw new DomainError('invalid_state', NO_HELLO);
+    if (stepOf(task)?.key !== key || !isAntigravitys(taskId, key)) throw new DomainError('invalid_state', `Task ${taskId} does not wait for that step any more.`);
+    return task;
+  }
+
+  /** The user's pictures, by the names their files have here. */
+  const picturesOf = (taskId: number) => claudeView(taskId).images.slice(0, 20).map((i) => ({ name: basename(i.path), label: i.label, path: i.path }));
+
+  function builderPrompt(taskId: number): string {
+    const detail = getTaskDetail(taskId);
+    const accepted = detail.revisions.filter((r) => r.state === 'accepted').at(-1)!;
+    const acceptMessage = detail.messages.filter((m) => m.kind === 'accept' && m.revision_id === accepted.id).at(-1);
+    const h = handIns.open(taskId);
+    return renderBuilderPrompt({ detail, accepted, acceptMessage, handIn: h?.next === 'fix' ? h : null, pictures: picturesOf(taskId) });
+  }
+
+  /**
+   * The runner starts such an agent: the task is being built from now on, and what the owner wrote is
+   * read. Gives the whole prompt, and the step's name as it is after that.
+   */
+  function beginBuild(taskId: number, raw: unknown): { key: string; prompt: string; pictures: string[] } {
+    const { runner_id, key, branch, worktree_path } = (isRecord(raw) ? raw : {}) as Record<string, string | undefined>;
+    antigravitysStep(taskId, String(runner_id), String(key));
+    const prompt = builderPrompt(taskId);
+    startImplementation(taskId, { branch, worktree_path });
+    return { key: stepOf(getTask(taskId))!.key, prompt, pictures: picturesOf(taskId).map((p) => p.name) };
+  }
+
+  /** What came of it. */
+  function built(taskId: number, raw: unknown): HandIn {
+    const r = normalizeBuilt(raw);
+    const task = antigravitysStep(taskId, r.runner_id, r.key);
+    const by = { runner_id: r.runner_id, agent_profile: ANTIGRAVITY, session_id: r.session_id };
+    tx(() => {
+      if (r.result === 'done') {
+        saveGit(taskId, r.git);
+        handedIn(taskId, by, r.summary, r.steps);
+      } else {
+        handedIn(taskId, by, '', []);
+        handIns.gaveUp(taskId, r.reason);
+      }
+    });
+    emit(task);
+    return handIns.open(taskId)!;
   }
 
   /** The run that works on the task now, when its runner delivers what is handed in. Also when that runner has gone quiet meanwhile: the work waits for it. */
@@ -2266,8 +2397,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
 
   function readRunner(row: RunnerRow): RunnerInfo {
     // `can` is not in what an older runner's last hello left here.
-    const { stopping, can = [], review = null, ...info } = JSON.parse(row.info) as StoredRunner;
-    return { id: row.id, ...info, can, review, last_seen_at: row.last_seen_at, connected: !stopping && clock() - Date.parse(row.last_seen_at) < RUNNER_QUIET_MS };
+    const { stopping, can = [], review = null, antigravity = null, ...info } = JSON.parse(row.info) as StoredRunner;
+    return { id: row.id, ...info, can, review, antigravity, last_seen_at: row.last_seen_at, connected: !stopping && clock() - Date.parse(row.last_seen_at) < RUNNER_QUIET_MS };
   }
 
   function runnerById(id: string): RunnerInfo | null {
@@ -2385,6 +2516,13 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
 
   /** The runtime as the next run of a step needs it: with the session that this step goes on in, and its account. */
   function runtimeFor(taskId: number, key: string): Runtime | null {
+    const runtime = sessionFor(taskId, key);
+    // Claude cannot go on in a session of Antigravity's, nor the other way round.
+    const foreign = !!runtime?.session_id && (runtime.agent_profile === ANTIGRAVITY) !== isAntigravitys(taskId, key);
+    return foreign ? { ...runtime!, agent_profile: null, session_id: null } : runtime;
+  }
+
+  function sessionFor(taskId: number, key: string): Runtime | null {
     const runtime = runtimeOf(taskId);
     const role = roleOf(taskId, key);
     // A task from before sessions were kept apart has only the one of its last run.
@@ -2394,12 +2532,16 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
   }
 
   /** Who runs a step: the task's own setting; for a review, and for what the orchestrator finishes, the reviewer; for a fix, whoever built it. */
-  function executionFor(taskId: number, key: string): ExecutionConfig {
+  function executionFor(taskId: number, key: string): RunnerItem['execution'] {
     const own = executionOf(taskId);
     if (own.agent_profile === 'manual') return own;
     const reviewer = reviewerOf(taskId);
     if (reviewer && (key.startsWith('review:') || roleOf(taskId, key) === 'finish')) return { agent_profile: reviewer.profile as AgentProfile | null, model: reviewer.model, effort_level: reviewer.effort };
-    if (key.startsWith('fix:') && !own.agent_profile) return { ...own, agent_profile: (handIns.open(taskId)?.builder ?? null) as AgentProfile | null };
+    if (isAntigravitys(taskId, key)) return { agent_profile: ANTIGRAVITY, model: buildsOf(taskId).model, effort_level: null };
+    if (key.startsWith('fix:') && !own.agent_profile) {
+      const builder = handIns.open(taskId)?.builder ?? null;
+      return { ...own, agent_profile: builder === ANTIGRAVITY ? null : (builder as AgentProfile | null) };
+    }
     return own;
   }
 
@@ -2508,7 +2650,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
   function isRunners(t: Task): boolean {
     const profile = executionOf(t.id).agent_profile;
     if (profile === 'manual') return false;
-    return (t.status === 'draft' && !!t.released) || profile !== null || !!one('SELECT 1 AS x FROM task_runtime WHERE task_id = ?', t.id);
+    return (t.status === 'draft' && !!t.released) || profile !== null || builderChoiceOf(t.id).builder === ANTIGRAVITY || !!one('SELECT 1 AS x FROM task_runtime WHERE task_id = ?', t.id);
   }
 
   /** What a session started by hand should work on. A connected runner's tasks are left to the runner. */
@@ -2553,7 +2695,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
         .filter(handIns.isUndelivered),
       hands_in: handsIn,
       hand_in: isHandInStep(key) ? handIns.open(t.id) : null,
-      prompt: isChore(key) ? '' : key.startsWith('review:') ? reviewPrompt(t.id) : renderRunnerPrompt({ project, taskId: t.id, title: t.title, status: t.status, nextStep: item.next_step, deliver, handsIn, handIn: isHandInStep(key) ? handIns.open(t.id) : null }),
+      prompt: isChore(key) ? '' : key.startsWith('review:') ? reviewPrompt(t.id) : isAntigravitys(t.id, key) ? builderPrompt(t.id) : renderRunnerPrompt({ project, taskId: t.id, title: t.title, status: t.status, nextStep: item.next_step, deliver, handsIn, handIn: isHandInStep(key) ? handIns.open(t.id) : null, asksWhoBuilds: (t.status === 'draft' || t.status === 'planning') && !!runnerOf(project)?.antigravity }),
     };
   }
 
@@ -2684,6 +2826,10 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     lateReviews,
     toldOfLate: handIns.toldOfLate,
     setReview,
+    setBuilder,
+    beginBuild,
+    built,
+    picturesOf,
     handInResult,
     runnerPrompt,
     setHold,

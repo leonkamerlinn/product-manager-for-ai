@@ -2,7 +2,7 @@
 // Whether the step got done is not decided here: Plan desk answers that (see loop.ts).
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import type { HandInResult } from '../server/domain/types.ts';
+import type { AgentModel, HandInResult } from '../server/domain/types.ts';
 import type { RunnerItem } from './client.ts';
 import { expandHome, type RunnerConfig } from './config.ts';
 import type { AgentDriver, RunEnd, RunningAgent, StreamFacts } from './drivers.ts';
@@ -179,7 +179,7 @@ export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> 
   if (h) {
     try {
       await asHandedIn();
-      done.result = done.failure ? null : verdictOf(end.facts.structured, { commit: h.commit_sha!, profile: run.profile, model: item.execution.model, effort: item.execution.effort_level });
+      done.result = done.failure ? null : verdictOf(end.facts.structured, { commit: h.commit_sha!, profile: run.profile, model: item.execution.model as AgentModel | null, effort: item.execution.effort_level });
     } catch (e) {
       done.failure = (e as Error).message;
     }

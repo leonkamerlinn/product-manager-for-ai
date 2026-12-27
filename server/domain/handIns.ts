@@ -13,7 +13,7 @@ interface Sql {
 }
 
 /** What became of a hand-in. `given`: the owner has it. The rest ended it, or sent it back. */
-type Outcome = 'sent_back' | 'refused' | 'conflict' | 'given' | 'message' | 'closed' | 'plan' | 'plan_of_orchestrator' | 'by_hand' | 'again';
+type Outcome = 'sent_back' | 'stuck' | 'refused' | 'conflict' | 'given' | 'message' | 'closed' | 'plan' | 'plan_of_orchestrator' | 'by_hand' | 'again';
 type Row = Omit<HandIn, 'by_orchestrator' | 'rebased' | 'test_steps' | 'review'> & { by_orchestrator: number; rebased: number; test_steps: string; outcome: Outcome | null };
 
 /** In a row: refusals before somebody else takes over, and conflicts. */
@@ -144,6 +144,11 @@ export function createHandIns({ one, all, run, insert }: Sql, now: () => string)
     );
   }
 
+  /** The builder gave up on the newest one: the orchestrator goes on from there. */
+  function gaveUp(taskId: number, reason: string): void {
+    set(newest(taskId)!.id, { next: 'finish', outcome: 'stuck', stuck: reason });
+  }
+
   /** Ends the hand-in that waits, whatever for, and says why. */
   function end(taskId: number, outcome: Outcome): void {
     const h = newest(taskId);
@@ -225,5 +230,5 @@ export function createHandIns({ one, all, run, insert }: Sql, now: () => string)
     return !!h && (h.undelivered !== null || h.next === 'verify' || h.next === 'deliver');
   }
 
-  return { list, open, newest: (taskId: number): HandIn | null => (newest(taskId) ? read(newest(taskId)!) : null), get: (id: number): HandIn | null => { const h = one<Row>('SELECT * FROM hand_ins WHERE id = ?', id); return h ? read(h) : null; }, set, create, end, interrupt, replanned, sendBack, reviewed, unreview, waitingForReview, toldOfLate, given, isFinishing, isUndelivered };
+  return { list, open, newest: (taskId: number): HandIn | null => (newest(taskId) ? read(newest(taskId)!) : null), get: (id: number): HandIn | null => { const h = one<Row>('SELECT * FROM hand_ins WHERE id = ?', id); return h ? read(h) : null; }, set, create, gaveUp, end, interrupt, replanned, sendBack, reviewed, unreview, waitingForReview, toldOfLate, given, isFinishing, isUndelivered };
 }

@@ -38,7 +38,7 @@ async function world() {
 const handIn = (more: Partial<HandIn> = {}): HandIn => ({
   id: 4, task_id: 7, number: 1, revision_id: 1, next: 'deliver', deliver: 'pr', by_orchestrator: false, builder: 'claude', session_id: null,
   summary: 'Adds the thing.', test_steps: [{ action: 'Open the page', expected: 'The thing is there' }, { action: 'Close it', expected: '' }],
-  branch: BRANCH, commit_sha: null, base_sha: null, tests: 'passed', refusal: null, review: null, mark: null, mark_reason: null, rebased: false, undelivered: null,
+  branch: BRANCH, commit_sha: null, base_sha: null, tests: 'passed', refusal: null, stuck: null, review: null, mark: null, mark_reason: null, rebased: false, undelivered: null,
   created_at: '2026-12-27T10:00:00.000Z', verified_at: null, ended_at: null, ...more,
 });
 

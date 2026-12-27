@@ -65,6 +65,9 @@ export function building(d: Domain, title = 'Add the export', plan = 'the plan',
   return t.id;
 }
 
+/** The newest hand-in. */
+export const last = (d: Domain, id: number): HandIn => d.getTaskDetail(id).hand_ins.at(-1)!;
+
 /** The runner reports that it runs the task's step now. */
 export function runs(d: Domain, id: number, more: Record<string, unknown> = {}) {
   const item = itemOf(d, id);
