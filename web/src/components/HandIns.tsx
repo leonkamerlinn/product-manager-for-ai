@@ -1,7 +1,7 @@
 // The builds a runner's agents handed in, on the task page: who built, who reviewed, what was sent back.
 import { useState } from 'react';
 import { api } from '../api.ts';
-import { reviewWord, rounds, timelineOf, type Row } from '../handIns.ts';
+import { earlierOf, reviewWord, rounds, timelineOf, type Row } from '../handIns.ts';
 import { useProjectInfo } from '../projects.ts';
 import { PrLink } from './Git.tsx';
 import { Markdown, when } from './Markdown.tsx';
@@ -83,18 +83,18 @@ export function HandIns({ detail: d }: { detail: TaskDetail }) {
   const runner = useProjectInfo(d.project.name)?.runner;
   if (!d.hand_ins.length) return null;
   const all = rounds(d.hand_ins);
-  const [now, before] = [all.at(-1)!, all.slice(0, -1).flat()];
-  const rows = (hand_ins: TaskDetail['hand_ins']) => timelineOf({ ...d, hand_ins }, !runner || runner.connected).map((row) => <Line key={row.key} row={row} detail={d} />);
+  const connected = !runner || runner.connected;
+  const line = (row: Row) => <Line key={row.key} row={row} detail={d} />;
   return (
     <section className="block">
       <h2>Building and review</h2>
-      {before.length > 0 && (
+      {all.length > 1 && (
         <details className="hand-ins-before">
           <summary>From earlier plans</summary>
-          <ul className="hand-ins">{rows(before).slice(0, -1)}</ul>
+          <ul className="hand-ins">{earlierOf(d, connected).map(line)}</ul>
         </details>
       )}
-      <ul className="hand-ins">{rows(now)}</ul>
+      <ul className="hand-ins">{timelineOf({ ...d, hand_ins: all.at(-1)! }, connected).map(line)}</ul>
     </section>
   );
 }

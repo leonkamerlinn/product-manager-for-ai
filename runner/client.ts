@@ -16,6 +16,9 @@ export class ServerError extends Error {
   }
 }
 
+/** Plan desk read what it was told and does not take it: the same again would get the same answer. */
+export const notTaken = (e: unknown): boolean => e instanceof ServerError && [400, 413, 422].includes(e.status);
+
 export interface HelloBody {
   id: string;
   host: string;

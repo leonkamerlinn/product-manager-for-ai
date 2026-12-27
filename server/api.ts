@@ -205,7 +205,6 @@ export function apiRouter(domain: Domain, helper: HelperRunner, problems: Proble
     res.json({ execution: domain.setExecution(id(req), req.body) });
   });
 
-  /** After the runner gave up on a task: let it try the step again. */
   /** "Try again", for finished work that could not be pushed or opened as a pull request. */
   r.post('/tasks/:id/deliver-again', (req, res) => {
     res.json({ hand_in: domain.deliverAgain(id(req)) });

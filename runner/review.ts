@@ -40,8 +40,8 @@ export function verdictOf(answer: unknown, by: By): HandInResult {
 }
 
 /**
- * The task's copy on its branch, at the commit that was handed in, with nothing changed. What was
- * there instead is kept under `ref`. False when it was so already.
+ * The task's copy on its branch, at the commit that was handed in, with nothing changed: after a
+ * review, and after the project's tests. What was there instead is kept under `ref`. False when it was so already.
  */
 export async function putBack(o: { worktree: string; branch: string; commit: string; ref: string }): Promise<boolean> {
   const { worktree: tree, branch, commit, ref } = o;
@@ -57,8 +57,8 @@ export async function putBack(o: { worktree: string; branch: string; commit: str
   if (tip !== commit && tip !== head) await run('update-ref', `${ref}-branch`, tip);
   // A rebase that was left open would be gone on with, on another commit.
   await run('rebase', '--quit').catch(() => {});
-  await run('symbolic-ref', '-m', 'Plan desk: after a review', 'HEAD', at);
-  await run('update-ref', '-m', 'Plan desk: after a review', at, commit);
+  await run('symbolic-ref', '-m', 'Plan desk: put back', 'HEAD', at);
+  await run('update-ref', '-m', 'Plan desk: put back', at, commit);
   await restoreSnapshot(tree, commit);
   return true;
 }

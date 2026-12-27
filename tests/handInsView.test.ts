@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import type { Domain } from '../server/domain/tasks.ts';
 import { statusInfo } from '../web/src/status.ts';
 import { buildChoices, claudeCould, suggestion } from '../web/src/builders.ts';
-import { partText, reviewValue, reviewWord, rounds, timelineOf, toReviewChoice } from '../web/src/handIns.ts';
+import { earlierOf, partText, reviewValue, reviewWord, rounds, timelineOf, toReviewChoice } from '../web/src/handIns.ts';
 import { accept, again, building, handIn, helloOf, keyOf, note, passes, PROBLEM, REVIEWS, RUNNER, runs, says, sendsBack, setup, SHA, verified } from './support/domain.ts';
 
 const PR = 'https://github.com/o/r/pull/7';
@@ -260,4 +260,29 @@ test('the owner took it from Antigravity, or it has a conflict: the fix is not c
     }
     assert.equal(lines(d, id).at(-1), 'Being fixed by | Claude | waits its turn', how);
   }
+});
+
+test('the builds of earlier plans keep all of their lines, and nothing to press', () => {
+  const { d, id } = build();
+  handIn(d, id);
+  verified(d, id);
+  passes(d, id);
+  says(d, id, { result: 'undelivered', reason: 'GitHub did not answer.' });
+  d.addComment(id, 'Another way, please.');
+  d.sendMessage(id, 'review_changes', d.previewMessage(id, 'review_changes').hash);
+  d.claudeGetTask(id);
+  d.submitPlan(id, { plan: 'new', changes: 'c' });
+  accept(d, id);
+  runs(d, id);
+  d.startImplementation(id, { branch: `pm/${id}`, worktree_path: `/w/${id}` });
+  handIn(d, id);
+  const was = () => earlierOf(d.getTaskDetail(id)).map((r) => [r.what, !!r.again]);
+  const all = [['Built by', false], ['Review 1', false], ['Not on GitHub', false]];
+  assert.deepEqual(was(), all, 'while the next one is checked');
+  verified(d, id, 2);
+  passes(d, id, 2);
+  delivered(d, id, 2);
+  assert.deepEqual(was(), all, 'when the owner has it');
+  d.markDone(id);
+  assert.deepEqual(was(), all, 'when it is done');
 });

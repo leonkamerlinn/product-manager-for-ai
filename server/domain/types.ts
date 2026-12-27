@@ -141,9 +141,10 @@ export interface HandIn {
 /** What a runner says became of the step a hand-in waited for. */
 export type HandInResult =
   | { result: 'verified'; commit: string; base: string | null; branch: string; tests: 'passed' | 'none' }
-  | { result: 'refused'; reason: string }
+  /** `commit`, here and below: what the runner itself made of the checked commit meanwhile. It is as good as that one. */
+  | { result: 'refused'; reason: string; commit?: string }
   /** It could not be brought up to date with the default branch. */
-  | { result: 'conflict'; reason: string }
+  | { result: 'conflict'; reason: string; commit?: string }
   /** `pr_url` null: it has no commit that the default branch lacks, so there is nothing to push. */
   | { result: 'delivered'; pr_url: string | null; commit: string; rebased: boolean; tests: 'passed' | 'none' }
   | { result: 'reviewed'; commit: string; ok: boolean; note: string; problems: ReviewProblem[]; profile: string; model: AgentModel | null; effort: EffortLevel | null }
@@ -151,7 +152,7 @@ export type HandInResult =
   | { result: 'changed' }
   /** There is no verdict to be had. */
   | { result: 'unreviewed'; reason: string }
-  | { result: 'undelivered'; reason: string };
+  | { result: 'undelivered'; reason: string; commit?: string };
 /** What a runner last reported about a task. */
 export interface Runtime {
   runner_id: string;

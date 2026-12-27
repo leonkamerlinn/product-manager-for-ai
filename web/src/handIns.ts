@@ -100,6 +100,12 @@ export function timelineOf(d: Of, connected = true): Row[] {
   return rows;
 }
 
+/** What became of the builds from plans before this one. There is nothing to do about them any more. */
+export const earlierOf = (d: Of, connected = true): Row[] =>
+  timelineOf({ ...d, hand_ins: rounds(d.hand_ins).slice(0, -1).flat() }, connected)
+    .filter((row) => row.key !== 'ready')
+    .map(({ again: _, ...row }) => row);
+
 export interface Word {
   title: string;
   tone: 'ok' | 'you';

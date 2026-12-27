@@ -288,6 +288,33 @@ test('a runner that cannot deliver any more is not handed steps it does not know
   assert.equal(keyOf(d, id), null);
 });
 
+test('closed on its way to GitHub, and opened again: it can be tried again', () => {
+  const { d } = setup();
+  const id = building(d);
+  const h = handIn(d, id);
+  verified(d, id);
+  d.showNow(id);
+  assert.equal(keyOf(d, id), `deliver:${h.id}`);
+  d.closeTask(id);
+  assert.equal(d.getTaskDetail(id).hand_ins[0].undelivered, null, 'nothing is missing while it is closed');
+  d.reopenTask(id);
+  const t = d.getTaskDetail(id);
+  assert.deepEqual([t.task.status, keyOf(d, id)], ['needs_review', null]);
+  assert.match(t.hand_ins[0].undelivered!, /closed before/);
+  d.deliverAgain(id);
+  assert.equal(keyOf(d, id), `deliver:${h.id}`);
+});
+
+test("what the runner made of a checked commit counts as checked", () => {
+  const { d } = setup();
+  const id = building(d);
+  handIn(d, id);
+  verified(d, id);
+  says(d, id, { result: 'undelivered', reason: 'GitHub did not answer.', commit: SHA(9) });
+  const t = d.getTaskDetail(id);
+  assert.deepEqual([t.hand_ins[0].commit_sha, t.hand_ins[0].rebased, t.git!.commit_sha], [SHA(9), true, SHA(9)]);
+});
+
 test('what could not be delivered is with the owner, with the reason, and can be tried again', () => {
   const { d } = setup();
   const id = building(d);

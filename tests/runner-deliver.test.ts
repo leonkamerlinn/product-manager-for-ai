@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { HandIn } from '../server/domain/types.ts';
 import { Refused, type WorkToCheck } from '../runner/checks.ts';
-import { bringUpToDate, Changed, Conflict, hasCommits, Never, openPullRequest, prText, pushWork } from '../runner/deliver.ts';
+import { bringUpToDate, Changed, Conflict, Halfway, hasCommits, Never, openPullRequest, ourRebase, prText, pushWork } from '../runner/deliver.ts';
 import { safeGitArgs } from '../runner/safeGit.ts';
 import { fakeGh } from './support/fake-gh.ts';
 import { commit, isolateGit, makeRepo, pushFromElsewhere, sh, tmp } from './support/git.ts';
@@ -215,8 +215,31 @@ test('a rebase that a stopped runner left half done is taken back first', async 
   pushFromElsewhere(w.remote, 'main', 'thing.txt');
   sh(w.repo, 'fetch', '-q');
   assert.throws(() => sh(w.tree, 'rebase', '-q', 'origin/main'));
+  writeFileSync(await ourRebase(w.tree), '');
   await assert.rejects(bringUpToDate({ ...w.work, checked: w.head }), Conflict);
   assert.equal(sh(w.tree, 'symbolic-ref', '--short', 'HEAD'), BRANCH);
+  assert.equal(existsSync(await ourRebase(w.tree)), false);
+});
+
+test("a rebase that somebody else is at stays, also after one of the runner's", async () => {
+  const w = await world();
+  pushFromElsewhere(w.remote, 'main', 'thing.txt');
+  await assert.rejects(bringUpToDate({ ...w.work, checked: w.head }), Conflict);
+  assert.throws(() => sh(w.tree, 'rebase', '-q', 'origin/main'));
+  writeFileSync(join(w.tree, 'thing.txt'), 'both\n');
+  await assert.rejects(bringUpToDate({ ...w.work, checked: w.head }), Halfway);
+  assert.equal(readFileSync(join(w.tree, 'thing.txt'), 'utf8'), 'both\n');
+});
+
+test('what the tests leave behind is put aside, whether they pass or fail', async () => {
+  const w = await world();
+  for (const end of ['', '; exit 1']) {
+    const going = bringUpToDate({ ...w.work, test: `echo left > report.txt; echo more >> thing.txt${end}`, checked: null });
+    await (end ? assert.rejects(going, (e: Error) => e instanceof Refused && /tests fail/.test(e.message)) : going);
+    assert.equal(sh(w.tree, 'status', '--porcelain'), '');
+    assert.equal(readFileSync(join(w.tree, 'thing.txt'), 'utf8'), 'the thing\n');
+    assert.equal(sh(w.tree, 'show', `refs/plandesk/tests/${BRANCH}:report.txt`), 'left');
+  }
 });
 
 test('what is not committed is refused, not lost', async () => {

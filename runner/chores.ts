@@ -5,10 +5,10 @@
 import { isChore } from '../server/domain/handIns.ts';
 import type { HandInResult, RunnerItem } from '../server/domain/types.ts';
 import { fetchBase, lastMarker, Refused, type WorkToCheck } from './checks.ts';
-import { ServerError } from './client.ts';
+import { notTaken, ServerError } from './client.ts';
 import { expandHome, type RunnerConfig } from './config.ts';
 import { ensureGuardHooks, guardEnv } from './guard.ts';
-import { bringUpToDate, Changed, Conflict, hasCommits, Never, openPullRequest, pushWork } from './deliver.ts';
+import { afterTests, bringUpToDate, Changed, Conflict, Halfway, hasCommits, Never, openPullRequest, pushWork } from './deliver.ts';
 import { safeGitArgs } from './safeGit.ts';
 import { baseRef, ensureWorktree, git, originUrl, WorkGone } from './worktree.ts';
 
@@ -86,7 +86,9 @@ export function createChores(deps: ChoresDeps): Chores {
     const marker = lastMarker(home, item.task_id);
     const head = await git(work.worktree, ['rev-parse', 'HEAD']);
     const checked = marker && marker.head === head && marker.branch === work.branch ? marker : null;
-    if (checked && (await git(work.worktree, [...work.safe, 'status', '--porcelain'])) === '') {
+    if (checked) {
+      // The hook found everything committed, and then ran the tests: what is there now came after that.
+      if (await afterTests(work, head)) log(`Task #${item.task_id}: what the tests left in its copy was put aside.`);
       const base = await git(work.worktree, [...work.safe, 'merge-base', await fetchBase(work), head]);
       return { result: 'verified', commit: head, base, branch: work.branch, tests: checked.tests };
     }
@@ -119,35 +121,55 @@ export function createChores(deps: ChoresDeps): Chores {
       if (e instanceof Changed) return { result: 'changed' };
       if (e instanceof Conflict) return { result: 'conflict', reason: message };
       if (e instanceof Refused) return { result: 'refused', reason: message };
+      // Who handed it in puts that right. What is on its way to GitHub is the owner's to finish.
+      if (e instanceof Halfway) return { result: item.key.startsWith('verify:') ? 'refused' : 'undelivered', reason: message };
       if (e instanceof Never || e instanceof WorkGone) return { result: 'undelivered', reason: message };
-      const times = (failed.get(item.key)?.times ?? 0) + 1;
-      log(`Task #${item.task_id}: step ${item.key} failed (${times}): ${message}`);
-      if (times > retryMs.length) return { result: 'undelivered', reason: sentence(message) };
-      const pause = retryMs[times - 1];
-      failed.set(item.key, { times, until: now() + pause });
-      deps.later(pause + 10, deps.changed);
-      await deps.waits(item, `${sentence(message)} The runner tries again ${span(pause)}.`);
-      return null;
+      return again(item, message);
     }
+  }
+
+  /** It did not work: null when it is tried again after a pause, or else what the owner gets instead. */
+  async function again(item: RunnerItem, message: string): Promise<HandInResult | null> {
+    const times = (failed.get(item.key)?.times ?? 0) + 1;
+    log(`Task #${item.task_id}: step ${item.key} failed (${times}): ${message}`);
+    if (times > retryMs.length) return { result: 'undelivered', reason: sentence(message) };
+    const pause = retryMs[times - 1];
+    failed.set(item.key, { times, until: now() + pause });
+    deps.later(pause + 10, deps.changed);
+    await deps.waits(item, `${sentence(message)} The runner tries again ${span(pause)}.`);
+    return null;
+  }
+
+  /** With the commit that the runner itself made of the checked one: it is no change of somebody else's. */
+  function withMoved(item: RunnerItem, result: HandInResult): HandInResult {
+    const commit = moved.get(item.hand_in!.id);
+    return commit && (result.result === 'undelivered' || result.result === 'refused' || result.result === 'conflict') ? { ...result, commit } : result;
   }
 
   async function doIt(item: RunnerItem, signal: AbortSignal): Promise<void> {
     log(`Task #${item.task_id}: the runner itself does step ${item.key}.`);
-    const result = await outcomeOf(item, signal);
-    if (!result || signal.aborted) return;
-    try {
-      if (item.runtime?.state === 'waiting') await deps.goesOn(item);
-      await deps.send(item.task_id, item.hand_in!.id, result);
-      failed.delete(item.key);
-      moved.delete(item.hand_in!.id);
-      log(`Task #${item.task_id}: step ${item.key}: ${result.result}.`);
-    } catch (e) {
-      // It waits for that no more: the owner wrote meanwhile, or closed it.
-      if (e instanceof ServerError && (e.status === 409 || e.status === 404)) log(`Task #${item.task_id}: step ${item.key} came too late.`);
-      else {
-        log(`Task #${item.task_id}: Plan desk could not be told how step ${item.key} went: ${(e as Error).message}`);
+    let result = await outcomeOf(item, signal);
+    while (result && !signal.aborted) {
+      try {
+        if (item.runtime?.state === 'waiting') await deps.goesOn(item);
+        await deps.send(item.task_id, item.hand_in!.id, withMoved(item, result));
+        failed.delete(item.key);
+        moved.delete(item.hand_in!.id);
+        log(`Task #${item.task_id}: step ${item.key}: ${result.result}.`);
+        return;
+      } catch (e) {
+        const { message } = e as Error;
+        // It waits for that no more: the owner wrote meanwhile, or closed it.
+        if (e instanceof ServerError && (e.status === 409 || e.status === 404)) return log(`Task #${item.task_id}: step ${item.key} came too late.`);
+        if (notTaken(e) && result.result !== 'undelivered') {
+          // The same answer would be refused each time.
+          result = await again(item, `Plan desk did not take what came of it: ${message}`);
+          continue;
+        }
+        log(`Task #${item.task_id}: Plan desk could not be told how step ${item.key} went: ${message}`);
         failed.set(item.key, { times: failed.get(item.key)?.times ?? 0, until: now() + 10_000 });
         deps.later(10_010, deps.changed);
+        return;
       }
     }
   }

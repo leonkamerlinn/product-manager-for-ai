@@ -2,18 +2,21 @@
 // default branch, pushes the commit that was checked, and opens the pull request or keeps the one
 // there is up to date. No agent does any of it. The git here runs outside an agent's session, so
 // no program that the repository names is run (safeGit.ts), its own hooks neither.
-import { existsSync } from 'node:fs';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import type { HandIn, HandInMark } from '../server/domain/types.ts';
 import { AGAIN, contains, fetchBase, inOrder, Refused, runTests, TEST_TIMEOUT_S, type WorkToCheck } from './checks.ts';
 import { run } from './github.ts';
+import { putBack } from './review.ts';
 import { fetchUrl, git, nameOnGitHub, sentElsewhere, wholeRef } from './worktree.ts';
 
 /** The branch and the default branch changed the same lines: somebody has to decide. */
 export class Conflict extends Error {}
 /** Commits came to the branch since it was checked. */
 export class Changed extends Error {}
+/** Somebody else than the runner is in the middle of a rebase in the task's copy: that is theirs to finish. */
+export class Halfway extends Error {}
 /** Trying again would not help: this is not to be delivered as things are. */
 export class Never extends Error {}
 
@@ -21,17 +24,34 @@ const PUSH_MS = 10 * 60_000;
 const GITHUB_MS = 60_000;
 
 // ---------- up to date ----------
-/** A runner that was stopped in the middle left its rebase half done: the branch itself is where it was. */
+/** The file that is there while the runner itself rebases. */
+export const ourRebase = async (tree: string): Promise<string> => resolve(tree, await git(tree, ['rev-parse', '--git-path', 'plandesk-rebase']));
+
+/**
+ * A runner that was stopped in the middle left its rebase half done: the branch itself is where it
+ * was. A rebase that is not the runner's has somebody's work in it, and stays: throws `Halfway`.
+ */
 export async function takeBack(tree: string, safe: string[]): Promise<void> {
+  const ours = await ourRebase(tree);
   const at = (await git(tree, ['rev-parse', '--git-path', 'rebase-merge', '--git-path', 'rebase-apply'])).split('\n');
-  if (at.some((path) => existsSync(resolve(tree, path)))) await git(tree, [...safe, 'rebase', '--abort']);
+  if (at.some((path) => existsSync(resolve(tree, path)))) {
+    if (!existsSync(ours)) throw new Halfway(`A rebase was begun in this task's copy, and is not finished: ${tree}. Finish it there (git rebase --continue), or undo it (git rebase --abort).`);
+    await git(tree, [...safe, 'rebase', '--abort']);
+  }
+  rmSync(ours, { force: true });
 }
+
+/**
+ * The copy as it was before the project's tests ran in it: a report, a file they changed. That is
+ * no part of the work, and nobody is asked to commit it. What was there is kept under a ref.
+ */
+export const afterTests = (o: Pick<WorkToCheck, 'worktree' | 'branch'>, commit: string): Promise<boolean> => putBack({ worktree: o.worktree, branch: o.branch, commit, ref: `refs/plandesk/tests/${o.branch}` });
 
 /**
  * The task's branch with the newest default branch in it, and its tests run on what is there.
  * `checked`: the commit that passed before, which passes still when nothing changed (`tests` is
  * null then); `tip`: what the runner made of it since, when it is another one. `base`: the default branch's newest commit, where the work begins now. Throws `Conflict`,
- * with the copy as it was, `Refused`, or `Changed` when the branch is at neither.
+ * with the copy as it was, `Refused`, `Halfway`, or `Changed` when the branch is at neither.
  */
 export async function bringUpToDate(o: WorkToCheck & { checked: string | null; tip?: string }): Promise<{ commit: string; base: string; rebased: boolean; tests: 'passed' | 'none' | null }> {
   const { worktree: tree, base } = o;
@@ -44,8 +64,10 @@ export async function bringUpToDate(o: WorkToCheck & { checked: string | null; t
   if (wanted && (await contains(tree, wanted, baseHead))) {
     if (wanted === o.checked) return { commit: wanted, base: baseHead, rebased: false, tests: null };
   } else if (!(await contains(tree, 'HEAD', baseHead))) {
+    writeFileSync(await ourRebase(tree), '');
     try {
       await git(tree, [...safe, '-c', 'rerere.enabled=false', '-c', 'rebase.autoStash=false', '-c', 'rebase.updateRefs=false', 'rebase', '--quiet', baseHead], { timeoutMs: PUSH_MS });
+      await takeBack(tree, safe);
     } catch (e) {
       const files = (await git(tree, [...safe, 'diff', '--no-ext-diff', '--name-only', '--diff-filter=U']).catch(() => '')).split('\n').filter(Boolean);
       await takeBack(tree, safe);
@@ -56,7 +78,13 @@ export async function bringUpToDate(o: WorkToCheck & { checked: string | null; t
     }
   }
   const commit = await git(tree, ['rev-parse', 'HEAD']);
-  if (o.test) await runTests(o.test, tree, o.testTimeout ?? TEST_TIMEOUT_S, o);
+  if (o.test) {
+    const failed = await runTests(o.test, tree, o.testTimeout ?? TEST_TIMEOUT_S, o).then(() => null, (e: Error) => e);
+    await afterTests(o, commit).catch((e: Error) => {
+      if (!failed) throw e;
+    });
+    if (failed) throw failed;
+  }
   return { commit, base: baseHead, rebased: o.checked !== null, tests: o.test ? 'passed' : 'none' };
 }
 

@@ -9,7 +9,7 @@ import { TASK_FOLDER } from '../server/domain/render.ts';
 import { CLOSED, closedPaths, NotForAntigravity, OF_ANTIGRAVITY } from './antigravity.ts';
 import { ServerError, type Built } from './client.ts';
 import { expandHome } from './config.ts';
-import { apart, hasCommits, nowhere, takeBack } from './deliver.ts';
+import { apart, Halfway, hasCommits, nowhere, takeBack } from './deliver.ts';
 import { ensureGuardHooks, guardEnv } from './guard.ts';
 import { keep, putBack } from './keep.ts';
 import { hasWork, logPathFor, noRun, processFailure, untilOver, type RunDeps, type RunOutcome, type StepRun } from './run.ts';
@@ -135,8 +135,13 @@ async function ready(deps: BuildDeps, item: RunnerItem): Promise<Copy | { fresh:
   if (tree.setAside) return { fresh: tree.setAside };
   const safe = await safeGitArgs(tree.path);
   const copy: Copy = { path: tree.path, branch: tree.branch, repo: repoPath, base: await baseRef(repoPath, safe), not: null };
-  // An agent before it may have been cut in the middle of a rebase.
-  await takeBack(tree.path, safe);
+  try {
+    await takeBack(tree.path, safe);
+  } catch (e) {
+    // An agent before it was cut in the middle of a rebase, or the owner is at one.
+    if (e instanceof Halfway) return { ...copy, not: `${e.message} Antigravity cannot do either.` };
+    throw e;
+  }
   const on = await git(tree.path, ['symbolic-ref', '--quiet', '--short', 'HEAD']).catch(() => null);
   if (on !== tree.branch) return { ...copy, not: `The task's copy is on ${on === null ? 'no branch' : `the branch ${on}`}, and the task's branch is ${tree.branch}. Antigravity cannot change that.` };
   try {
@@ -162,7 +167,12 @@ async function layOut(folder: string, o: { test: string | undefined; pictures: s
   if (o.test) writeFileSync(join(folder, 'tests.txt'), `${o.test}\n`);
   for (const name of o.pictures.filter((n) => /^\w[\w.-]*$/.test(n))) {
     mkdirSync(join(folder, 'pictures'), { recursive: true });
-    writeFileSync(join(folder, 'pictures', name), await o.picture(name));
+    try {
+      writeFileSync(join(folder, 'pictures', name), await o.picture(name));
+    } catch (e) {
+      // Gone from Plan desk: the work does not wait for it.
+      if (!(e instanceof ServerError && e.status === 404)) throw e;
+    }
   }
 }
 
@@ -203,7 +213,14 @@ export async function runBuild(deps: BuildDeps, run: StepRun): Promise<RunOutcom
   let prompt: string;
   let gitFolder: string;
   try {
-    const told = await deps.begin({ branch: copy.branch, worktree_path: copy.path });
+    let told: Awaited<ReturnType<BuildDeps['begin']>>;
+    try {
+      told = await deps.begin({ branch: copy.branch, worktree_path: copy.path });
+    } catch (e) {
+      // It waits for something else by now: the owner wrote, or closed it.
+      if (e instanceof ServerError && (e.status === 409 || e.status === 404)) return { ...none, late: true };
+      throw e;
+    }
     if (copy.not) return { ...none, built: { result: 'stuck', reason: copy.not } };
     prompt = told.prompt;
     gitFolder = await git(copy.path, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
@@ -211,8 +228,6 @@ export async function runBuild(deps: BuildDeps, run: StepRun): Promise<RunOutcom
     await layOut(folder, { test: deps.config.repos[item.project].test_command, pictures: told.pictures, picture: deps.picture });
   } catch (e) {
     rmSync(folder, { recursive: true, force: true });
-    // It waits for something else by now: the owner wrote, or closed it.
-    if (e instanceof ServerError && (e.status === 409 || e.status === 404)) return { ...none, late: true };
     return { ...none, failure: `The build could not be begun: ${(e as Error).message}` };
   }
 

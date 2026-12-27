@@ -98,3 +98,28 @@ test('a task that is closed, or set to run by hand, while the reviewer finishes 
     await until(() => !alive(pid), `the run to end (${how})`, 5000);
   }
 });
+
+test('one answer that Plan desk does not take holds up no other task', async (t) => {
+  const w = await world(t, { github: true, reviews: [passed] });
+  const { handInResult } = w.client;
+  let refused = 0;
+  w.client.handInResult = (taskId, handInId, body) => (body.result === 'reviewed' ? (refused++, Promise.reject(new ServerError(500, 'error', 'Something went wrong.'))) : handInResult(taskId, handInId, body));
+  await w.make({ syncMs: 100 }).start();
+  const id = await toBuild(w, 'Patience');
+  await until(() => refused > 0, 'the verdict to be refused');
+  const other = await w.newTask('Another one');
+  await w.settled(other, 'waiting_for_me');
+  assert.equal(kinds(w).filter((k) => k === 'review').length, 1, 'the verdict is kept, and said again');
+  assert.equal((await w.detail(id)).task.status, 'in_progress');
+  await until(() => w.problems().some((p) => p.title.includes(`#${id}`)), 'somebody to be told');
+});
+
+test('an answer that is too large for Plan desk counts as a try that failed', async (t) => {
+  const w = await world(t, { github: true, reviews: [passed, passed, passed] });
+  const { handInResult } = w.client;
+  w.client.handInResult = (taskId, handInId, body) => (body.result === 'reviewed' ? Promise.reject(new ServerError(413, 'too_large', 'The request is too large.')) : handInResult(taskId, handInId, body));
+  await w.make().start();
+  const d = await inReview(w, await toBuild(w, 'Too long'));
+  assert.equal(d.hand_ins[0].mark, 'not_reviewed');
+  assert.match(d.hand_ins[0].mark_reason!, /too large/);
+});

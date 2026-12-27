@@ -1297,6 +1297,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
         }
         run('DELETE FROM task_closed WHERE task_id = ?', id);
         run('DELETE FROM task_closed_from WHERE task_id = ?', id);
+        if (status === 'needs_review') handIns.reopened(id);
         setStatus(task, status);
       }
       run(
@@ -2292,10 +2293,13 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     };
     if (!allowed[r.result].includes(h.next)) throw new DomainError('invalid_state', `Hand-in ${h.number} of task ${taskId} does not wait for that any more.`);
     if (r.result === 'reviewed' && r.commit !== h.commit_sha) throw new DomainError('invalid_state', `The review is of another commit than hand-in ${h.number} of task ${taskId}.`);
-    const git = r.result === 'verified' ? normalizeGit({ branch: r.branch, commit_sha: r.commit }) : r.result === 'delivered' ? normalizeGit({ ...(r.pr_url !== null && { pr_url: r.pr_url }), commit_sha: r.commit }) : {};
+    // Brought up to date by the runner, and not delivered after all.
+    const moved = (r.result === 'refused' || r.result === 'conflict' || r.result === 'undelivered') && h.next === 'deliver' ? (r.commit ?? null) : null;
+    const git = moved ? normalizeGit({ commit_sha: moved }) : r.result === 'verified' ? normalizeGit({ branch: r.branch, commit_sha: r.commit }) : r.result === 'delivered' ? normalizeGit({ ...(r.pr_url !== null && { pr_url: r.pr_url }), commit_sha: r.commit }) : {};
     if (r.result === 'delivered' && r.pr_url !== null && !git.pr_url) throw new DomainError('invalid_input', 'pr_url must say where the pull request is.');
     tx(() => {
       saveGit(taskId, git);
+      if (moved) handIns.set(h.id, { commit_sha: moved, rebased: 1 });
       switch (r.result) {
         case 'verified':
           handIns.set(h.id, { commit_sha: r.commit, base_sha: r.base, branch: git.branch ?? null, tests: r.tests, verified_at: new Date(clock()).toISOString(), refusal: null });

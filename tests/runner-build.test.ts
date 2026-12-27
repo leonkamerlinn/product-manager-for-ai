@@ -109,6 +109,17 @@ test('it leaves a problem as it is because it is none: the reviewer reads why, a
   assert.equal(d.hand_ins[1].commit_sha, d.hand_ins[0].commit_sha);
 });
 
+test('a picture that Plan desk cannot give any more does not stand in the way', async (t) => {
+  const w = await world(t, { github: true, agy: [builds()], reviews: [passed] });
+  const { picture, beginBuild } = w.client;
+  let begun = 0;
+  await w.make({ client: { ...w.client, picture: async (...a: Parameters<typeof picture>) => (begun ? Promise.reject(new ServerError(404, 'not_found', 'No such picture.')) : picture(...a)), beginBuild: async (...a: Parameters<typeof beginBuild>) => ((begun++, { ...(await beginBuild(...a)), pictures: ['gone.png'] })) } }).start();
+  const id = await toBuild(w);
+  await inReview(w, id);
+  assert.equal(begun, 1);
+  assert.deepEqual([w.agy.starts().length, w.agy.starts()[0].files], [1, ['.plandesk-task/.gitignore']]);
+});
+
 test('what could start a program outside of its sandbox: such a build is not handed on, and Claude takes over', async (t) => {
   const { w } = await start(t, { agy: [builds('mkdir .agents; echo {} > .agents/hooks.json')], reviews: [passed] });
   const id = await toBuild(w);

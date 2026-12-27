@@ -156,11 +156,13 @@ To hand in a build, the agent commits and calls `submit_for_review`. The runner 
 2. after a fetch, the branch contains the tip of the default branch;
 3. the repository's `test_command` passes (skipped when none is set).
 
+What the tests leave behind in the task's copy (a report, a file they rewrite) is no part of the work: it is put aside under `refs/plandesk/tests/` and nobody is asked to commit it.
+
 The agent fixes what the check names (a rebase, a failing test) in the same session and calls again. When the call went through, the runner looks at the commit once more by itself, so nothing depends on the agent's word. Then comes [the review](#the-review), and after it the runner pushes that one commit to the task's branch and opens the pull request, or updates the one there is. With branch delivery nothing is pushed. Only then is the task yours to test.
 
 - **The pull request says** what was done, the test steps, and whether the work was reviewed. It does not say what the reviewer found, and has no link to Plan desk: a repository can be public.
 - **The default branch moved on meanwhile?** The runner brings the branch up to date and runs the tests again. When the two do not fit together, the builder puts that right.
-- **It could not be pushed?** After three tries you get the task all the same, with the reason and **Try again** on its page.
+- **It could not be pushed?** After three tries you get the task all the same, with the reason and **Try again** on its page. If you rebase its copy yourself, finish that first: a rebase that you are in the middle of is left alone, and the page says so.
 - **The runner's push runs no hook of the repository**, such as a `pre-push`. It pushes to the one address `origin` has; with two, or with one for fetching and another for pushing, it leaves that to you and says so.
 
 ### The review

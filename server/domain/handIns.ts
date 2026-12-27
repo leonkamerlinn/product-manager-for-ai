@@ -70,8 +70,9 @@ export function normalizeResult(raw: unknown): HandInResult {
     case 'refused':
     case 'conflict':
     case 'undelivered':
+      return { result: r.result, reason: reason(), ...(r.commit !== undefined && { commit: commit() }) };
     case 'unreviewed':
-      return { result: r.result, reason: reason() };
+      return { result: 'unreviewed', reason: reason() };
     case 'delivered':
       return { result: 'delivered', pr_url: r.pr_url === null ? null : text('pr_url'), commit: commit(), rebased: r.rebased === true, tests: tests() };
     default:
@@ -227,11 +228,17 @@ export function createHandIns({ one, all, run, insert }: Sql, now: () => string)
   /** It came back because the runner could not bring its branch up to date. */
   const hasConflict = (taskId: number): boolean => newest(taskId)?.outcome === 'conflict';
 
+  /** Opened again, with the owner: what was still on its way to GitHub when the task was closed can be tried again. */
+  function reopened(taskId: number): void {
+    const h = newest(taskId);
+    if (h?.outcome === 'closed' && h.deliver === 'pr') set(h.id, { undelivered: 'The task was closed before its work got to GitHub.' });
+  }
+
   /** Its work is on this Mac only, as far as Plan desk knows. */
   function isUndelivered(taskId: number): boolean {
     const h = newest(taskId);
     return !!h && (h.undelivered !== null || h.next === 'verify' || h.next === 'deliver');
   }
 
-  return { list, open, newest: (taskId: number): HandIn | null => (newest(taskId) ? read(newest(taskId)!) : null), get: (id: number): HandIn | null => { const h = one<Row>('SELECT * FROM hand_ins WHERE id = ?', id); return h ? read(h) : null; }, set, create, gaveUp, end, interrupt, replanned, sendBack, reviewed, unreview, waitingForReview, toldOfLate, given, isFinishing, isUndelivered, hasConflict };
+  return { list, open, newest: (taskId: number): HandIn | null => (newest(taskId) ? read(newest(taskId)!) : null), get: (id: number): HandIn | null => { const h = one<Row>('SELECT * FROM hand_ins WHERE id = ?', id); return h ? read(h) : null; }, set, create, gaveUp, end, interrupt, replanned, sendBack, reviewed, unreview, waitingForReview, toldOfLate, given, isFinishing, isUndelivered, hasConflict, reopened };
 }

@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Limits } from './chat/chats.ts';
-import { ServerError, type Delivery, type HelloBody, type Queue, type RunnerClient, type RunnerItem, type Runtime, type RuntimeBody } from './client.ts';
+import { notTaken, ServerError, type Delivery, type HelloBody, type Queue, type RunnerClient, type RunnerItem, type Runtime, type RuntimeBody } from './client.ts';
 import { startOf, stopLeftovers, writeChildren, type Child } from './children.ts';
 import { expandHome, watchConfig, type RunnerConfig } from './config.ts';
 import { ClaudeDriver, sessionGone, type AgentDriver, type RunningAgent, type StreamFacts } from './drivers.ts';
@@ -45,6 +45,8 @@ const BACK_OFF_MS = 5 * 60_000;
 const BACK_OFF_MAX_MS = 60 * 60_000;
 /** On a stop, how long the agents get to end before the runner goes on without them. */
 const STOP_WAIT_MS = 15_000;
+/** So many looks at the queue in a row with an answer that Plan desk does not take in, and it is a problem. */
+const UNTOLD_LOOKS = 3;
 
 const NOT_DONE = 'The agent ended its reply without doing the step.';
 const BY_OWNER = 'You stopped it. It goes on when you start it again.';
@@ -138,6 +140,9 @@ interface ActiveRun {
   renaming: boolean;
   /** The last look at the queue that may still have the step by its old name. */
   renamedAt: number;
+  /** Plan desk could not be told what came of it: why, and at how many looks when it was there. */
+  untold: string;
+  untoldLooks: number;
   ended: Promise<void>;
 }
 
@@ -617,6 +622,8 @@ export function createRunner(deps: RunnerDeps): Runner {
       halt: new AbortController(),
       renaming: false,
       renamedAt: 0,
+      untold: '',
+      untoldLooks: 0,
       ended: new Promise<void>((r) => (done = r)),
     };
     active.set(item.task_id, run);
@@ -705,9 +712,10 @@ export function createRunner(deps: RunnerDeps): Runner {
     } catch (e) {
       // It waits for that no more: the owner wrote meanwhile, or closed it.
       if (e instanceof ServerError && (e.status === 409 || e.status === 404)) log(`Task #${run.item.task_id}: what step ${run.item.key} found came too late.`);
-      else if (e instanceof ServerError && e.status === 400) o.failure = e.message;
+      else if (notTaken(e)) o.failure = (e as Error).message;
       else {
         failed(e, `What step ${run.item.key} of task #${run.item.task_id} found`);
+        run.untold = (e as Error).message;
         return false;
       }
     }
@@ -992,8 +1000,9 @@ export function createRunner(deps: RunnerDeps): Runner {
       await hello();
       await notePlaces();
     }
-    // What a review said, first: the queue goes by it.
-    for (const run of ended) if (!(await sayResult(run))) return saveStatus();
+    // What a review said, first: the queue goes by it. What could not be said holds up its own task only.
+    const told: ActiveRun[] = [];
+    for (const run of ended) if (await sayResult(run)) told.push(run);
     let queue: Queue;
     let look: number;
     try {
@@ -1008,7 +1017,13 @@ export function createRunner(deps: RunnerDeps): Runner {
     if (stopping) return;
     stopTheOver(queue, look);
     inQueue = new Set(queue.items.map((i) => i.task_id));
-    for (const run of ended) await settle(run, queue);
+    for (const run of told) await settle(run, queue);
+    for (const run of ended) {
+      // Plan desk is there, and has trouble with this one: the task stands still, and nobody would know why.
+      if (told.includes(run) || ++run.untoldLooks !== UNTOLD_LOOKS) continue;
+      const { task_id, key, project } = run.item;
+      await problem('error', `task #${task_id}`, `Plan desk does not take in what came of step ${key} of task #${task_id}: ${run.untold} The runner goes on trying.`, { task_id, project, step: key });
+    }
     // Before the next agent starts: it reads them on the task.
     await sayUntold();
     if (now() - checkedAt > CHECK_DRIVERS_MS) await checkDrivers();
