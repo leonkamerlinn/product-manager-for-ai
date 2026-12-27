@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { gitSnapshot, type GitView } from '../../../../runner/gitView.ts';
 import { safeGitArgs } from '../../../../runner/safeGit.ts';
-import { baseRef, deliveryOf, nameOnGitHub, originUrl, sentElsewhere, worktrees } from '../../../../runner/worktree.ts';
+import { baseRef, deliveryOf, nameOnGitHub, originUrl, sentElsewhere, withoutLogin, worktrees } from '../../../../runner/worktree.ts';
 import type { Branch, Branches, Delivery, Pair, Place, PullRequest, Where } from '../shared/bridge.ts';
 import { isOwn } from '../shared/place.ts';
 import { files } from './files.ts';
@@ -246,9 +246,9 @@ export function ownersGit(o: { gh?: string }): OwnersGit {
       if (!ahead) throw new Error('There is nothing kept yet. Keep something first.');
       // To the address the pull request is on, not to whatever the copy's settings call "origin".
       const to = (await git(folder.path, 'remote', 'get-url', '--push', '--all', 'origin')).trim();
-      if (nameOnGitHub(to)?.toLowerCase() !== repo.toLowerCase()) throw new Error(`The project is ${repo} on GitHub, and its remote pushes to ${to.replace(/\s+/g, ', ')}. Push the branch in the terminal.`);
+      if (nameOnGitHub(to)?.toLowerCase() !== repo.toLowerCase()) throw new Error(`The project is ${repo} on GitHub, and its remote pushes to ${withoutLogin(to).replace(/\s+/g, ', ')}. Push the branch in the terminal.`);
       const rule = await sentElsewhere(folder.path, to);
-      if (rule) throw new Error(`The repository's git settings send ${to} to another address (${rule}). Remove the setting, or push the branch in the terminal.`);
+      if (rule) throw new Error(`The repository's git settings send ${withoutLogin(to)} to another address (${rule}). Remove the setting, or push the branch in the terminal.`);
       await git(folder.path, 'push', '--quiet', '--no-signed', '--receive-pack=git-receive-pack', to, `refs/heads/${branch}:refs/heads/${branch}`);
       const open = await pullRequest(repo, branch);
       const head = (await git(folder.path, 'rev-parse', 'HEAD')).trim();

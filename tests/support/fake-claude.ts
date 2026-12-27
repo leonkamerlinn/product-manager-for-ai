@@ -10,6 +10,7 @@
 //   prUrl           for `work`: the pull request the build is handed in with
 //   ignoreSettings  for `work`: the hooks of `--settings` are not run, as when the CLI finds the file invalid
 //   commitsLate     for `work`: one more commit after the hand-in, as an agent may
+//   then            for `work`: a command to run after the hand-in
 //   noCommit        for `work`: the build changes nothing in the repository
 //   said            for `names`: the text the model answers with
 // What `preview-setup` asks is answered from the folder FAKE_PREVIEW names, whatever the mode: its
@@ -35,6 +36,7 @@ const spec = JSON.parse(process.env.FAKE_CLAUDE || '{}') as {
   ignoreSettings?: boolean;
   commitsLate?: boolean;
   noCommit?: boolean;
+  then?: string;
   said?: string;
 };
 const flag = (name: string) => {
@@ -227,6 +229,7 @@ if (mode === 'work' || mode === 'gone') {
       // A real agent would now put right what the hook says. This one gives up: the step stays open.
       if (refused !== null) say({ type: 'user', tool: 'submit_for_review', is_error: true, text: `Blocked by a hook: ${refused}`.slice(0, 600) });
       else await call('submit_for_review', handIn);
+      if (spec.then) execFileSync('sh', ['-c', spec.then], { stdio: 'ignore' });
       if (spec.commitsLate) {
         writeFileSync(join(process.cwd(), 'late.txt'), 'after the hand-in\n');
         git('add', '.');

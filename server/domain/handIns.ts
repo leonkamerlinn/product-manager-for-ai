@@ -51,7 +51,7 @@ export function normalizeResult(raw: unknown): HandInResult {
   };
   const problem = (raw: unknown): ReviewProblem => {
     const p = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
-    return { file: words(p.file, 500, "A problem's file"), line: Number.isInteger(p.line) && (p.line as number) > 0 ? (p.line as number) : null, what: words(p.what, 4000, 'What is wrong'), fix: words(p.fix, 4000, 'What to do about it') };
+    return { file: words(p.file, 500, "A problem's file").replace(/\s+/g, ' '), line: Number.isInteger(p.line) && (p.line as number) > 0 ? (p.line as number) : null, what: words(p.what, 4000, 'What is wrong'), fix: words(p.fix, 4000, 'What to do about it') };
   };
   const known = <T extends string>(v: unknown, all: readonly T[]): T | null => (all.includes(v as T) ? (v as T) : null);
   switch (r.result) {
@@ -188,7 +188,7 @@ export function createHandIns({ one, all, run, insert }: Sql, now: () => string)
   /** Keeps what the reviewer said. Sent back: to the builder the first time, then to the orchestrator. */
   function reviewed(h: HandIn, r: Extract<HandInResult, { result: 'reviewed' }>): void {
     insert(
-      'INSERT INTO reviews (hand_in_id, commit_sha, verdict, note, problems, profile, model, effort, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT OR REPLACE INTO reviews (hand_in_id, commit_sha, verdict, note, problems, profile, model, effort, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
       h.id,
       r.commit,
       r.ok ? 'passed' : 'sent_back',
@@ -204,6 +204,12 @@ export function createHandIns({ one, all, run, insert }: Sql, now: () => string)
     set(h.id, { next: timesSentBack(h.task_id) >= MAX_SENT_BACK ? 'finish' : 'fix' });
   }
 
+  /** Its review was of another commit. */
+  function unreview(id: number): void {
+    run('DELETE FROM reviews WHERE hand_in_id = ?', id);
+    set(id, { mark: null });
+  }
+
   /** The owner has it now. */
   const given = (id: number, more: Partial<Row> = {}) => set(id, { next: 'over', outcome: 'given', ended_at: now(), ...more });
 
@@ -213,5 +219,5 @@ export function createHandIns({ one, all, run, insert }: Sql, now: () => string)
     return !!h && (h.undelivered !== null || h.next === 'verify' || h.next === 'deliver');
   }
 
-  return { list, open, newest: (taskId: number): HandIn | null => (newest(taskId) ? read(newest(taskId)!) : null), get: (id: number): HandIn | null => { const h = one<Row>('SELECT * FROM hand_ins WHERE id = ?', id); return h ? read(h) : null; }, set, create, end, interrupt, replanned, sendBack, reviewed, given, isFinishing, isUndelivered };
+  return { list, open, newest: (taskId: number): HandIn | null => (newest(taskId) ? read(newest(taskId)!) : null), get: (id: number): HandIn | null => { const h = one<Row>('SELECT * FROM hand_ins WHERE id = ?', id); return h ? read(h) : null; }, set, create, end, interrupt, replanned, sendBack, reviewed, unreview, given, isFinishing, isUndelivered };
 }

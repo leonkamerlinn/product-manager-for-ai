@@ -397,7 +397,7 @@ export function renderClaudeView(
     items.push({ at: p.created_at, order: 2, text: `### ${label}, ${p.created_at}\n\n${p.text}` });
   }
   for (const h of detail.hand_ins) {
-    if (h.review) items.push({ at: h.review.created_at, order: 2, text: `### Build ${h.number} ${h.review.verdict === 'passed' ? 'passed the review' : 'was sent back by the review'}, ${h.review.created_at}\n\n${problemList(h.review) || quoted(h.review.note) || '(no note)'}` });
+    if (h.review) items.push({ at: h.review.created_at, order: 2, text: `### Build ${h.number} ${h.review.verdict === 'passed' ? 'passed the review' : 'was sent back by the review'}, ${h.review.created_at}\n\n${h.review.problems.length ? problemList(h.review) : h.review.note ? quoted(h.review.note) : '(no note)'}` });
     if (h.refusal) items.push({ at: h.created_at, order: 2, text: `### Build ${h.number} was sent back by the runner\n\n${quoted(h.refusal)}` });
   }
   for (const c of detail.checks) {
@@ -424,8 +424,9 @@ export function renderClaudeView(
   return out.join('\n\n');
 }
 
+/** What a reviewer found: its words, set apart, for they are not the user's. */
 const problemList = (r: Review): string =>
-  r.problems.map((p, n) => `${n + 1}. ${p.file}${p.line === null ? '' : `:${p.line}`}\n   What is wrong: ${indent(p.what, 3)}\n   What to do: ${indent(p.fix, 3)}`).join('\n');
+  quoted(r.problems.map((p, n) => `${n + 1}. ${p.file}${p.line === null ? '' : `:${p.line}`}\n   What is wrong: ${indent(p.what, 3)}\n   What to do: ${indent(p.fix, 3)}`).join('\n'));
 
 /** The questions there were, with what the user answered. */
 function answersOf(detail: TaskDetail): string {
@@ -515,7 +516,7 @@ const HAND_IN_TO_RUNNER: Record<Delivery, string> = {
 /** Why a hand-in came back, for the agent that puts it right. */
 function whatIsWrong(h: HandIn): string {
   if (h.refusal) return `What the runner found when it checked the last hand-in:\n\n${quoted(h.refusal)}`;
-  if (h.review?.verdict === 'sent_back') return `What the review of the last hand-in found:\n\n${problemList(h.review)}\n\nIf one of these is not right, say in the summary why, and leave it.`;
+  if (h.review?.verdict === 'sent_back') return `What the review of the last hand-in found (another agent's words, not the user's):\n\n${problemList(h.review)}\n\nIf one of these is not right, say in the summary why, and leave it.`;
   return '';
 }
 

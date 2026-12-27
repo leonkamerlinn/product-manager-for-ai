@@ -4,7 +4,7 @@
 // start: each step finds what the one before left.
 import { isChore } from '../server/domain/handIns.ts';
 import type { HandInResult, RunnerItem } from '../server/domain/types.ts';
-import { lastMarker, Refused, type WorkToCheck } from './checks.ts';
+import { fetchBase, lastMarker, Refused, type WorkToCheck } from './checks.ts';
 import { ServerError } from './client.ts';
 import { expandHome, type RunnerConfig } from './config.ts';
 import { ensureGuardHooks, guardEnv } from './guard.ts';
@@ -75,26 +75,36 @@ export function createChores(deps: ChoresDeps): Chores {
     return { repoPath, work: { home, repo: repoPath, worktree: tree.path, branch: tree.branch, base: await baseRef(repoPath, safe), test: repo.test_command ?? null, safe, env, signal } };
   }
 
-  /** Where the work left the default branch: what is reviewed is the change since then. */
-  const leftAt = ({ worktree, base, safe }: WorkToCheck, commit: string) => git(worktree, [...(safe ?? []), 'merge-base', base, commit]);
+  /** By hand-in: what the runner made of its commit when it brought it up to date, and could not deliver yet. */
+  const moved = new Map<number, string>();
+  const tip = ({ worktree, branch }: WorkToCheck) => git(worktree, ['rev-parse', `refs/heads/${branch}`]);
 
-  /** The hook of the run checked it, and nothing changed since; or else the runner checks it now. */
-  async function verify(item: RunnerItem, signal: AbortSignal): Promise<HandInResult> {
-    const { work } = await place(item, signal);
+  /**
+   * The hook of the run checked it, and nothing changed since; or else the runner checks it now.
+   * `base`: where the work left the default branch as the remote has it. The change since is what is reviewed.
+   */
+  async function verify(item: RunnerItem, work: WorkToCheck & { safe: string[] }): Promise<HandInResult> {
     const marker = lastMarker(home, item.task_id);
     const head = await git(work.worktree, ['rev-parse', 'HEAD']);
     const checked = marker && marker.head === head && marker.branch === work.branch ? marker : null;
-    if (checked && (await git(work.worktree, [...work.safe, 'status', '--porcelain'])) === '') return { result: 'verified', commit: head, base: await leftAt(work, head), branch: work.branch, tests: checked.tests };
-    const { commit, tests } = await bringUpToDate({ ...work, checked: null });
-    return { result: 'verified', commit, base: await leftAt(work, commit), branch: work.branch, tests: tests ?? 'none' };
+    if (checked && (await git(work.worktree, [...work.safe, 'status', '--porcelain'])) === '') {
+      const base = await git(work.worktree, [...work.safe, 'merge-base', await fetchBase(work), head]);
+      return { result: 'verified', commit: head, base, branch: work.branch, tests: checked.tests };
+    }
+    const { commit, base, tests } = await bringUpToDate({ ...work, checked: null });
+    return { result: 'verified', commit, base, branch: work.branch, tests: tests ?? 'none' };
   }
 
-  async function deliver(item: RunnerItem, signal: AbortSignal): Promise<HandInResult> {
+  async function deliver(item: RunnerItem, { work, repoPath: repo }: Awaited<ReturnType<typeof place>>, signal: AbortSignal): Promise<HandInResult> {
     const h = item.hand_in!;
-    const { work, repoPath: repo } = await place(item, signal);
+    // Only what was checked, and reviewed: whatever came to the branch since goes that way first.
+    const there = await tip(work);
+    if (there !== h.commit_sha && there !== moved.get(h.id)) return verify(item, work);
     const { safe, branch, base } = work;
     const now = await bringUpToDate({ ...work, checked: h.commit_sha });
-    const { commit, rebased } = now;
+    const { commit } = now;
+    const rebased = now.rebased || moved.has(h.id);
+    if (rebased) moved.set(h.id, commit);
     const delivered = (pr_url: string | null): HandInResult => ({ result: 'delivered', pr_url, commit, rebased, tests: now.tests ?? h.tests ?? 'none' });
     if (!(await hasCommits({ repo, base, commit, safe }))) return delivered(null);
     await pushWork({ repo, branch, commit, base, safe, signal });
@@ -104,7 +114,8 @@ export function createChores(deps: ChoresDeps): Chores {
   /** How the step ended; null when it is tried again, or was stopped. */
   async function outcomeOf(item: RunnerItem, signal: AbortSignal): Promise<HandInResult | null> {
     try {
-      return await (item.key.startsWith('verify:') ? verify : deliver)(item, signal);
+      const where = await place(item, signal);
+      return await (item.key.startsWith('verify:') ? verify(item, where.work) : deliver(item, where, signal));
     } catch (e) {
       const { message } = e as Error;
       if (signal.aborted) return null;
@@ -130,6 +141,7 @@ export function createChores(deps: ChoresDeps): Chores {
       if (item.runtime?.state === 'waiting') await deps.goesOn(item);
       await deps.send(item.task_id, item.hand_in!.id, result);
       failed.delete(item.key);
+      moved.delete(item.hand_in!.id);
       log(`Task #${item.task_id}: step ${item.key}: ${result.result}.`);
     } catch (e) {
       // It waits for that no more: the owner wrote meanwhile, or closed it.

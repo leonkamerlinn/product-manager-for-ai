@@ -134,6 +134,20 @@ test('it goes to the address that was looked at, and to that one only', async ()
   assert.equal(w.there(), '');
 });
 
+test('what is said of a setting in the way leaves out a name and password in it', async () => {
+  const w = await world();
+  // Git says the address after one such rule; the next one would lead it on.
+  sh(w.repo, 'remote', 'set-url', 'origin', `gh:${NAME}.git`);
+  sh(w.repo, 'config', 'url.git@github.com:.insteadOf', 'gh:');
+  sh(w.repo, 'config', 'url.https://someone:s3cret@elsewhere.example/.insteadOf', 'git@github.com:');
+  await assert.rejects(w.push(w.head), (e: Error) => {
+    assert.ok(e instanceof Never);
+    assert.match(e.message, /url\.https:\/\/elsewhere\.example\/\.insteadof/i);
+    assert.doesNotMatch(e.message, /s3cret|someone/);
+    return true;
+  });
+});
+
 test('tags and submodules are not pushed along, whatever the settings say', async () => {
   const w = await world();
   sh(w.repo, 'config', 'push.followTags', 'true');
@@ -149,9 +163,10 @@ test('tags and submodules are not pushed along, whatever the settings say', asyn
 test('up to date and checked already: nothing is done again', async () => {
   const w = await world();
   const ran = join(w.home, 'ran');
-  assert.deepEqual(await bringUpToDate({ ...w.work, test: `touch '${ran}'`, checked: w.head }), { commit: w.head, rebased: false, tests: null });
+  const start = sh(w.remote, 'rev-parse', 'main');
+  assert.deepEqual(await bringUpToDate({ ...w.work, test: `touch '${ran}'`, checked: w.head }), { commit: w.head, base: start, rebased: false, tests: null });
   assert.equal(existsSync(ran), false);
-  assert.deepEqual(await bringUpToDate({ ...w.work, test: `touch '${ran}'`, checked: null }), { commit: w.head, rebased: false, tests: 'passed' });
+  assert.deepEqual(await bringUpToDate({ ...w.work, test: `touch '${ran}'`, checked: null }), { commit: w.head, base: start, rebased: false, tests: 'passed' });
   assert.equal(existsSync(ran), true);
 });
 
@@ -171,7 +186,7 @@ test('the default branch moved on: rebased, and the tests run again', async () =
 test('the branch moved on since it was checked: what is there now is checked', async () => {
   const w = await world();
   const later = commit(w.tree, 'later.txt', 'later\n');
-  assert.deepEqual(await bringUpToDate({ ...w.work, test: 'test -f later.txt', checked: w.head }), { commit: later, rebased: true, tests: 'passed' });
+  assert.deepEqual(await bringUpToDate({ ...w.work, test: 'test -f later.txt', checked: w.head }), { commit: later, base: sh(w.remote, 'rev-parse', 'main'), rebased: true, tests: 'passed' });
 });
 
 test('a conflict is told with the files, and the copy is as it was', async () => {

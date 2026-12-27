@@ -2130,7 +2130,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     const h = handIns.get(handInId);
     if (!h || h.task_id !== taskId) throw new DomainError('not_found', `Task ${taskId} has no such hand-in.`);
     const allowed: Record<HandInResult['result'], NextStep[]> = {
-      verified: ['verify'],
+      // Another commit than the checked one turned up when it was to be delivered.
+      verified: ['verify', 'deliver'],
       refused: ['verify', 'deliver'],
       conflict: ['verify', 'deliver'],
       delivered: ['deliver'],
@@ -2138,7 +2139,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
       reviewed: ['review'],
       unreviewed: ['review'],
     };
-    if (!allowed[r.result].includes(h.next)) throw new DomainError('invalid_state', `Hand-in ${h.number} of task ${taskId} does not wait for that any more.`);
+    const known = r.result === 'verified' && h.next === 'deliver' && r.commit === h.commit_sha;
+    if (known || !allowed[r.result].includes(h.next)) throw new DomainError('invalid_state', `Hand-in ${h.number} of task ${taskId} does not wait for that any more.`);
     if (r.result === 'reviewed' && r.commit !== h.commit_sha) throw new DomainError('invalid_state', `The review is of another commit than hand-in ${h.number} of task ${taskId}.`);
     const git = r.result === 'verified' ? normalizeGit({ branch: r.branch, commit_sha: r.commit }) : r.result === 'delivered' ? normalizeGit({ ...(r.pr_url !== null && { pr_url: r.pr_url }), commit_sha: r.commit }) : {};
     if (r.result === 'delivered' && r.pr_url !== null && !git.pr_url) throw new DomainError('invalid_input', 'pr_url must say where the pull request is.');
@@ -2150,6 +2152,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
           moveOn(task, handIns.get(h.id)!);
           break;
         case 'delivered':
+          // Said to change nothing, so nobody was asked to read it; and there are commits after all.
+          if (r.pr_url !== null && h.mark === null && h.base_sha === h.commit_sha && reviewerOf(taskId)?.on) markUnreviewed(h, 'It had no commits when it was checked, and has some now.');
           handIns.set(h.id, { commit_sha: r.commit, tests: r.tests, rebased: r.rebased || h.rebased ? 1 : 0 });
           giveToOwner(task, h);
           break;
@@ -2175,6 +2179,13 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
 
   /** A checked hand-in is reviewed next, unless it is the orchestrator's own, the owner has it already, or there is nothing to read. */
   function moveOn(task: Task, h: HandIn): void {
+    if (h.mark === 'reviewed') {
+      // Another commit was. The owner who has it already does not wait for a second review.
+      const again = task.status === 'in_progress';
+      if (!again) markUnreviewed(h, 'Commits were added after the review.');
+      else handIns.unreview(h.id);
+      h = handIns.get(h.id)!;
+    }
     if (h.by_orchestrator) handIns.set(h.id, { mark: 'not_independent' });
     else if (h.mark === null && task.status === 'in_progress' && h.base_sha !== h.commit_sha && reviewerOf(task.id)?.on) return handIns.set(h.id, { next: 'review' });
     goOn(task, h);

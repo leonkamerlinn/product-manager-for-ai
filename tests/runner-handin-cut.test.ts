@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { saveConfig } from '../runner/config.ts';
-import { isolateGit, pushFromElsewhere, sh, tmp } from './support/git.ts';
+import { commit, isolateGit, pushFromElsewhere, sh, tmp } from './support/git.ts';
 import { alive, starts, until } from './support/runner.ts';
 import { world } from './support/world.ts';
 
@@ -87,6 +87,23 @@ test('the default branch moved on after the check: brought up to date and tested
   assert.equal(there(w, `pm/${id}-behind`), d.hand_ins[0].commit_sha);
   assert.ok(existsSync(join(w.worktree(id), 'elsewhere.txt')));
   assert.notEqual(d.runtime?.state, 'waiting', 'it does not say any more that it waits');
+});
+
+test('a commit added between the check and the delivery is checked before it is delivered', async (t) => {
+  const w = await world(t, { github: true, repo: { test_command: 'test ! -f broken.txt' } });
+  w.gh.pushes('ERROR: not now');
+  const runner = w.make({ choreRetryMs: [60_000, 60_000] });
+  await runner.start();
+  const id = await toBuild(w, 'Added to');
+  await until(async () => (await w.detail(id)).runtime?.state === 'waiting', 'the first try to fail');
+  await runner.stop();
+  w.gh.pushes(null);
+  const added = commit(w.worktree(id), 'more.txt', 'more\n');
+  await w.make().start();
+  const d = await inReview(w, id);
+  assert.equal(d.hand_ins[0].commit_sha, added);
+  assert.equal(there(w, `pm/${id}-added-to`), added);
+  assert.deepEqual(w.calls.results, ['verified', 'verified', 'delivered']);
 });
 
 test('a build on top of work that is not on GitHub yet waits for it', async (t) => {

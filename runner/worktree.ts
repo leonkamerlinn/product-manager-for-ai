@@ -108,7 +108,10 @@ export async function originUrl(repoPath: string): Promise<string | null> {
   return (await tryGit(repoPath, ['remote', 'get-url', '--push', 'origin']))?.trim() || null;
 }
 
-/** The setting that would send git's words to another place than the address it is given; null when there is none. */
+/** An address, or a setting's name with one in it, without the name and password that may be in it. */
+export const withoutLogin = (text: string): string => text.replace(/\/\/[^/\s]*@/g, '//');
+
+/** The setting that would send git's words to another place than the address it is given, for people to read; null when there is none. */
 export async function sentElsewhere(cwd: string, address: string): Promise<string | null> {
   const settings = await git(cwd, ['config', '-z', '--get-regexp', '^(url|remote)\\.']).catch((e: Error) => {
     // Nothing of the kind is set.
@@ -118,7 +121,7 @@ export async function sentElsewhere(cwd: string, address: string): Promise<strin
   for (const setting of settings.split('\0').filter(Boolean)) {
     const cut = setting.indexOf('\n');
     const [name, value] = cut < 0 ? [setting, ''] : [setting.slice(0, cut), setting.slice(cut + 1)];
-    if (/^url\..*\.(?:insteadof|pushinsteadof)$/is.test(name) ? address.startsWith(value) : name.startsWith(`remote.${address}.`)) return name;
+    if (/^url\..*\.(?:insteadof|pushinsteadof)$/is.test(name) ? address.startsWith(value) : name.startsWith(`remote.${address}.`)) return withoutLogin(name);
   }
   return null;
 }
@@ -295,16 +298,14 @@ export async function ensureWorktree(req: WorktreeRequest): Promise<{ path: stri
     const taken = new Set(trees.map((t) => t.branch).filter((b): b is string => b !== null));
     await fetch();
 
-    const onExisting = async (branch: string) => {
-      await git(repoPath, [...safe, 'worktree', 'add', '--quiet', path, branch]);
+    const add = async (branch: string, how: string[]) => {
+      await git(repoPath, [...safe, 'worktree', 'add', '--quiet', ...(req.onlyWithWork ? ['--no-checkout'] : []), ...how]);
+      if (req.onlyWithWork) await fillCopy(repoPath, path, safe);
       writeFileSync(branchNote(path), `${branch}\n`);
       return { path, branch, created: true, setAside };
     };
-    const onNew = async (branch: string, from: string) => {
-      await git(repoPath, [...safe, 'worktree', 'add', '--quiet', '--no-track', '-b', branch, path, from]);
-      writeFileSync(branchNote(path), `${branch}\n`);
-      return { path, branch, created: true, setAside };
-    };
+    const onExisting = (branch: string) => add(branch, [path, branch]);
+    const onNew = (branch: string, from: string) => add(branch, ['--no-track', '-b', branch, path, from]);
 
     // The branch on record is used when it can be. Never the default branch: work on it would not be the task's own.
     const base = await baseRef(repoPath);
@@ -325,6 +326,17 @@ export async function ensureWorktree(req: WorktreeRequest): Promise<{ path: stri
     for (let n = 2; earlier.includes(branch); n++) branch = `${wanted}-${n}`;
     return onNew(branch, base);
   });
+}
+
+/** Puts the files into a copy that was made without them, with the settings that are in force in the copy itself: its branch may bring in some of its own. */
+async function fillCopy(repoPath: string, path: string, safe: string[]): Promise<void> {
+  try {
+    await git(path, [...(await safeGitArgs(path)), 'reset', '--quiet', '--hard']);
+  } catch (e) {
+    // Without its files it would look as if they had all been deleted.
+    await git(repoPath, [...safe, 'worktree', 'remove', '--force', path]).catch(() => {});
+    throw e;
+  }
 }
 
 /** The branches the runner made for a task in a repository: `pm/<id>` and `pm/<id>-…`. */
@@ -392,14 +404,7 @@ export async function ensureChatWorktree(req: ChatWorktreeRequest): Promise<{ pa
       for (let n = 2; await refExists(repoPath, `refs/heads/${branch}`); n++) branch = `${wanted}-${n}`;
       await git(repoPath, [...safe, 'worktree', 'add', '--quiet', '--no-checkout', '--no-track', '-b', branch, path, base]);
     }
-    try {
-      // The files come after, with the settings that are in force in the copy itself.
-      await git(path, [...(await safeGitArgs(path)), 'reset', '--quiet', '--hard']);
-    } catch (e) {
-      // Without its files it would look as if they had all been deleted.
-      await git(repoPath, [...safe, 'worktree', 'remove', '--force', path]).catch(() => {});
-      throw e;
-    }
+    await fillCopy(repoPath, path, safe);
     return { path, branch, base, created: true, setAside };
   });
 }

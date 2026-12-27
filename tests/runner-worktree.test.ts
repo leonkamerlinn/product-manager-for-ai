@@ -258,3 +258,19 @@ test('a git that fails says what failed, not every setting it was given', async 
   rmSync(remote, { recursive: true });
   await assert.rejects(chat(tmp('home'), repo), (e: Error) => /^git fetch --quiet origin failed in /.test(e.message) && !e.message.includes('core.hooksPath'));
 });
+
+test('a copy made with no agent to follow runs no program that the repository names, also not one that only its own branch brings in', async () => {
+  const [home, repo] = [tmp('home'), makeRepo()];
+  const first = await ask(home, repo);
+  commit(first.path, '.gitattributes', '*.txt filter=loud\n');
+  commit(first.path, 'a.txt', 'a\n');
+  sh(repo, 'worktree', 'remove', '--force', first.path);
+  const ran = join(tmp('ran'), 'ran');
+  const extra = join(tmp('extra'), 'config');
+  writeFileSync(extra, `[filter "loud"]\n\tsmudge = "touch ${ran}; cat"\n`);
+  sh(repo, 'config', 'includeIf.onbranch:pm/**.path', extra);
+  const again = await ask(home, repo, { recordedBranch: first.branch, hasWork: true, onlyWithWork: true });
+  assert.equal(readFileSync(join(again.path, 'a.txt'), 'utf8'), 'a\n');
+  assert.equal(sh(again.path, 'status', '--porcelain'), '');
+  assert.equal(existsSync(ran), false);
+});

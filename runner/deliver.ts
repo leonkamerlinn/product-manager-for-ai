@@ -28,9 +28,9 @@ async function takeBack(tree: string, safe: string[]): Promise<void> {
 /**
  * The task's branch with the newest default branch in it, and its tests run on what is there.
  * `checked`: the commit that passed before, which passes still when nothing changed (`tests` is
- * null then). Throws `Conflict`, with the copy as it was, or `Refused`.
+ * null then). `base`: the default branch's newest commit, where the work begins now. Throws `Conflict`, with the copy as it was, or `Refused`.
  */
-export async function bringUpToDate(o: WorkToCheck & { checked: string | null }): Promise<{ commit: string; rebased: boolean; tests: 'passed' | 'none' | null }> {
+export async function bringUpToDate(o: WorkToCheck & { checked: string | null }): Promise<{ commit: string; base: string; rebased: boolean; tests: 'passed' | 'none' | null }> {
   const { worktree: tree, base } = o;
   const safe = o.safe ?? [];
   await takeBack(tree, safe);
@@ -49,9 +49,9 @@ export async function bringUpToDate(o: WorkToCheck & { checked: string | null })
     }
   }
   const commit = await git(tree, ['rev-parse', 'HEAD']);
-  if (commit === o.checked) return { commit, rebased: false, tests: null };
+  if (commit === o.checked) return { commit, base: baseHead, rebased: false, tests: null };
   if (o.test) await runTests(o.test, tree, o.testTimeout ?? TEST_TIMEOUT_S, o);
-  return { commit, rebased: o.checked !== null, tests: o.test ? 'passed' : 'none' };
+  return { commit, base: baseHead, rebased: o.checked !== null, tests: o.test ? 'passed' : 'none' };
 }
 
 // ---------- pushing ----------

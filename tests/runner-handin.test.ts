@@ -73,6 +73,16 @@ test('commits made after the hand-in are checked and delivered too', async (t) =
   assert.equal(there(w, `pm/${id}-late`), head);
 });
 
+test("what a build changed is held against the remote's default branch, whatever this copy takes that for", async (t) => {
+  // The agent's own commit is the default branch here now: then there would be nothing to review.
+  const w = await world(t, { github: true, spec: { then: 'git update-ref refs/remotes/origin/main HEAD' } });
+  await w.make().start();
+  const id = await toBuild(w, 'Moves the mark');
+  const [h] = (await inReview(w, id)).hand_ins;
+  assert.equal(h.base_sha, sh(w.remote, 'rev-parse', 'main'));
+  assert.notEqual(h.base_sha, h.commit_sha);
+});
+
 test('a build that changed nothing in the repository goes to the owner without a pull request', async (t) => {
   const w = await world(t, { github: true, spec: { noCommit: true } });
   await w.make().start();
