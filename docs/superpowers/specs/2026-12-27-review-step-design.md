@@ -1,6 +1,6 @@
 # The Senior Orchestrator reviews every build, and Antigravity builds (design)
 
-Status: waits for the owner's approval. Checked against the code by a fresh reader on 27 Dec 2026, and corrected. Phase 2, Release 2 of `docs/promt.md`. Three parts, built, released and tried out in this order:
+Status: approved by the owner on 27 Dec 2026. Checked against the code by a fresh reader the same day, and corrected. Phase 2, Release 2 of `docs/promt.md`. Three parts, built, released and tried out in this order:
 
 1. **The runner hands work in**: the checks, the push and the pull request move out of the agents.
 2. **The review**: a step of its own in Plan desk, done by the Senior Orchestrator.
