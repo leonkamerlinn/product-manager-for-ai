@@ -22,7 +22,7 @@ const GITHUB_MS = 60_000;
 
 // ---------- up to date ----------
 /** A runner that was stopped in the middle left its rebase half done: the branch itself is where it was. */
-async function takeBack(tree: string, safe: string[]): Promise<void> {
+export async function takeBack(tree: string, safe: string[]): Promise<void> {
   const at = (await git(tree, ['rev-parse', '--git-path', 'rebase-merge', '--git-path', 'rebase-apply'])).split('\n');
   if (at.some((path) => existsSync(resolve(tree, path)))) await git(tree, [...safe, 'rebase', '--abort']);
 }
@@ -133,16 +133,17 @@ const MARKS: Record<HandInMark, string> = {
  * An agent's words, on GitHub. A name with an @ would notify a person there, and #12 is a task of
  * Plan desk but an issue there ("Fixes #12" closes it). Outside of code both are taken apart.
  */
+export const apart = (text: string) => text.replace(/(^|[^\w`])@(?=[A-Za-z0-9])/g, '$1@\u200b').replace(/#(?=\d)/g, '#\u200b').replace(/\bGH-(?=\d)/gi, '$&\u200b');
 const quiet = (text: string) =>
   text
     .replace(/<!--\s*\/?plan-desk\s*-->/g, '')
     .split(/(```[\s\S]*?```|`[^`\n]*`)/)
-    .map((part, n) => (n % 2 ? part : part.replace(/(^|[^\w`])@(?=[A-Za-z0-9])/g, '$1@\u200b').replace(/#(?=\d)/g, '#\u200b').replace(/\bGH-(?=\d)/gi, '$&\u200b')))
+    .map((part, n) => (n % 2 ? part : apart(part)))
     .join('')
     .trim();
 
 /** Folders of this Mac have the owner's name in them: the repository's (`folders`) are called that, and the rest begins at `~`. */
-function nowhere(text: string, folders: string[]): string {
+export function nowhere(text: string, folders: string[]): string {
   const as = (path: string, name: string) => (t: string) => t.replace(new RegExp(`(?:/private)?${path.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')}(?![\\w-])`, 'g'), name);
   const names = [...folders].sort((a, b) => b.length - a.length).map((f) => as(f.replace(/^\/private(?=\/)/, ''), 'path/to/repository'));
   return [...names, as(homedir(), '~')].reduce((t, name) => name(t), text);

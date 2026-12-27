@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { AgentModel, HandInResult } from '../server/domain/types.ts';
-import type { RunnerItem } from './client.ts';
+import type { Built, RunnerItem } from './client.ts';
 import { expandHome, type RunnerConfig } from './config.ts';
 import type { AgentDriver, RunEnd, RunningAgent, StreamFacts } from './drivers.ts';
 import { ensureGuardHooks, guardEnv } from './guard.ts';
@@ -55,6 +55,10 @@ export interface RunOutcome {
   fresh: string | null;
   /** What Plan desk is told of the hand-in the run was about: the verdict of a review. */
   result: HandInResult | null;
+  /** What the build of an agent without Plan desk's tools came to, for Plan desk (build.ts). */
+  built: Built | null;
+  /** The task waited for something else before it began. */
+  late: boolean;
   /** As `fresh`, and the task's work was only in that copy: its next run would not find it. */
   workGone: string | null;
 }
@@ -82,11 +86,25 @@ const span = (ms: number) => (ms >= 60_000 ? `${Math.round(ms / 60_000)} minutes
 
 /** The outcome of a run that never started. */
 export function noRun(sessionId: string, failure: string | null = null): RunOutcome {
-  return { exitCode: null, facts: { ...NO_FACTS }, timedOut: false, gatePassed: false, sessionId, logPath: '', started: false, failure, worktree: null, branch: null, fresh: null, workGone: null, result: null };
+  return { exitCode: null, facts: { ...NO_FACTS }, timedOut: false, gatePassed: false, sessionId, logPath: '', started: false, failure, worktree: null, branch: null, fresh: null, workGone: null, result: null, built: null, late: false };
 }
 
 /** The task has been built, in part at least. A plan may be changed in the middle of a build: the branch on record says that one began. */
 export const hasWork = (item: RunnerItem): boolean => !!item.git?.branch || item.status === 'in_progress' || item.status === 'needs_review';
+
+/** Waits for the agent's end, and stops it when it takes too long: `tooLong` says so in words. */
+export async function untilOver(deps: Pick<RunDeps, 'onAgent' | 'timeoutMs' | 'config'>, agent: RunningAgent): Promise<{ end: RunEnd; tooLong: string | null }> {
+  deps.onAgent?.(agent);
+  const limit = deps.timeoutMs ?? deps.config.run_timeout_minutes * 60_000;
+  let tooLong: string | null = null;
+  const timer = setTimeout(() => {
+    tooLong = `The run took longer than ${span(limit)} and was stopped.`;
+    agent.stop();
+  }, limit);
+  const end = await agent.done;
+  clearTimeout(timer);
+  return { end, tooLong };
+}
 
 export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> {
   const { item } = run;
@@ -143,7 +161,7 @@ export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> 
 
   const watch = deps.watch?.({ runId: basename(logPath, '.jsonl') });
   watch?.started({ worktree: tree.path, branch: tree.branch, base: gateBase });
-  const agent = deps.driver.start({
+  const { end, tooLong } = await untilOver(deps, deps.driver.start({
     prompt: item.prompt,
     sessionId: run.sessionId,
     resume: run.resume,
@@ -155,24 +173,15 @@ export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> 
     logPath,
     env,
     onEvent: watch ? (e) => watch.event(e) : undefined,
-  });
-  deps.onAgent?.(agent);
-  const limit = deps.timeoutMs ?? deps.config.run_timeout_minutes * 60_000;
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    agent.stop();
-  }, limit);
-  const end = await agent.done;
-  clearTimeout(timer);
+  }));
   const done: RunOutcome = {
     ...outcome,
     exitCode: end.exitCode,
     facts: end.facts,
-    timedOut,
+    timedOut: tooLong !== null,
     gatePassed: existsSync(marker),
     started: true,
-    failure: timedOut ? `The run took longer than ${span(limit)} and was stopped.` : processFailure(run.profile, end),
+    failure: tooLong ?? processFailure(run.profile, end),
     worktree: tree.path,
     branch: tree.branch,
   };

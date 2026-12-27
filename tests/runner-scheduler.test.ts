@@ -194,3 +194,23 @@ test('why a step of a build that was handed in waits is told; of the others only
   assert.deepEqual(schedule({ items: [gaveUp], running: [], config: c, limited: {}, now: NOW }).held, []);
   assert.deepEqual(waits('review:4', { running: [], notBefore: { 1: NOW + 1000 } }), []);
 });
+
+test('Antigravity: it hands over to nobody at its limit, and nobody hands over to it', () => {
+  const on = config({ antigravity: { on: true, command: 'agy' } });
+  const mine = (id: number, more: Partial<RunnerItem> = {}) => item(id, { key: 'start:1', status: 'plan_accepted', execution: { agent_profile: 'antigravity', model: null, effort_level: null }, ...more });
+  assert.deepEqual(plan([mine(1, { runtime: runtime({ session_id: 'agy-1', agent_profile: 'antigravity', item_key: 'start:1' }) })], { config: on }).start.map((s) => [s.profile, s.sessionId]), [['antigravity', 'agy-1']]);
+  const says = (more: Partial<Parameters<typeof schedule>[0]>) => {
+    const out = plan([mine(1)], { config: on, ...more });
+    assert.deepEqual([out.start, out.held.map((h) => h.item.task_id)], [[], [1]], 'the page says why it waits');
+    return out.held[0].reason;
+  };
+  assert.match(says({ limited: { antigravity: NOW + 3 * 3_600_000 } }), /usage limit.*: 15:00 UTC\.$/);
+  assert.match(says({ limited: { antigravity: NOW + 5 * 86_400_000 } }), /: 16 December, 12:00 UTC\.$/);
+  assert.match(says({ config: config() }), /Antigravity is off on this Mac/);
+  assert.match(says({ unusable: { antigravity: 'agy is not installed or not on the PATH.' } }), /agy is not installed/);
+  // Its limits and Claude's say nothing of each other.
+  assert.equal(plan([mine(1)], { config: on, limited: { claude: NOW + 1000, claude2: NOW + 1000 } }).start.length, 1);
+  const claude = plan([item(2)], { config: on, limited: { claude: NOW + 1000, claude2: NOW + 1000 } });
+  assert.deepEqual([claude.start, /Every profile/.test(claude.skipped[0].reason)], [[], true]);
+  assert.match(plan([mine(1)], { config: on, held: { 1: 'You stopped it.' } }).held[0].reason, /You stopped it/);
+});

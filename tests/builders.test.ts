@@ -219,6 +219,36 @@ test('Claude takes over: never in a session of Antigravity\'s, nor the other way
   assert.equal(by(d, id), null);
 });
 
+test('a branch that has to be rebased by hand is Claude\'s to put right: the rest is Antigravity\'s again', () => {
+  const { d } = setup(ON);
+  const id = accepted(d);
+  d.setBuilder(id, { builder: 'antigravity' });
+  starts(d, id);
+  done(d, id);
+  says(d, id, { result: 'conflict', reason: 'origin/main has moved on, and this branch changes the same lines.' });
+  assert.match(keyOf(d, id)!, /^fix:/);
+  assert.deepEqual([by(d, id), itemOf(d, id)!.runtime!.session_id], [null, null], 'it cannot write to git');
+  assert.match(itemOf(d, id)!.prompt, /get_task/);
+  assert.equal(failure(() => begin(d, id)).code, 'invalid_state');
+  runs(d, id, { session_id: 'claude-1' });
+  handIn(d, id);
+  verified(d, id);
+  sendsBack(d, id);
+  assert.equal(by(d, id), 'antigravity');
+});
+
+test('who takes over begins to count anew, and tries what the other one gave up on', () => {
+  const { d } = setup(ON);
+  const id = accepted(d);
+  const key = keyOf(d, id)!;
+  runs(d, id, { state: 'gave_up', session_id: 'claude-1', item_key: key, attempts: 3, detail: 'It failed.' });
+  assert.deepEqual([itemOf(d, id)!.runtime!.state, itemOf(d, id)!.runtime!.attempts], ['gave_up', 3]);
+  d.setBuilder(id, { builder: 'antigravity' });
+  const { state, attempts, session_id } = itemOf(d, id)!.runtime!;
+  assert.deepEqual([state, attempts, session_id], ['stopped', 0, null]);
+  assert.equal(d.getTaskDetail(id).runtime!.state, 'gave_up', 'the page says how it was until it runs again');
+});
+
 test('a message ends the step it was at, and is what the next one begins with', () => {
   const { d } = setup(ON);
   const id = accepted(d);

@@ -1062,8 +1062,9 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     return builderChoiceOf(taskId);
   }
 
-  /** Is this step Antigravity's? It builds and puts right what it built; nothing of the orchestrator's. */
+  /** Is this step Antigravity's? It builds and puts right what it built; nothing of the orchestrator's, and no rebase: it cannot write to git. */
   function isAntigravitys(taskId: number, key: string): boolean {
+    if (key.startsWith('fix:') && handIns.hasConflict(taskId)) return false;
     const builds = /^(?:start|build|fix):/.test(key) || (key.startsWith('msg:') && getTask(taskId).status === 'in_progress');
     return builds && executionOf(taskId).agent_profile !== 'manual' && roleOf(taskId, key) === 'work' && buildsOf(taskId).by === ANTIGRAVITY;
   }
@@ -2517,9 +2518,9 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
   /** The runtime as the next run of a step needs it: with the session that this step goes on in, and its account. */
   function runtimeFor(taskId: number, key: string): Runtime | null {
     const runtime = sessionFor(taskId, key);
-    // Claude cannot go on in a session of Antigravity's, nor the other way round.
-    const foreign = !!runtime?.session_id && (runtime.agent_profile === ANTIGRAVITY) !== isAntigravitys(taskId, key);
-    return foreign ? { ...runtime!, agent_profile: null, session_id: null } : runtime;
+    // Claude cannot go on in a session of Antigravity's, nor the other way round, and what one of them failed at the other has not tried.
+    const foreign = !!runtime?.agent_profile && (runtime.agent_profile === ANTIGRAVITY) !== isAntigravitys(taskId, key);
+    return foreign ? { ...runtime!, state: 'stopped', agent_profile: null, session_id: null, attempts: 0, detail: '' } : runtime;
   }
 
   function sessionFor(taskId: number, key: string): Runtime | null {

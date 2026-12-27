@@ -224,11 +224,14 @@ export function createHandIns({ one, all, run, insert }: Sql, now: () => string)
   /** The owner has it now. */
   const given = (id: number, more: Partial<Row> = {}) => set(id, { next: 'over', outcome: 'given', ended_at: now(), ...more });
 
+  /** It came back because the runner could not bring its branch up to date. */
+  const hasConflict = (taskId: number): boolean => newest(taskId)?.outcome === 'conflict';
+
   /** Its work is on this Mac only, as far as Plan desk knows. */
   function isUndelivered(taskId: number): boolean {
     const h = newest(taskId);
     return !!h && (h.undelivered !== null || h.next === 'verify' || h.next === 'deliver');
   }
 
-  return { list, open, newest: (taskId: number): HandIn | null => (newest(taskId) ? read(newest(taskId)!) : null), get: (id: number): HandIn | null => { const h = one<Row>('SELECT * FROM hand_ins WHERE id = ?', id); return h ? read(h) : null; }, set, create, gaveUp, end, interrupt, replanned, sendBack, reviewed, unreview, waitingForReview, toldOfLate, given, isFinishing, isUndelivered };
+  return { list, open, newest: (taskId: number): HandIn | null => (newest(taskId) ? read(newest(taskId)!) : null), get: (id: number): HandIn | null => { const h = one<Row>('SELECT * FROM hand_ins WHERE id = ?', id); return h ? read(h) : null; }, set, create, gaveUp, end, interrupt, replanned, sendBack, reviewed, unreview, waitingForReview, toldOfLate, given, isFinishing, isUndelivered, hasConflict };
 }

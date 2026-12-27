@@ -2,6 +2,7 @@
 // the config and the usage limits go in; the runs to start, and why the rest wait, come out.
 import type { RunnerItem } from '../server/domain/types.ts';
 import { isChore, isHandInStep } from '../server/domain/handIns.ts';
+import { ANTIGRAVITY } from './antigravity.ts';
 import type { RunnerConfig } from './config.ts';
 
 export interface PlannedRun {
@@ -38,6 +39,12 @@ export interface Schedule {
 }
 
 const hhmm = (ms: number) => new Date(ms).toISOString().slice(11, 16);
+
+/** Its limits are of five hours and of a week: a time alone could be any day's. */
+export function atItsLimit(until: number, now: number): string {
+  const day = until - now > 20 * 3_600_000 ? `${new Date(until).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' })}, ` : '';
+  return `Antigravity has reached its usage limit. It goes on by itself when that is over: ${day}${hhmm(until)} UTC.`;
+}
 
 export function schedule({ items, running, busy = [], config, limited, notBefore = {}, unusable = {}, held: heldFor = {}, now }: ScheduleInput): Schedule {
   const start: PlannedRun[] = [];
@@ -77,7 +84,18 @@ export function schedule({ items, running, busy = [], config, limited, notBefore
       continue;
     }
     const wanted = item.execution.agent_profile ?? config.default_profile;
-    if (!config.drivers[wanted]) {
+    // It hands over to nobody, and takes over from nobody: that Claude builds instead is the owner's to say.
+    const byAntigravity = wanted === ANTIGRAVITY;
+    if (byAntigravity) {
+      const cannot = !config.antigravity.on
+        ? 'Antigravity is off on this Mac. Switch it on in the settings of the app, or let Claude build it.'
+        : (unusable[wanted] ?? (isLimited(wanted) ? atItsLimit(limited[wanted], now) : null));
+      if (cannot) {
+        skip(item, cannot);
+        held.push({ item, reason: cannot });
+        continue;
+      }
+    } else if (!config.drivers[wanted]) {
       wait(item, `No driver named "${wanted}" on this Mac.`);
       continue;
     }
@@ -86,7 +104,7 @@ export function schedule({ items, running, busy = [], config, limited, notBefore
     // What the orchestrator does begins in a session of its own: whoever can takes it.
     const anyone = /^(?:review|finish):/.test(item.key);
     // Starting it would fail three times and give up on every task in the queue.
-    if (unusable[wanted] && !(anyone && other)) {
+    if (!byAntigravity && unusable[wanted] && !(anyone && other)) {
       wait(item, `The "${wanted}" profile cannot run: ${unusable[wanted]}`);
       continue;
     }

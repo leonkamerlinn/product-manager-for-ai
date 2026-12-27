@@ -188,6 +188,8 @@ export async function worktrees(repoPath: string): Promise<{ path: string; branc
  * no branch, and an agent may have switched it, even to the default branch.
  */
 export const branchNote = (path: string) => `${path}.branch`;
+/** What the copy was set up for (build.ts), beside it as well. */
+export const setupNote = (path: string) => `${path}.setup`;
 const notedBranch = (path: string): string | null => {
   try {
     return readFileSync(branchNote(path), 'utf8').trim() || null;
@@ -503,7 +505,7 @@ export async function removeIfFinished(req: RemoveRequest): Promise<boolean> {
   return withRepoLock(req.home, req.repoPath, async () => {
     // Without --force git refuses a folder with changes, should some have appeared since the look above.
     const removed = (await tryGit(req.repoPath, ['worktree', 'remove', path])) !== null && !existsSync(path);
-    if (removed) rmSync(branchNote(path), { force: true });
+    if (removed) for (const note of [branchNote(path), setupNote(path)]) rmSync(note, { force: true });
     return removed;
   });
 }
