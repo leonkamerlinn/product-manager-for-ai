@@ -93,7 +93,7 @@ Who builds, when more than one place says so: what the owner chose under **Built
 
 ## Part 1: the runner hands work in
 
-- The checks of `runner/gate.ts` (right branch, all committed, has the newest default branch, tests pass) become one function that both ways in use:
+- The checks of `runner/gate.ts` (right branch, all committed, has the newest default branch, tests pass) become one function, used in both ways of handing in:
   - **Claude**: the hook on `submit_for_review`, as today, so it can still put things right in the same session. The call needs no `pr_url` any more. It leaves the hand-in on the server as *waiting for the runner*; the runner adds the commit and the result of the checks from the hook's marker. Without a marker (the CLI ignored the settings file) the runner does the checks itself. Nothing is reviewed, or shown as tested, before that.
   - **Any other builder**: the runner itself, when the agent's process has ended. What a check says goes back to the same session as the next prompt, three times at most.
 - The runner itself pushes, not the hook: the commit that was checked, by its name, to the task's branch only. `--force-with-lease` after a rebase, never the default branch.
@@ -147,7 +147,9 @@ Who builds, when more than one place says so: what the owner chose under **Built
 - **It only builds**: the steps `start`, `build` and `fix`. Plans, answers to messages about the plan, checks and reviews stay with Claude. `finish` is the orchestrator's.
 - **It does not talk to Plan desk.** The runner starts the work for it on the server, and its prompt has everything: the brief, the pictures as files it may read, the way the repository works. Its answer has fixed fields: `done` or `stuck`, a summary, test steps, and why it is stuck.
 - **Before it starts**, the runner runs the project's `setup_command` in the copy, once, and again when the lock file changed, because the agent cannot install anything.
-- **The runner commits**, with the first line of the summary. The repository's `.git` stays closed to it: who can write there can have git start a program outside the sandbox the next time the runner or the owner uses it. That is the wall that Claude's builds do not have.
+- **The runner commits**, with the first line of the summary. The repository's `.git` stays closed to it: who can write there can have git start a program outside the sandbox the next time the runner or the owner uses it. The copy's own `.git` is a small file that says where the repository is, and the agent can write it. So before the runner uses git there, it checks that the file still leads to the project's repository, and stops if not.
+- **What the sandbox does not cover.** It holds while Antigravity works. The project's tests are run by the runner, outside of it, and they contain code Antigravity wrote. That code then has the owner's rights on this Mac, as with Claude's builds today. The review comes after the tests, so it does not prevent this.
+- **The owner's tool servers.** Antigravity's runs can call the tool servers the owner has set up in it, and those work outside the sandbox. The runner has to start it without them. How is not proven yet (`--settings` is the likely way, for one run only), so it is the first thing part 3 tries. If it cannot be done, part 3 stops there and the owner decides. The owner's own settings are not changed for it.
 - **A message from the owner** while it builds is in its next prompt, and the runner starts that at once. If the message changes the plan, it says `stuck`, and Claude takes over the plan.
 - **Stuck, three refused hand-ins, or three failed runs**: `finish` by the orchestrator, who can also change the plan and ask the owner. The page says why.
 - **At its limit** it waits, and the page says until when, with **Let Claude build it** beside it. It does not move to Claude by itself: that would spend what this is meant to save.
