@@ -8,7 +8,6 @@ import { expandHome, type RunnerConfig } from './config.ts';
 import type { AgentDriver, RunEnd, RunningAgent, StreamFacts } from './drivers.ts';
 import { ensureGuardHooks, guardEnv } from './guard.ts';
 import { putBack, VERDICT_SCHEMA, verdictOf } from './review.ts';
-import { safeGitArgs } from './safeGit.ts';
 import { allowedServersOf, runSettings } from './runSettings.ts';
 import type { PlannedRun } from './scheduler.ts';
 import type { RunWatch } from './watch.ts';
@@ -106,7 +105,7 @@ export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> 
   const h = item.key.startsWith('review:') ? item.hand_in! : null;
   const asHandedIn = async () => {
     const ref = `refs/plandesk/review/${h!.id}-${stamp(now())}`;
-    if (await putBack({ worktree: tree.path, branch: tree.branch, commit: h!.commit_sha!, ref, safe: await safeGitArgs(tree.path) })) {
+    if (await putBack({ worktree: tree.path, branch: tree.branch, commit: h!.commit_sha!, ref })) {
       deps.tell?.(`the files of this task's copy were not as they were handed in when build ${h!.number} was reviewed. They are again. What was there is kept: git show ${ref}`);
     }
   };

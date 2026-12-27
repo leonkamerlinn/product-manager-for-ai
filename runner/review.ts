@@ -3,6 +3,7 @@
 import type { HandInResult } from '../server/domain/types.ts';
 import { normalizeResult } from '../server/domain/handIns.ts';
 import { changedPaths, restoreSnapshot, takeSnapshot } from './chat/snapshot.ts';
+import { safeGitArgs } from './safeGit.ts';
 import { git } from './worktree.ts';
 
 /** The fixed fields of the answer. The server asks for them in words too (renderReviewPrompt). */
@@ -40,12 +41,13 @@ export function verdictOf(answer: unknown, by: By): HandInResult {
 
 /**
  * The task's copy on its branch, at the commit that was handed in, with nothing changed. What was
- * there instead is kept under `ref`. False when it was so already. `safe`: see safeGit.ts.
+ * there instead is kept under `ref`. False when it was so already.
  */
-export async function putBack(o: { worktree: string; branch: string; commit: string; ref: string; safe: string[] }): Promise<boolean> {
+export async function putBack(o: { worktree: string; branch: string; commit: string; ref: string }): Promise<boolean> {
   const { worktree: tree, branch, commit, ref } = o;
-  // Never a hook of the repository's: changing a ref would start one too.
-  const run = (...args: string[]) => git(tree, [...o.safe, ...args]);
+  // Never a hook of the repository's: changing a ref would start one too. Looked up for each command: some
+  // settings are in force only on a certain branch, and the branch changes on the way.
+  const run = async (...args: string[]) => git(tree, [...(await safeGitArgs(tree)), ...args]);
   const at = `refs/heads/${branch}`;
   const on = await run('symbolic-ref', '--quiet', 'HEAD').catch(() => null);
   const [head, tip] = [await run('rev-parse', 'HEAD'), await run('rev-parse', at)];

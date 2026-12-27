@@ -47,10 +47,32 @@ test('putting a copy back after a review runs no hook of the repository', async 
   mkdirSync(join(dir, '.git', 'hooks'), { recursive: true });
   for (const hook of ['post-checkout', 'post-index-change', 'reference-transaction']) writeFileSync(join(dir, '.git', 'hooks', hook), `#!/bin/sh\necho ${hook} >> ${mark}\n`, { mode: 0o755 });
 
-  assert.equal(await putBack({ worktree: dir, branch: main, commit: built, ref: 'refs/plandesk/review/1-1', safe: await safeGitArgs(dir) }), true);
+  assert.equal(await putBack({ worktree: dir, branch: main, commit: built, ref: 'refs/plandesk/review/1-1' }), true);
   assert.equal(existsSync(mark), false, existsSync(mark) ? readFileSync(mark, 'utf8') : '');
   rmSync(join(dir, '.git', 'hooks'), { recursive: true });
   assert.deepEqual([sh(dir, 'rev-parse', main), sh(dir, 'rev-parse', 'HEAD'), readFileSync(join(dir, 'a.txt'), 'utf8')], [built, built, 'a\n']);
+});
+
+test('nor does one that its settings name only for the branch it is put back on', async () => {
+  const dir = makeRepo();
+  commit(dir, 'a.txt', 'a\n');
+  const [built, main] = [sh(dir, 'rev-parse', 'HEAD'), sh(dir, 'symbolic-ref', '--short', 'HEAD')];
+  const mark = join(tmp('mark'), 'ran');
+  const late = join(tmp('late'), 'config');
+  writeFileSync(late, `[hook "late"]\n\tevent = reference-transaction\n\tcommand = echo late >> ${mark}\n`);
+  sh(dir, 'config', `includeIf.onbranch:${main}.path`, late);
+  sh(dir, 'checkout', '-q', '--detach');
+  sh(dir, 'update-ref', `refs/heads/${main}`, sh(dir, 'commit-tree', '-p', built, '-m', 'aside', `${built}^{tree}`));
+  rmSync(mark, { force: true });
+  // This git knows hooks that are named in its settings.
+  sh(dir, '-c', 'hook.x.event=reference-transaction', '-c', `hook.x.command=echo x >> ${mark}`, 'update-ref', 'refs/plandesk/probe', built);
+  const knows = existsSync(mark);
+  rmSync(mark, { force: true });
+
+  await putBack({ worktree: dir, branch: main, commit: built, ref: 'refs/plandesk/review/1-1' });
+  assert.equal(existsSync(mark), false, existsSync(mark) ? readFileSync(mark, 'utf8') : '');
+  assert.equal(sh(dir, '-c', 'core.hooksPath=/dev/null', 'rev-parse', main), built);
+  if (process.platform === 'darwin') assert.equal(knows, true, 'or this test shows nothing');
 });
 
 test('settings that come into force only in the new copy, and those of a repository inside it, do not run either', async () => {
