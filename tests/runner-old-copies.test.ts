@@ -241,6 +241,8 @@ test('a task whose work is gone waits for the owner', async (t) => {
   assert.deepEqual([runtime!.attempts, runtime!.session_id], [0, null]);
   assert.deepEqual([first.stoppedByOwner(), first.lostWork()], [[id], [id]]);
   assert.deepEqual(w.problems(), []);
+  // The note comes just after the word that it waits.
+  await until(async () => (await notes(w, id)).length > 0, 'the note');
   assert.deepEqual(await notes(w, id), [`From the runner: the work on this task was only in the deleted folder of alpha. Its branch is in no repository. The files are in ${place}`]);
   await first.sync();
   // Something else to read is no Start: the agent would look for work that is not there.
