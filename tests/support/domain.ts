@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { openDb } from '../../server/db.ts';
 import { createDomain, DomainError, type Domain } from '../../server/domain/tasks.ts';
-import type { HandIn, HandInResult, RunnerItem, TestStepInput } from '../../server/domain/types.ts';
+import type { HandIn, HandInResult, ReviewProblem, RunnerItem, TestStepInput } from '../../server/domain/types.ts';
 
 export const RUNNER = 'runner-mini-01';
 export const SHA = (n: number) => String(n).padStart(40, 'a');
@@ -78,4 +78,11 @@ export function handIn(d: Domain, id: number, summary = 'Added it.', steps: Test
 }
 
 export const says = (d: Domain, id: number, result: HandInResult, handInId = d.getTaskDetail(id).hand_ins.at(-1)!.id): HandIn => d.handInResult(id, handInId, { runner_id: RUNNER, ...result });
-export const verified = (d: Domain, id: number, n = 1, tests: 'passed' | 'none' = 'passed') => says(d, id, { result: 'verified', commit: SHA(n), branch: `pm/${id}`, tests });
+export const verified = (d: Domain, id: number, n = 1, tests: 'passed' | 'none' = 'passed') => says(d, id, { result: 'verified', commit: SHA(n), base: SHA(0), branch: `pm/${id}`, tests });
+
+/** A runner that reviews what is handed in, as it does from the start. */
+export const REVIEWS = { can: ['deliver', 'review'], review: { on: true, profile: null, model: 'opus', effort: 'high' } };
+export const PROBLEM: ReviewProblem = { file: 'src/export.ts', line: 12, what: 'It leaves out the last row.', fix: 'Go up to and with the last one.' };
+const by = { profile: 'claude', model: 'opus', effort: 'high' } as const;
+export const passes = (d: Domain, id: number, n = 1, note = '') => says(d, id, { result: 'reviewed', commit: SHA(n), ok: true, note, problems: [], ...by });
+export const sendsBack = (d: Domain, id: number, n = 1, problems = [PROBLEM]) => says(d, id, { result: 'reviewed', commit: SHA(n), ok: false, note: '', problems, ...by });

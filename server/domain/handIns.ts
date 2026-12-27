@@ -3,7 +3,7 @@
 // has no record here.
 import type { SQLInputValue } from 'node:sqlite';
 import { DomainError } from './errors.ts';
-import type { Delivery, HandIn, HandInResult, NextStep, TestStepInput } from './types.ts';
+import { AGENT_MODELS, EFFORT_LEVELS, type AgentModel, type Delivery, type EffortLevel, type HandIn, type HandInResult, type NextStep, type Review, type ReviewProblem, type TestStepInput } from './types.ts';
 
 interface Sql {
   one: <T>(sql: string, ...p: SQLInputValue[]) => T | undefined;
@@ -13,12 +13,15 @@ interface Sql {
 }
 
 /** What became of a hand-in. `given`: the owner has it. The rest ended it, or sent it back. */
-type Outcome = 'refused' | 'conflict' | 'given' | 'message' | 'closed' | 'plan' | 'plan_of_orchestrator' | 'by_hand' | 'again';
-type Row = Omit<HandIn, 'by_orchestrator' | 'rebased' | 'test_steps'> & { by_orchestrator: number; rebased: number; test_steps: string; outcome: Outcome | null };
+type Outcome = 'sent_back' | 'refused' | 'conflict' | 'given' | 'message' | 'closed' | 'plan' | 'plan_of_orchestrator' | 'by_hand' | 'again';
+type Row = Omit<HandIn, 'by_orchestrator' | 'rebased' | 'test_steps' | 'review'> & { by_orchestrator: number; rebased: number; test_steps: string; outcome: Outcome | null };
 
 /** In a row: refusals before somebody else takes over, and conflicts. */
 const MAX_REFUSALS = 3;
 const MAX_CONFLICTS = 2;
+/** Since the owner last had it: how often a review sends a build back before the orchestrator finishes it. */
+const MAX_SENT_BACK = 2;
+const MAX_PROBLEMS = 50;
 
 /** The steps the runner does itself, without an agent. */
 export const isChore = (key: string): boolean => /^(?:verify|deliver):/.test(key);
@@ -41,22 +44,45 @@ export function normalizeResult(raw: unknown): HandInResult {
   const commit = () => (typeof r.commit === 'string' && COMMIT_RE.test(r.commit) ? r.commit : refuse('commit must be a whole commit id.'));
   const tests = () => (r.tests === 'passed' || r.tests === 'none' ? r.tests : refuse('tests must be passed or none.'));
   const text = (field: string) => (typeof r[field] === 'string' ? (r[field] as string) : refuse(`${field} must be text.`));
+  const words = (v: unknown, max: number, what: string, empty = false): string => {
+    const said = typeof v === 'string' ? v.trim() : null;
+    if (said === null || (!said && !empty)) return refuse(`${what} must be given in words.`);
+    return said.slice(0, max);
+  };
+  const problem = (raw: unknown): ReviewProblem => {
+    const p = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
+    return { file: words(p.file, 500, "A problem's file"), line: Number.isInteger(p.line) && (p.line as number) > 0 ? (p.line as number) : null, what: words(p.what, 4000, 'What is wrong'), fix: words(p.fix, 4000, 'What to do about it') };
+  };
+  const known = <T extends string>(v: unknown, all: readonly T[]): T | null => (all.includes(v as T) ? (v as T) : null);
   switch (r.result) {
+    case 'reviewed': {
+      if (typeof r.ok !== 'boolean') return refuse('ok must be true or false.');
+      if (!Array.isArray(r.problems) || r.problems.length > MAX_PROBLEMS) return refuse(`problems must be a list of at most ${MAX_PROBLEMS}.`);
+      if (r.ok && r.problems.length) return refuse('A build that passed has no problems.');
+      if (!r.ok && !r.problems.length) return refuse('A build is sent back for at least one problem.');
+      const [model, effort]: [AgentModel | null, EffortLevel | null] = [known(r.model, AGENT_MODELS), known(r.effort, EFFORT_LEVELS)];
+      return { result: 'reviewed', commit: commit(), ok: r.ok, note: words(r.note, 5000, 'The note', true), problems: r.problems.map(problem), profile: words(r.profile, 50, 'Who reviewed it'), model, effort };
+    }
     case 'verified':
-      return { result: 'verified', commit: commit(), branch: text('branch'), tests: tests() };
+      return { result: 'verified', commit: commit(), base: typeof r.base === 'string' && COMMIT_RE.test(r.base) ? r.base : null, branch: text('branch'), tests: tests() };
     case 'refused':
     case 'conflict':
     case 'undelivered':
+    case 'unreviewed':
       return { result: r.result, reason: reason() };
     case 'delivered':
       return { result: 'delivered', pr_url: r.pr_url === null ? null : text('pr_url'), commit: commit(), rebased: r.rebased === true, tests: tests() };
     default:
-      return refuse('result must be verified, refused, conflict, delivered or undelivered.');
+      return refuse('result must be verified, refused, conflict, delivered, undelivered, reviewed or unreviewed.');
   }
 }
 
 export function createHandIns({ one, all, run, insert }: Sql, now: () => string) {
-  const read = ({ outcome: _, ...r }: Row): HandIn => ({ ...r, by_orchestrator: !!r.by_orchestrator, rebased: !!r.rebased, test_steps: JSON.parse(r.test_steps) as TestStepInput[] });
+  function reviewOf(id: number): Review | null {
+    const r = one<Omit<Review, 'problems'> & { problems: string }>('SELECT verdict, note, problems, profile, model, effort, created_at FROM reviews WHERE hand_in_id = ?', id);
+    return r ? { ...r, problems: JSON.parse(r.problems) as ReviewProblem[] } : null;
+  }
+  const read = ({ outcome: _, ...r }: Row): HandIn => ({ ...r, by_orchestrator: !!r.by_orchestrator, rebased: !!r.rebased, test_steps: JSON.parse(r.test_steps) as TestStepInput[], review: reviewOf(r.id) });
 
   const list = (taskId: number): HandIn[] => all<Row>('SELECT * FROM hand_ins WHERE task_id = ? ORDER BY id', taskId).map(read);
   const newest = (taskId: number): Row | undefined => one<Row>('SELECT * FROM hand_ins WHERE task_id = ? ORDER BY id DESC LIMIT 1', taskId);
@@ -147,6 +173,37 @@ export function createHandIns({ one, all, run, insert }: Sql, now: () => string)
     return next;
   }
 
+  /** How often a review sent back what was built from this plan, since the owner last had it. */
+  function timesSentBack(taskId: number): number {
+    let n = 0;
+    let plan: number | null = null;
+    for (const h of all<Row>('SELECT * FROM hand_ins WHERE task_id = ? ORDER BY id DESC', taskId)) {
+      plan ??= h.revision_id;
+      if (h.revision_id !== plan || h.outcome === 'given' || h.outcome === 'by_hand' || h.outcome === 'closed') break;
+      if (h.outcome === 'sent_back') n++;
+    }
+    return n;
+  }
+
+  /** Keeps what the reviewer said. Sent back: to the builder the first time, then to the orchestrator. */
+  function reviewed(h: HandIn, r: Extract<HandInResult, { result: 'reviewed' }>): void {
+    insert(
+      'INSERT INTO reviews (hand_in_id, commit_sha, verdict, note, problems, profile, model, effort, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      h.id,
+      r.commit,
+      r.ok ? 'passed' : 'sent_back',
+      r.note,
+      JSON.stringify(r.problems),
+      r.profile,
+      r.model,
+      r.effort,
+      now(),
+    );
+    if (r.ok) return set(h.id, { mark: 'reviewed' });
+    set(h.id, { outcome: 'sent_back' });
+    set(h.id, { next: timesSentBack(h.task_id) >= MAX_SENT_BACK ? 'finish' : 'fix' });
+  }
+
   /** The owner has it now. */
   const given = (id: number, more: Partial<Row> = {}) => set(id, { next: 'over', outcome: 'given', ended_at: now(), ...more });
 
@@ -156,5 +213,5 @@ export function createHandIns({ one, all, run, insert }: Sql, now: () => string)
     return !!h && (h.undelivered !== null || h.next === 'verify' || h.next === 'deliver');
   }
 
-  return { list, open, newest: (taskId: number): HandIn | null => (newest(taskId) ? read(newest(taskId)!) : null), get: (id: number): HandIn | null => { const h = one<Row>('SELECT * FROM hand_ins WHERE id = ?', id); return h ? read(h) : null; }, set, create, end, interrupt, replanned, sendBack, given, isFinishing, isUndelivered };
+  return { list, open, newest: (taskId: number): HandIn | null => (newest(taskId) ? read(newest(taskId)!) : null), get: (id: number): HandIn | null => { const h = one<Row>('SELECT * FROM hand_ins WHERE id = ?', id); return h ? read(h) : null; }, set, create, end, interrupt, replanned, sendBack, reviewed, given, isFinishing, isUndelivered };
 }

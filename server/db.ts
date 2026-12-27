@@ -345,6 +345,7 @@ CREATE TABLE IF NOT EXISTS hand_ins (
   test_steps TEXT NOT NULL DEFAULT '[]',
   branch TEXT,
   commit_sha TEXT,
+  base_sha TEXT,
   tests TEXT,
   refusal TEXT,
   mark TEXT,
@@ -356,6 +357,36 @@ CREATE TABLE IF NOT EXISTS hand_ins (
   ended_at TEXT
 );
 CREATE INDEX IF NOT EXISTS hand_ins_task ON hand_ins (task_id, id);
+
+-- What a reviewer said of a hand-in. One that was not reviewed after all has its reason in mark_reason.
+CREATE TABLE IF NOT EXISTS reviews (
+  hand_in_id INTEGER PRIMARY KEY REFERENCES hand_ins(id) ON DELETE CASCADE,
+  commit_sha TEXT NOT NULL,
+  verdict TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  problems TEXT NOT NULL DEFAULT '[]',
+  profile TEXT NOT NULL,
+  model TEXT,
+  effort TEXT,
+  created_at TEXT NOT NULL
+);
+
+-- What the owner said about the review of one task. No row: as the runner's settings say.
+CREATE TABLE IF NOT EXISTS task_review (
+  task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+  wanted INTEGER,
+  profile TEXT
+);
+
+-- The sessions of a task that are gone on in: of who builds it (work), and of the orchestrator that
+-- finishes it (finish). A review has none here: each one starts anew.
+CREATE TABLE IF NOT EXISTS task_sessions (
+  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  role TEXT NOT NULL,
+  agent_profile TEXT,
+  session_id TEXT,
+  PRIMARY KEY (task_id, role)
+);
 
 -- A refresh token that was exchanged stays usable for a short time, in case the answer was lost on
 -- the way: until the time in until, or until one of the tokens issued in its place is used.

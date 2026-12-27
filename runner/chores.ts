@@ -75,15 +75,18 @@ export function createChores(deps: ChoresDeps): Chores {
     return { repoPath, work: { home, repo: repoPath, worktree: tree.path, branch: tree.branch, base: await baseRef(repoPath, safe), test: repo.test_command ?? null, safe, env, signal } };
   }
 
+  /** Where the work left the default branch: what is reviewed is the change since then. */
+  const leftAt = ({ worktree, base, safe }: WorkToCheck, commit: string) => git(worktree, [...(safe ?? []), 'merge-base', base, commit]);
+
   /** The hook of the run checked it, and nothing changed since; or else the runner checks it now. */
   async function verify(item: RunnerItem, signal: AbortSignal): Promise<HandInResult> {
     const { work } = await place(item, signal);
     const marker = lastMarker(home, item.task_id);
     const head = await git(work.worktree, ['rev-parse', 'HEAD']);
     const checked = marker && marker.head === head && marker.branch === work.branch ? marker : null;
-    if (checked && (await git(work.worktree, [...work.safe, 'status', '--porcelain'])) === '') return { result: 'verified', commit: head, branch: work.branch, tests: checked.tests };
+    if (checked && (await git(work.worktree, [...work.safe, 'status', '--porcelain'])) === '') return { result: 'verified', commit: head, base: await leftAt(work, head), branch: work.branch, tests: checked.tests };
     const { commit, tests } = await bringUpToDate({ ...work, checked: null });
-    return { result: 'verified', commit, branch: work.branch, tests: tests ?? 'none' };
+    return { result: 'verified', commit, base: await leftAt(work, commit), branch: work.branch, tests: tests ?? 'none' };
   }
 
   async function deliver(item: RunnerItem, signal: AbortSignal): Promise<HandInResult> {

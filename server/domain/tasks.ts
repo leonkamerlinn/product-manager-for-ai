@@ -14,6 +14,7 @@ import {
   renderClaudeView,
   renderPeek,
   renderMessage,
+  renderReviewPrompt,
   renderRunnerPrompt,
   replyImageLabel,
   type MessageParts,
@@ -50,6 +51,8 @@ import type {
   ReplyImage,
   Revision,
   RevisionDetail,
+  Reviewer,
+  ReviewChoice,
   RunnerInfo,
   RunnerItem,
   Runtime,
@@ -237,6 +240,11 @@ export function normalizeExecution(raw: unknown): ExecutionConfig {
   };
 }
 
+/** Who can review: an account of Claude's. */
+const REVIEWERS = ['claude', 'claude2'] as const satisfies readonly AgentProfile[];
+
+type Run = { runner_id: string; item_key: string | null; agent_profile: string | null; session_id: string | null };
+
 /** A runner counts as connected for this long after its last hello. It says hello every 30 seconds. */
 const RUNNER_QUIET_MS = 90_000;
 const RUNNER_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
@@ -280,6 +288,17 @@ export function normalizeHello(raw: unknown): { id: string; info: StoredRunner; 
   if (typeof raw.paused !== 'boolean') refuse('paused must be true or false.');
   const can = raw.can === undefined ? [] : raw.can;
   if (!Array.isArray(can) || can.length > 20 || !can.every((c) => shortText(c, 50))) return refuse('can must be a list of words.');
+  let review: StoredRunner['review'] = null;
+  if (raw.review !== undefined && raw.review !== null) {
+    const r = raw.review;
+    if (!isRecord(r) || typeof r.on !== 'boolean' || (r.profile !== null && !shortText(r.profile, 50))) return refuse('review gives on (true or false), profile, model and effort.');
+    review = {
+      on: r.on,
+      profile: r.profile as string | null,
+      model: oneOf(r.model, AGENT_MODELS, 'Model must be fable, opus, sonnet or haiku.'),
+      effort: oneOf(r.effort, EFFORT_LEVELS, 'Effort must be low, medium, high, xhigh or max.'),
+    };
+  }
   if (raw.stopping !== undefined && typeof raw.stopping !== 'boolean') refuse('stopping must be true or false.');
   if (raw.starting !== undefined && typeof raw.starting !== 'boolean') refuse('starting must be true or false.');
   return {
@@ -293,6 +312,7 @@ export function normalizeHello(raw: unknown): { id: string; info: StoredRunner; 
       running: raw.running as number,
       paused: raw.paused as boolean,
       can: can as string[],
+      review,
       stopping: raw.stopping === true,
     },
     // Not stored: it is said once, by the first hello of a runner's process.
@@ -548,6 +568,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
       hand_ins: handIns.list(id),
       priority: priorityOf(id),
       execution: executionOf(id),
+      review: reviewChoiceOf(id),
+      reviewer: reviewerOf(id),
       runtime: runtimeOf(id),
       hold: holdOf(task),
       blocks: all<{ id: number; title: string; status: Status }>(
@@ -933,7 +955,62 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     const h = handIns.open(task.id);
     if (!h) return;
     if (h.next === 'fix' || h.next === 'finish') handIns.end(task.id, 'by_hand');
-    else giveToOwner(task, h, { undelivered: `You set it to run by hand before the runner had ${h.next === 'deliver' ? 'pushed' : 'checked'} it.` });
+    else {
+      if (h.next === 'review' || (h.next === 'verify' && reviewerOf(task.id)?.on)) markUnreviewed(h, 'You set the task to run by hand before it was reviewed.');
+      giveToOwner(task, h, { undelivered: `You set it to run by hand before the runner had ${h.next === 'verify' ? 'checked' : 'pushed'} it.` });
+    }
+  }
+
+  // ---------- the review ----------
+  function reviewChoiceOf(taskId: number): ReviewChoice {
+    const row = one<{ wanted: number | null; profile: AgentProfile | null }>('SELECT wanted, profile FROM task_review WHERE task_id = ?', taskId);
+    return { on: row?.wanted == null ? null : row.wanted === 1, profile: row?.profile ?? null };
+  }
+
+  /** Who reviews the task, and finishes it when that is needed: by the runner's settings, but for what the owner said of this task. */
+  function reviewerOf(taskId: number): Reviewer | null {
+    const runner = runnerOf(projectNameOfTask(taskId)!);
+    if (!runner?.can.includes('review') || !runner.review) return null;
+    const choice = reviewChoiceOf(taskId);
+    return { ...runner.review, on: choice.on ?? runner.review.on, profile: choice.profile ?? runner.review.profile };
+  }
+
+  /** The owner's word on one task's review. The whole of it: what is left out is as the settings say. */
+  function setReview(taskId: number, raw: unknown): ReviewChoice {
+    const task = getTask(taskId);
+    const { on = null, profile: named = null } = isRecord(raw) ? raw : {};
+    if (on !== null && typeof on !== 'boolean') throw new DomainError('invalid_input', 'Whether a task is reviewed is given as on: true, false or null.');
+    const profile = oneOf(named, REVIEWERS, 'The reviewer must be claude or claude2.');
+    tx(() => {
+      run('DELETE FROM task_review WHERE task_id = ?', taskId);
+      if (on !== null || profile) insert('INSERT INTO task_review (task_id, wanted, profile) VALUES (?, ?, ?)', taskId, on === null ? null : on ? 1 : 0, profile);
+      if (handIns.open(taskId)?.next === 'review' && !(reviewerOf(taskId)?.on ?? on)) toOwnerNow(task, 'The review was turned off while the build waited for it.');
+    });
+    emit(task);
+    return reviewChoiceOf(taskId);
+  }
+
+  /** The owner has it without a review that was wanted. What the orchestrator finished has a mark of its own. */
+  function markUnreviewed(h: HandIn, reason: string): void {
+    handIns.set(h.id, h.by_orchestrator ? { mark: 'not_independent' } : { mark: 'not_reviewed', mark_reason: reason });
+  }
+
+  /** The owner does not wait for the runner or the reviewer. What is still to be pushed is pushed all the same. */
+  function toOwnerNow(task: Task, reason: string): void {
+    const h = handIns.open(task.id)!;
+    if (h.next !== 'deliver') markUnreviewed(h, reason);
+    inOwnersHands(task, h.summary, h.test_steps, false);
+    if (h.next === 'review') goOn(getTask(task.id), h);
+  }
+
+  /** "Show it to me now". */
+  function showNow(taskId: number): HandIn {
+    const task = getTask(taskId);
+    const h = handIns.open(taskId);
+    if (task.status !== 'in_progress' || !h || h.next === 'fix' || h.next === 'finish') throw new DomainError('invalid_state', `Task ${taskId} has no finished build that waits.`);
+    tx(() => toOwnerNow(task, 'You had it shown to you before it was reviewed.'));
+    emit(task);
+    return handIns.get(h.id)!;
   }
 
   /**
@@ -1993,7 +2070,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     const steps = hasSteps(testSteps) ? normalizeSteps(testSteps) : [];
     // One that is open is answered by another, whoever hands it in: nothing gets past the check. "Me by hand" ends them.
     const before = handIns.open(taskId);
-    const by = deliveringRun(taskId) ?? (before && { runner_id: null, agent_profile: null, session_id: null });
+    const by = buildingRun(taskId) ?? (before && { runner_id: null, agent_profile: null, session_id: null });
     const deliver = before?.deliver ?? (by?.runner_id ? deliveryBy(by.runner_id, projectNameOfTask(taskId)!) : null);
     tx(() => {
       saveGit(taskId, g);
@@ -2007,12 +2084,15 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
   }
 
   /** The run that works on the task now, when its runner delivers what is handed in. Also when that runner has gone quiet meanwhile: the work waits for it. */
-  function deliveringRun(taskId: number): { runner_id: string; agent_profile: string | null; session_id: string | null } | null {
-    const row = one<{ runner_id: string; agent_profile: string | null; session_id: string | null }>(
-      "SELECT runner_id, agent_profile, session_id FROM task_runtime WHERE task_id = ? AND state = 'running'",
-      taskId,
-    );
+  function deliveringRun(taskId: number): Run | null {
+    const row = one<Run>("SELECT runner_id, item_key, agent_profile, session_id FROM task_runtime WHERE task_id = ? AND state = 'running'", taskId);
     return row && runnerById(row.runner_id)?.can.includes('deliver') ? row : null;
+  }
+
+  /** That one, when it is not the reviewer's: what is handed in meanwhile is not theirs. */
+  function buildingRun(taskId: number): Run | null {
+    const by = deliveringRun(taskId);
+    return by?.item_key?.startsWith('review:') ? null : by;
   }
 
   const deliveryBy = (runnerId: string, project: string): Delivery | null => runnerById(runnerId)?.projects.find((p) => p.name === project)?.deliver ?? null;
@@ -2037,8 +2117,9 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
   function giveToOwner(task: Task, h: HandIn, o: { undelivered?: string } = {}): void {
     const undelivered = o.undelivered ?? null;
     handIns.given(h.id, { undelivered });
+    const { mark } = handIns.get(h.id)!;
     // They may have it already: what is delivered then is what they asked to have tried again.
-    if (task.status === 'in_progress') inOwnersHands(task, h.summary, h.test_steps, undelivered === null);
+    if (task.status === 'in_progress') inOwnersHands(task, h.summary, h.test_steps, undelivered === null && mark !== 'not_reviewed' && mark !== 'not_independent');
   }
 
   /** What a runner says became of the step that a hand-in waited for. */
@@ -2054,15 +2135,18 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
       conflict: ['verify', 'deliver'],
       delivered: ['deliver'],
       undelivered: ['verify', 'deliver'],
+      reviewed: ['review'],
+      unreviewed: ['review'],
     };
     if (!allowed[r.result].includes(h.next)) throw new DomainError('invalid_state', `Hand-in ${h.number} of task ${taskId} does not wait for that any more.`);
+    if (r.result === 'reviewed' && r.commit !== h.commit_sha) throw new DomainError('invalid_state', `The review is of another commit than hand-in ${h.number} of task ${taskId}.`);
     const git = r.result === 'verified' ? normalizeGit({ branch: r.branch, commit_sha: r.commit }) : r.result === 'delivered' ? normalizeGit({ ...(r.pr_url !== null && { pr_url: r.pr_url }), commit_sha: r.commit }) : {};
     if (r.result === 'delivered' && r.pr_url !== null && !git.pr_url) throw new DomainError('invalid_input', 'pr_url must say where the pull request is.');
     tx(() => {
       saveGit(taskId, git);
       switch (r.result) {
         case 'verified':
-          handIns.set(h.id, { commit_sha: r.commit, branch: git.branch ?? null, tests: r.tests, verified_at: now(), refusal: null });
+          handIns.set(h.id, { commit_sha: r.commit, base_sha: r.base, branch: git.branch ?? null, tests: r.tests, verified_at: now(), refusal: null });
           moveOn(task, handIns.get(h.id)!);
           break;
         case 'delivered':
@@ -2071,6 +2155,14 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
           break;
         case 'undelivered':
           giveToOwner(task, h, { undelivered: r.reason });
+          break;
+        case 'reviewed':
+          handIns.reviewed(h, r);
+          if (r.ok) goOn(task, h);
+          break;
+        case 'unreviewed':
+          markUnreviewed(h, r.reason);
+          goOn(task, h);
           break;
         default:
           // With the owner already, or with nobody left to put it right: the reason is theirs to read.
@@ -2081,8 +2173,15 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     return handIns.get(h.id)!;
   }
 
-  /** A checked hand-in goes to GitHub, where the project works with pull requests, or to the owner. */
+  /** A checked hand-in is reviewed next, unless it is the orchestrator's own, the owner has it already, or there is nothing to read. */
   function moveOn(task: Task, h: HandIn): void {
+    if (h.by_orchestrator) handIns.set(h.id, { mark: 'not_independent' });
+    else if (h.mark === null && task.status === 'in_progress' && h.base_sha !== h.commit_sha && reviewerOf(task.id)?.on) return handIns.set(h.id, { next: 'review' });
+    goOn(task, h);
+  }
+
+  /** Then it goes to GitHub, where the project works with pull requests, or to the owner. */
+  function goOn(task: Task, h: HandIn): void {
     if (h.deliver === 'pr') handIns.set(h.id, { next: 'deliver' });
     else giveToOwner(task, h, h.deliver === 'branch' ? {} : { undelivered: `The runner does not serve ${projectNameOfTask(task.id)} any more, so it did not push this.` });
   }
@@ -2137,8 +2236,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
 
   function readRunner(row: RunnerRow): RunnerInfo {
     // `can` is not in what an older runner's last hello left here.
-    const { stopping, can = [], ...info } = JSON.parse(row.info) as StoredRunner;
-    return { id: row.id, ...info, can, last_seen_at: row.last_seen_at, connected: !stopping && clock() - Date.parse(row.last_seen_at) < RUNNER_QUIET_MS };
+    const { stopping, can = [], review = null, ...info } = JSON.parse(row.info) as StoredRunner;
+    return { id: row.id, ...info, can, review, last_seen_at: row.last_seen_at, connected: !stopping && clock() - Date.parse(row.last_seen_at) < RUNNER_QUIET_MS };
   }
 
   function runnerById(id: string): RunnerInfo | null {
@@ -2248,10 +2347,47 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     };
   }
 
+  /** Whose session a step is part of. A review's is nobody's: the next one starts anew. */
+  function roleOf(taskId: number, key: string | null): 'work' | 'finish' | null {
+    if (key?.startsWith('review:')) return null;
+    return key?.startsWith('finish:') || handIns.isFinishing(taskId) ? 'finish' : 'work';
+  }
+
+  /** The runtime as the next run of a step needs it: with the session that this step goes on in, and its account. */
+  function runtimeFor(taskId: number, key: string): Runtime | null {
+    const runtime = runtimeOf(taskId);
+    const role = roleOf(taskId, key);
+    // A task from before sessions were kept apart has only the one of its last run.
+    if (!runtime || (role === 'work' && !one('SELECT 1 AS x FROM task_sessions WHERE task_id = ?', taskId))) return runtime;
+    const mine = role && one<{ agent_profile: string | null; session_id: string | null }>('SELECT agent_profile, session_id FROM task_sessions WHERE task_id = ? AND role = ?', taskId, role);
+    return { ...runtime, agent_profile: mine ? mine.agent_profile : null, session_id: mine ? mine.session_id : null };
+  }
+
+  /** Who runs a step: the task's own setting; for a review, and for what the orchestrator finishes, the reviewer; for a fix, whoever built it. */
+  function executionFor(taskId: number, key: string): ExecutionConfig {
+    const own = executionOf(taskId);
+    if (own.agent_profile === 'manual') return own;
+    const reviewer = reviewerOf(taskId);
+    if (reviewer && (key.startsWith('review:') || roleOf(taskId, key) === 'finish')) return { agent_profile: reviewer.profile as AgentProfile | null, model: reviewer.model, effort_level: reviewer.effort };
+    if (key.startsWith('fix:') && !own.agent_profile) return { ...own, agent_profile: (handIns.open(taskId)?.builder ?? null) as AgentProfile | null };
+    return own;
+  }
+
   function setRuntime(taskId: number, raw: unknown): Runtime {
     const task = getTask(taskId);
     const r = normalizeRuntime(raw);
     if (!runnerById(r.runner_id)) throw new DomainError('invalid_state', NO_HELLO);
+    const role = roleOf(taskId, r.item_key);
+    if (role) {
+      run(
+        `INSERT INTO task_sessions (task_id, role, agent_profile, session_id) VALUES (?, ?, ?, ?)
+         ON CONFLICT(task_id, role) DO UPDATE SET agent_profile = excluded.agent_profile, session_id = excluded.session_id`,
+        taskId,
+        role,
+        r.agent_profile,
+        r.session_id,
+      );
+    }
     run(
       `INSERT INTO task_runtime (task_id, runner_id, execution_location, agent_profile, session_id, state, item_key, attempts, detail, started_at, updated_at)
        VALUES (?, ?, 'local_mac', ?, ?, ?, ?, ?, ?, ?, ?)
@@ -2358,6 +2494,13 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     return inOrderOfWork(ranked);
   }
 
+  function reviewPrompt(taskId: number): string {
+    const detail = getTaskDetail(taskId);
+    const accepted = detail.revisions.filter((r) => r.state === 'accepted').at(-1)!;
+    const acceptMessage = detail.messages.filter((m) => m.kind === 'accept' && m.revision_id === accepted.id).at(-1);
+    return renderReviewPrompt(detail, accepted, acceptMessage, handIns.open(taskId)!);
+  }
+
   /** An older runner does not know the steps of a hand-in. */
   const knows = (runner: RunnerInfo, key: string): boolean => !isHandInStep(key) || runner.can.includes(key.startsWith('review:') ? 'review' : 'deliver');
 
@@ -2367,8 +2510,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
       ...item,
       project,
       key,
-      execution: executionOf(t.id),
-      runtime: runtimeOf(t.id),
+      execution: executionFor(t.id, key),
+      runtime: runtimeFor(t.id, key),
       deliver,
       git: gitOf(t.id),
       waits_for_prs: all<{ task_id: number; pr_url: string }>(
@@ -2380,7 +2523,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
         .filter(handIns.isUndelivered),
       hands_in: handsIn,
       hand_in: isHandInStep(key) ? handIns.open(t.id) : null,
-      prompt: isChore(key) ? '' : renderRunnerPrompt({ project, taskId: t.id, title: t.title, status: t.status, nextStep: item.next_step, deliver, handsIn, handIn: isHandInStep(key) ? handIns.open(t.id) : null }),
+      prompt: isChore(key) ? '' : key.startsWith('review:') ? reviewPrompt(t.id) : renderRunnerPrompt({ project, taskId: t.id, title: t.title, status: t.status, nextStep: item.next_step, deliver, handsIn, handIn: isHandInStep(key) ? handIns.open(t.id) : null }),
     };
   }
 
@@ -2507,6 +2650,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     setExecution,
     retryRuntime,
     deliverAgain,
+    showNow,
+    setReview,
     handInResult,
     runnerPrompt,
     setHold,

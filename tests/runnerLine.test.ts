@@ -16,6 +16,7 @@ const runner = (more: Partial<RunnerInfo> = {}): RunnerInfo => ({
   running: 1,
   paused: false,
   can: ['deliver'],
+  review: null,
   last_seen_at: minAgo(0),
   connected: true,
   ...more,

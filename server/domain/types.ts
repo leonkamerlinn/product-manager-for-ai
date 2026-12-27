@@ -48,6 +48,36 @@ export type Delivery = (typeof DELIVERIES)[number];
 /** What a handed-in build waits for: see hand_ins in db.ts. */
 export const NEXT_STEPS = ['verify', 'review', 'fix', 'finish', 'deliver', 'over'] as const;
 export type NextStep = (typeof NEXT_STEPS)[number];
+/** Something the reviewer sent a build back for. */
+export interface ReviewProblem {
+  file: string;
+  /** Null: of the whole file. */
+  line: number | null;
+  what: string;
+  fix: string;
+}
+export interface Review {
+  verdict: 'passed' | 'sent_back';
+  /** For the owner. */
+  note: string;
+  problems: ReviewProblem[];
+  profile: string;
+  model: AgentModel | null;
+  effort: EffortLevel | null;
+  created_at: string;
+}
+/** Who reviews finished builds, and finishes what was sent back twice; null for the runner's default. */
+export interface Reviewer {
+  on: boolean;
+  profile: string | null;
+  model: AgentModel | null;
+  effort: EffortLevel | null;
+}
+/** What the owner said about one task's review; null: as the settings say. */
+export interface ReviewChoice {
+  on: boolean | null;
+  profile: AgentProfile | null;
+}
 export type HandInMark = 'reviewed' | 'not_reviewed' | 'not_independent';
 /** A build that an agent of a runner handed in, and how far it got. */
 export interface HandIn {
@@ -70,10 +100,14 @@ export interface HandIn {
   branch: string | null;
   /** The commit the runner checked. */
   commit_sha: string | null;
+  /** The commit it is held against: where it left the default branch. The same as `commit_sha`: it changed nothing. */
+  base_sha: string | null;
   /** `none`: the project has no test command. Null until the runner looked. */
   tests: 'passed' | 'none' | null;
   /** Why the runner refused it, or could not bring it up to date. */
   refusal: string | null;
+  /** What the reviewer said; null when there was no review. */
+  review: Review | null;
   mark: HandInMark | null;
   mark_reason: string | null;
   /** Brought up to date with the default branch after it was checked; the tests passed again. */
@@ -86,12 +120,15 @@ export interface HandIn {
 }
 /** What a runner says became of the step a hand-in waited for. */
 export type HandInResult =
-  | { result: 'verified'; commit: string; branch: string; tests: 'passed' | 'none' }
+  | { result: 'verified'; commit: string; base: string | null; branch: string; tests: 'passed' | 'none' }
   | { result: 'refused'; reason: string }
   /** It could not be brought up to date with the default branch. */
   | { result: 'conflict'; reason: string }
   /** `pr_url` null: it has no commit that the default branch lacks, so there is nothing to push. */
   | { result: 'delivered'; pr_url: string | null; commit: string; rebased: boolean; tests: 'passed' | 'none' }
+  | { result: 'reviewed'; commit: string; ok: boolean; note: string; problems: ReviewProblem[]; profile: string; model: AgentModel | null; effort: EffortLevel | null }
+  /** There is no verdict to be had. */
+  | { result: 'unreviewed'; reason: string }
   | { result: 'undelivered'; reason: string };
 /** What a runner last reported about a task. */
 export interface Runtime {
@@ -126,6 +163,8 @@ export interface RunnerInfo {
   paused: boolean;
   /** What it does besides starting agents: `deliver` (it checks, pushes and opens the pull request). */
   can: string[];
+  /** Its settings for the review; null when it cannot review. */
+  review: Reviewer | null;
   last_seen_at: string;
   /** It said hello in the last 90 seconds and did not say it is stopping. */
   connected: boolean;
@@ -331,6 +370,10 @@ export interface TaskDetail {
   priority: Priority;
   /** Who runs the task, with which model and effort; each null for the runner's default. */
   execution: ExecutionConfig;
+  /** What the owner said about this task's review. */
+  review: ReviewChoice;
+  /** Who reviews it, by that and the runner's settings; null when no runner that can review serves the project. */
+  reviewer: Reviewer | null;
   /** What a runner last reported about the task; null when no runner ever ran it. */
   runtime: Runtime | null;
   /** Set when the user lets Claude mark the task done when it finishes; used_at once Claude did. */
