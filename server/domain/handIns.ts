@@ -206,6 +206,10 @@ export function createHandIns({ one, all, run, insert }: Sql, now: () => string)
     set(h.id, { next: timesSentBack(h.task_id) >= MAX_SENT_BACK ? 'finish' : 'fix' });
   }
 
+  /** The builds that have waited for their review since `before`, and that the owner was not told of. */
+  const waitingForReview = (before: string) => all<{ id: number; task_id: number; verified_at: string }>("SELECT id, task_id, verified_at FROM hand_ins WHERE ended_at IS NULL AND next = 'review' AND late_told_at IS NULL AND verified_at <= ? ORDER BY id", before);
+  const toldOfLate = (id: number): void => void run('UPDATE hand_ins SET late_told_at = ? WHERE id = ?', now(), id);
+
   /** Its review was of another commit. */
   function unreview(id: number): void {
     run('DELETE FROM reviews WHERE hand_in_id = ?', id);
@@ -221,5 +225,5 @@ export function createHandIns({ one, all, run, insert }: Sql, now: () => string)
     return !!h && (h.undelivered !== null || h.next === 'verify' || h.next === 'deliver');
   }
 
-  return { list, open, newest: (taskId: number): HandIn | null => (newest(taskId) ? read(newest(taskId)!) : null), get: (id: number): HandIn | null => { const h = one<Row>('SELECT * FROM hand_ins WHERE id = ?', id); return h ? read(h) : null; }, set, create, end, interrupt, replanned, sendBack, reviewed, unreview, given, isFinishing, isUndelivered };
+  return { list, open, newest: (taskId: number): HandIn | null => (newest(taskId) ? read(newest(taskId)!) : null), get: (id: number): HandIn | null => { const h = one<Row>('SELECT * FROM hand_ins WHERE id = ?', id); return h ? read(h) : null; }, set, create, end, interrupt, replanned, sendBack, reviewed, unreview, waitingForReview, toldOfLate, given, isFinishing, isUndelivered };
 }

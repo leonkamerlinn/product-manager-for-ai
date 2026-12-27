@@ -350,6 +350,7 @@ CREATE TABLE IF NOT EXISTS hand_ins (
   refusal TEXT,
   mark TEXT,
   mark_reason TEXT,
+  late_told_at TEXT,
   rebased INTEGER NOT NULL DEFAULT 0,
   undelivered TEXT,
   created_at TEXT NOT NULL,

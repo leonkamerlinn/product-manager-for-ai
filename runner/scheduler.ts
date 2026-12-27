@@ -1,7 +1,7 @@
 // Which runs to start now. A pure function: the queue as Plan desk orders it, what is running,
 // the config and the usage limits go in; the runs to start, and why the rest wait, come out.
 import type { RunnerItem } from '../server/domain/types.ts';
-import { isChore } from '../server/domain/handIns.ts';
+import { isChore, isHandInStep } from '../server/domain/handIns.ts';
 import type { RunnerConfig } from './config.ts';
 
 export interface PlannedRun {
@@ -33,7 +33,7 @@ export interface ScheduleInput {
 export interface Schedule {
   start: PlannedRun[];
   skipped: { task_id: number; reason: string }[];
-  /** The skipped ones that are held: Plan desk is told that they wait, and why. */
+  /** The skipped ones that are held, or are a step of a build that was handed in: Plan desk is told that they wait, and why. */
   held: { item: RunnerItem; reason: string }[];
 }
 
@@ -44,6 +44,11 @@ export function schedule({ items, running, busy = [], config, limited, notBefore
   const held: Schedule['held'] = [];
   const skipped: Schedule['skipped'] = [];
   const skip = (item: RunnerItem, reason: string) => skipped.push({ task_id: item.task_id, reason });
+  /** The steps of a build that was handed in: whoever wonders where it is reads why it waits. */
+  const wait = (item: RunnerItem, reason: string) => {
+    skip(item, reason);
+    if (isHandInStep(item.key)) held.push({ item, reason });
+  };
   const isLimited = (profile: string) => (limited[profile] ?? 0) > now;
   const free = Math.max(0, config.max_active_tasks - running.length);
   const seen = new Set([...running, ...busy]);
@@ -55,7 +60,7 @@ export function schedule({ items, running, busy = [], config, limited, notBefore
     // The runner does these itself (chores.ts).
     if (isChore(item.key)) continue;
     if (config.paused) {
-      skip(item, 'The runner is paused.');
+      wait(item, 'The runner is paused.');
       continue;
     }
     if (item.execution.agent_profile === 'manual') {
@@ -68,17 +73,21 @@ export function schedule({ items, running, busy = [], config, limited, notBefore
       continue;
     }
     if (!config.repos[item.project]) {
-      skip(item, `No repository for project "${item.project}" in the runner's config.`);
+      wait(item, `No repository for project "${item.project}" in the runner's config.`);
       continue;
     }
     const wanted = item.execution.agent_profile ?? config.default_profile;
     if (!config.drivers[wanted]) {
-      skip(item, `No driver named "${wanted}" on this Mac.`);
+      wait(item, `No driver named "${wanted}" on this Mac.`);
       continue;
     }
+    const names = Object.keys(config.drivers);
+    const other = names.find((name) => !isLimited(name) && !unusable[name]);
+    // What the orchestrator does begins in a session of its own: whoever can takes it.
+    const anyone = /^(?:review|finish):/.test(item.key);
     // Starting it would fail three times and give up on every task in the queue.
-    if (unusable[wanted]) {
-      skip(item, `The "${wanted}" profile cannot run: ${unusable[wanted]}`);
+    if (unusable[wanted] && !(anyone && other)) {
+      wait(item, `The "${wanted}" profile cannot run: ${unusable[wanted]}`);
       continue;
     }
     if (heldFor[item.task_id]) {
@@ -91,20 +100,19 @@ export function schedule({ items, running, busy = [], config, limited, notBefore
       continue;
     }
     // A profile at its usage limit hands over to another one.
-    const names = Object.keys(config.drivers);
-    const profile = isLimited(wanted) ? names.find((name) => !isLimited(name) && !unusable[name]) : wanted;
+    const profile = isLimited(wanted) || unusable[wanted] ? other : wanted;
     if (!profile) {
       if (names.every(isLimited)) {
         const first = Math.min(...names.map((name) => limited[name]));
-        skip(item, `Every profile has reached its usage limit. The first is free again at ${hhmm(first)} UTC.`);
+        wait(item, `Every profile has reached its usage limit. The first is free again at ${hhmm(first)} UTC.`);
       } else {
-        skip(item, `The "${wanted}" profile has reached its usage limit and no other profile can take over. It is free again at ${hhmm(limited[wanted])} UTC.`);
+        wait(item, `The "${wanted}" profile has reached its usage limit and no other profile can take over. It is free again at ${hhmm(limited[wanted])} UTC.`);
       }
       continue;
     }
     if (start.length >= free) {
       const n = config.max_active_tasks;
-      skip(item, `Waits for a free place: ${n} ${n === 1 ? 'task runs' : 'tasks run'} at once.`);
+      wait(item, `Waits for a free place: ${n} ${n === 1 ? 'task runs' : 'tasks run'} at once.`);
       continue;
     }
     start.push({ item, profile, sessionId: item.runtime?.session_id ?? null });

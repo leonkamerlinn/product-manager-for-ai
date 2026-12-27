@@ -126,6 +126,9 @@ export async function sentElsewhere(cwd: string, address: string): Promise<strin
   return null;
 }
 
+/** The whole name of what `baseRef` gives: git takes a tag or a branch that is called "origin/main" too before the remote's. */
+export const wholeRef = (base: string): string => (base.startsWith('origin/') ? `refs/remotes/${base}` : `refs/heads/${base}`);
+
 /** Where the repository's remote `origin` is fetched from; null when it has no `origin`. */
 export async function fetchUrl(repoPath: string): Promise<string | null> {
   return (await tryGit(repoPath, ['remote', 'get-url', 'origin'])) || null;

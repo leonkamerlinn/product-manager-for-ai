@@ -28,6 +28,10 @@ export interface WorldOptions {
   repo?: Partial<RunnerConfig['repos'][string]>;
   /** The project is on the stand-in GitHub, as someone/alpha: its work is handed in as a pull request. */
   github?: boolean;
+  /** Builds are reviewed, and this is what the reviews answer (see `reviews` in fake-claude.ts). Left out: the review is off. */
+  reviews?: Record<string, unknown>[];
+  /** Who reviews. */
+  orchestrator?: Partial<RunnerConfig['orchestrator']>;
   /** Plan desk is from before runners delivered: it does not take in that this one can. */
   olderServer?: boolean;
 }
@@ -51,6 +55,8 @@ export async function world(t: TestContext, opts: WorldOptions = {}) {
   const record = join(bin, 'starts.jsonl');
   const modeFile = join(bin, 'mode');
   writeFileSync(modeFile, opts.mode ?? 'work');
+  const reviews = join(bin, 'reviews.json');
+  writeFileSync(reviews, JSON.stringify(opts.reviews ?? []));
   const config: RunnerConfig = {
     server: base,
     max_active_tasks: 2,
@@ -63,6 +69,7 @@ export async function world(t: TestContext, opts: WorldOptions = {}) {
       claude2: { command: fakeClaudeCommand(bin), config_dir: join(bin, 'profile2'), permission_mode: 'auto', mcp_server: 'pm', strict_mcp: false },
     },
     repos: { alpha: { path: repo, ...opts.repo } },
+    orchestrator: { model: 'opus', effort: 'high', review: !!opts.reviews, ...opts.orchestrator },
   };
   saveConfig(home, config);
 
@@ -109,7 +116,7 @@ export async function world(t: TestContext, opts: WorldOptions = {}) {
       runnerId: RUNNER,
       host: 'test-mac',
       version: '0.0.0-test',
-      driverEnv: { FAKE_CLAUDE: JSON.stringify({ server: base, record, modeFile, ...opts.spec }) },
+      driverEnv: { FAKE_CLAUDE: JSON.stringify({ server: base, record, modeFile, reviews, ...opts.spec }) },
       retryDelayMs: 0,
       watchConfig: opts.watchConfig ?? false,
       choreRetryMs: [0, 0],

@@ -92,7 +92,7 @@ describe('local mode', () => {
     assert.equal(q.data.items[0].key, 'claim');
     assert.equal(q.data.items[0].project, 'alpha');
     assert.ok(q.data.items[0].prompt.includes(`Task: #${t.id} Add a multiply function`));
-    assert.deepEqual(q.data.tasks, [{ id: t.id, status: 'draft', pr_url: null, undelivered: false }]);
+    assert.deepEqual(q.data.tasks, [{ id: t.id, status: 'draft', pr_url: null, undelivered: false, by_hand: false }]);
 
     assert.equal((await api('GET', '/runner/queue')).status, 400, 'a queue is asked for by runner id');
     assert.equal((await api('GET', '/runner/queue?runner=runner-unknown')).status, 409);

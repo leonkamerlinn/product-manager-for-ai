@@ -23,10 +23,12 @@ const FIELDS = {
   drivers: ['command', 'config_dir', 'permission_mode', 'mcp_server', 'strict_mcp', 'mcp_servers'],
   repos: ['test_command', 'deliver', 'setup_command', 'dev_command', 'dev_address', 'copy_files'],
 };
+/** The settings of the Senior Orchestrator: there is one. */
+const SENIOR = ['profile', 'model', 'effort', 'review'];
 type Group = keyof typeof FIELDS;
 const KIND: Record<Group, string> = { drivers: 'account', repos: 'repository' };
 const NUMBERS = ['max_active_tasks', 'run_timeout_minutes'];
-const SWITCHES = ['paused', 'strict_mcp'];
+const SWITCHES = ['paused', 'strict_mcp', 'review'];
 
 const NONE_MADE =
   'set takes no account and no repository out, and makes none. A repository comes with "add <path>" and goes with "remove <project>"; an account is written in the config file by hand.';
@@ -36,7 +38,7 @@ const isGroup = (key: string): key is Group => Object.hasOwn(FIELDS, key);
 
 const notASetting = (key: string) =>
   new Error(
-    `${key} is not a setting. The settings are: ${TOP.join(', ')}, drivers.<name>.<field> (${FIELDS.drivers.join(', ')}) and repos.<name>.<field> (${FIELDS.repos.join(', ')}).`,
+    `${key} is not a setting. The settings are: ${TOP.join(', ')}, drivers.<name>.<field> (${FIELDS.drivers.join(', ')}), repos.<name>.<field> (${FIELDS.repos.join(', ')}) and orchestrator.<field> (${SENIOR.join(', ')}).`,
   );
 
 function unknownName(group: Group, name: string, config: RunnerConfig): Error {
@@ -60,6 +62,7 @@ export function patchFor(key: string, value: string | null): Patch {
   if (!key.includes('.')) return { [key]: read(key, value) };
   const group = key.slice(0, key.indexOf('.'));
   const rest = key.slice(group.length + 1);
+  if (group === 'orchestrator' && SENIOR.includes(rest)) return { orchestrator: { [rest]: read(rest, value) } };
   // A name may have dots of its own: the field is what follows the last one.
   const cut = rest.lastIndexOf('.');
   if (!isGroup(group) || cut < 0) throw notASetting(key);
@@ -78,6 +81,13 @@ function leaves(config: RunnerConfig, patch: Patch): Leaf[] {
   for (const [key, value] of Object.entries(patch)) {
     if (TOP.includes(key)) {
       found.push({ path: [key], value });
+      continue;
+    }
+    if (key === 'orchestrator' && isObject(value)) {
+      for (const [field, to] of Object.entries(value)) {
+        if (!SENIOR.includes(field)) throw notASetting(`${key}.${field}`);
+        found.push({ path: [key, field], value: to });
+      }
       continue;
     }
     if (!isGroup(key)) throw notASetting(key);

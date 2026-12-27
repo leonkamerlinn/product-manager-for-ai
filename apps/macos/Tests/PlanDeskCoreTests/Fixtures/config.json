@@ -36,6 +36,11 @@
       "gone": {
         "path": "/Users/me/.plandesk/no-such-folder"
       }
+    },
+    "orchestrator": {
+      "model": "opus",
+      "effort": "high",
+      "review": true
     }
   },
   "remote_delivers": {

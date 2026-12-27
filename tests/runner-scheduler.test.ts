@@ -170,3 +170,27 @@ test('a held task is skipped with its reason and listed as held; one the runner 
   assert.match(gaveUp.skipped[0].reason, /gave up/);
   assert.deepEqual(plan([item(1)]).held, []);
 });
+
+test('a review goes to whoever can take it; a build waits for its own account when that is signed out', () => {
+  const c = config();
+  const out = { claude2: 'It is signed out.' };
+  const wants = { agent_profile: 'claude2' as const, model: null, effort_level: null };
+  const plan = (key: string, more = {}) => schedule({ items: [item(1, { key, status: 'in_progress', execution: wants })], running: [], config: c, limited: {}, unusable: out, now: NOW, ...more });
+  for (const key of ['review:4', 'finish:4']) assert.equal(plan(key).start[0].profile, 'claude', key);
+  for (const key of ['build:4', 'fix:4']) assert.deepEqual([plan(key).start, plan(key).skipped[0].reason], [[], 'The "claude2" profile cannot run: It is signed out.'], key);
+  const none = plan('review:4', { limited: { claude: NOW + 3_600_000 } });
+  assert.deepEqual(none.start, []);
+  assert.match(none.held[0].reason, /signed out/);
+});
+
+test('why a step of a build that was handed in waits is told; of the others only what holds them back', () => {
+  const c = config({ max_active_tasks: 1 });
+  const waits = (key: string, more = {}) => schedule({ items: [item(1, { key })], running: [9], config: c, limited: {}, now: NOW, ...more }).held.map((h) => h.reason);
+  assert.deepEqual(waits('review:4'), ['Waits for a free place: 1 task runs at once.']);
+  assert.deepEqual(waits('fix:4', { config: { ...c, paused: true } }), ['The runner is paused.']);
+  assert.deepEqual(waits('build:4'), []);
+  // Its page says already that the runner gave up, or that it tries again in a moment.
+  const gaveUp = item(1, { key: 'fix:4', runtime: runtime({ state: 'gave_up', item_key: 'fix:4' }) });
+  assert.deepEqual(schedule({ items: [gaveUp], running: [], config: c, limited: {}, now: NOW }).held, []);
+  assert.deepEqual(waits('review:4', { running: [], notBefore: { 1: NOW + 1000 } }), []);
+});

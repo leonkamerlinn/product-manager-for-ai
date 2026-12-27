@@ -75,7 +75,7 @@ test('the five calls, and what the server says when it refuses', async () => {
 
     const queue = await client.queue(RUNNER, [task.id, 999]);
     assert.deepEqual(queue.items.map((i) => [i.task_id, i.key, i.project, i.deliver]), [[task.id, 'claim', 'alpha', 'branch']]);
-    assert.deepEqual(queue.tasks, [{ id: task.id, status: 'draft', pr_url: null, undelivered: false }]);
+    assert.deepEqual(queue.tasks, [{ id: task.id, status: 'draft', pr_url: null, undelivered: false, by_hand: false }]);
 
     const runtime = await client.setRuntime(task.id, { runner_id: RUNNER, state: 'running', agent_profile: 'claude', session_id: 'abc', item_key: 'claim', attempts: 1 });
     assert.equal(runtime.state, 'running');

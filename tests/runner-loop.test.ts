@@ -367,7 +367,7 @@ test('a resume that finds no session starts a new one', async (t) => {
 });
 
 test('a run past run_timeout_minutes is stopped and counts as an attempt', async (t) => {
-  const w = await world(t, { mode: 'hang', deps: { runTimeoutMs: 400, maxAttempts: 1 } });
+  const w = await world(t, { mode: 'hang', deps: { runTimeoutMs: 1500, maxAttempts: 1 } });
   await w.make().start();
   const id = await w.newTask('Never ends');
   const d = await w.settled(id, 'draft', 'gave_up');

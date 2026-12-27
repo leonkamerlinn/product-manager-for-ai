@@ -2,14 +2,17 @@
 // Whether the step got done is not decided here: Plan desk answers that (see loop.ts).
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import type { HandInResult } from '../server/domain/types.ts';
 import type { RunnerItem } from './client.ts';
 import { expandHome, type RunnerConfig } from './config.ts';
 import type { AgentDriver, RunEnd, RunningAgent, StreamFacts } from './drivers.ts';
 import { ensureGuardHooks, guardEnv } from './guard.ts';
+import { putBack, VERDICT_SCHEMA, verdictOf } from './review.ts';
+import { safeGitArgs } from './safeGit.ts';
 import { allowedServersOf, runSettings } from './runSettings.ts';
 import type { PlannedRun } from './scheduler.ts';
 import type { RunWatch } from './watch.ts';
-import { baseRef, ensureWorktree, originUrl, WorkGone } from './worktree.ts';
+import { baseRef, ensureWorktree, git, originUrl, WorkGone } from './worktree.ts';
 
 /** A planned run with its session decided: a new id to start, or the one to go on in. */
 export interface StepRun extends PlannedRun {
@@ -21,6 +24,8 @@ export interface RunDeps {
   home: string;
   config: RunnerConfig;
   driver: AgentDriver;
+  /** A word for the task's page. */
+  tell?: (text: string) => void;
   /** Called once the agent's process is there, so the caller can show and stop it. */
   onAgent?: (agent: RunningAgent) => void;
   /** The run's feed for the Agents window, made once its worktree is there; `runId` is the log file's name. */
@@ -49,6 +54,8 @@ export interface RunOutcome {
   branch: string | null;
   /** The task's copy was of a folder that is gone, and is here now. No agent was started: the next run makes a new copy its own, in a new session. */
   fresh: string | null;
+  /** What Plan desk is told of the hand-in the run was about: the verdict of a review. */
+  result: HandInResult | null;
   /** As `fresh`, and the task's work was only in that copy: its next run would not find it. */
   workGone: string | null;
 }
@@ -76,7 +83,7 @@ const span = (ms: number) => (ms >= 60_000 ? `${Math.round(ms / 60_000)} minutes
 
 /** The outcome of a run that never started. */
 export function noRun(sessionId: string, failure: string | null = null): RunOutcome {
-  return { exitCode: null, facts: { ...NO_FACTS }, timedOut: false, gatePassed: false, sessionId, logPath: '', started: false, failure, worktree: null, branch: null, fresh: null, workGone: null };
+  return { exitCode: null, facts: { ...NO_FACTS }, timedOut: false, gatePassed: false, sessionId, logPath: '', started: false, failure, worktree: null, branch: null, fresh: null, workGone: null, result: null };
 }
 
 /** The task has been built, in part at least. A plan may be changed in the middle of a build: the branch on record says that one began. */
@@ -95,6 +102,14 @@ export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> 
   let tree: { path: string; branch: string; setAside: string | null };
   let env: Record<string, string>;
   let gateBase = '';
+  // A review: the build that was handed in, which must be there afterwards as it was.
+  const h = item.key.startsWith('review:') ? item.hand_in! : null;
+  const asHandedIn = async () => {
+    const ref = `refs/plandesk/review/${h!.id}-${stamp(now())}`;
+    if (await putBack({ worktree: tree.path, branch: tree.branch, commit: h!.commit_sha!, ref, safe: await safeGitArgs(tree.path) })) {
+      deps.tell?.(`the files of this task's copy were not as they were handed in when build ${h!.number} was reviewed. They are again. What was there is kept: git show ${ref}`);
+    }
+  };
   try {
     if (!repo) throw new Error(`No repository for project "${item.project}" in the runner's config.`);
     const repoPath = expandHome(repo.path);
@@ -107,13 +122,19 @@ export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> 
       title: item.title,
       recordedBranch: item.git?.branch ?? null,
       hasWork: hasWork(item),
+      onlyWithWork: !!h,
     });
     if (tree.setAside) return { ...outcome, fresh: tree.setAside };
+    if (h) {
+      // Somebody went on with it while it waited: that is checked first, and reviewed with the rest.
+      if ((await git(tree.path, ['rev-parse', `refs/heads/${tree.branch}`])) !== h.commit_sha) return { ...outcome, result: { result: 'changed' } };
+      await asHandedIn();
+    }
     mkdirSync(dirname(settings), { recursive: true });
     gateBase = await baseRef(repoPath);
     const gate = { home: deps.home, repo: repoPath, worktree: tree.path, branch: tree.branch, base: gateBase, deliver: item.deliver, handsIn: item.hands_in ?? 'agent', marker, test: repo.test_command ?? null };
     const account = deps.config.drivers[run.profile];
-    writeFileSync(settings, runSettings({ gate, allowedServers: account ? allowedServersOf(account) : null }));
+    writeFileSync(settings, runSettings({ gate: h ? null : gate, allowedServers: account ? allowedServersOf(account) : null }));
     // What the agent's git pushes to the task's repository: nothing, where the runner does it (guard.ts).
     env = guardEnv({ hooks, branch: tree.branch, origin: await originUrl(repoPath), runnerPushes: item.hands_in === 'runner' });
   } catch (e) {
@@ -131,6 +152,7 @@ export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> 
     effort: item.execution.effort_level,
     cwd: tree.path,
     settings,
+    review: h ? { schema: VERDICT_SCHEMA } : undefined,
     logPath,
     env,
     onEvent: watch ? (e) => watch.event(e) : undefined,
@@ -155,6 +177,14 @@ export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> 
     worktree: tree.path,
     branch: tree.branch,
   };
+  if (h) {
+    try {
+      await asHandedIn();
+      done.result = done.failure ? null : verdictOf(end.facts.structured, { commit: h.commit_sha!, profile: run.profile, model: item.execution.model, effort: item.execution.effort_level });
+    } catch (e) {
+      done.failure = (e as Error).message;
+    }
+  }
   try {
     await watch?.ended(done);
   } catch {

@@ -404,8 +404,8 @@ test('the queue answers status and pr_url for the worktrees the runner has', () 
 
   assert.deepEqual(d.runnerQueue(RUNNER).tasks, [], 'asked about nothing');
   assert.deepEqual(d.runnerQueue(RUNNER, [done.id, open.id, elsewhere.id, 9999]).tasks, [
-    { id: done.id, status: 'done', pr_url: 'https://github.com/o/r/pull/7', undelivered: false },
-    { id: open.id, status: 'draft', pr_url: null, undelivered: false },
+    { id: done.id, status: 'done', pr_url: 'https://github.com/o/r/pull/7', undelivered: false, by_hand: false },
+    { id: open.id, status: 'draft', pr_url: null, undelivered: false, by_hand: false },
   ], 'only tasks of the projects it serves; a task that is gone is left out');
 });
 

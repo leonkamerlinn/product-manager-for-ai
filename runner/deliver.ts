@@ -8,7 +8,7 @@ import { resolve } from 'node:path';
 import type { HandIn, HandInMark } from '../server/domain/types.ts';
 import { AGAIN, contains, fetchBase, inOrder, Refused, runTests, TEST_TIMEOUT_S, type WorkToCheck } from './checks.ts';
 import { run } from './github.ts';
-import { fetchUrl, git, nameOnGitHub, sentElsewhere } from './worktree.ts';
+import { fetchUrl, git, nameOnGitHub, sentElsewhere, wholeRef } from './worktree.ts';
 
 /** The branch and the default branch changed the same lines: somebody has to decide. */
 export class Conflict extends Error {}
@@ -41,7 +41,9 @@ export async function bringUpToDate(o: WorkToCheck & { checked: string | null; t
   const baseHead = await fetchBase(o);
   const wanted = o.tip ?? o.checked;
   if (wanted && (await git(tree, ['rev-parse', 'HEAD'])) !== wanted) throw new Changed('Commits came to the branch since it was checked.');
-  if (!(await contains(tree, 'HEAD', baseHead))) {
+  if (wanted && (await contains(tree, wanted, baseHead))) {
+    if (wanted === o.checked) return { commit: wanted, base: baseHead, rebased: false, tests: null };
+  } else if (!(await contains(tree, 'HEAD', baseHead))) {
     try {
       await git(tree, [...safe, '-c', 'rerere.enabled=false', '-c', 'rebase.autoStash=false', '-c', 'rebase.updateRefs=false', 'rebase', '--quiet', baseHead], { timeoutMs: PUSH_MS });
     } catch (e) {
@@ -54,7 +56,6 @@ export async function bringUpToDate(o: WorkToCheck & { checked: string | null; t
     }
   }
   const commit = await git(tree, ['rev-parse', 'HEAD']);
-  if (commit === o.checked) return { commit, base: baseHead, rebased: false, tests: null };
   if (o.test) await runTests(o.test, tree, o.testTimeout ?? TEST_TIMEOUT_S, o);
   return { commit, base: baseHead, rebased: o.checked !== null, tests: o.test ? 'passed' : 'none' };
 }
@@ -74,7 +75,7 @@ const DEFAULT = (base: string) => base.replace(/^origin\//, '');
 
 /** Is there anything that the default branch does not have? */
 export async function hasCommits(o: Pick<Push, 'repo' | 'base' | 'commit' | 'safe'>): Promise<boolean> {
-  return (await git(o.repo, [...o.safe, 'rev-list', '--count', `${o.base}..${o.commit}`])) !== '0';
+  return (await git(o.repo, [...o.safe, 'rev-list', '--count', `${wholeRef(o.base)}..${o.commit}`])) !== '0';
 }
 
 /** `owner/name` on GitHub, where the project is fetched from and pushed to. */

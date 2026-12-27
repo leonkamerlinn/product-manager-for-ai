@@ -240,6 +240,9 @@ export function normalizeExecution(raw: unknown): ExecutionConfig {
   };
 }
 
+/** A review that has not started by then is told to the owner. */
+const REVIEW_LATE_MS = 60 * 60_000;
+
 /** Who can review: an account of Claude's. */
 const REVIEWERS = ['claude', 'claude2'] as const satisfies readonly AgentProfile[];
 
@@ -1001,6 +1004,19 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     if (h.next !== 'deliver') markUnreviewed(h, reason);
     inOwnersHands(task, h.summary, h.test_steps, false);
     if (h.next === 'review') goOn(getTask(task.id), h);
+  }
+
+  /** The reviews that have not started an hour after they could, with the reason: the owner is told once. */
+  function lateReviews(): { id: number; title: string; project: string; hand_in: number; reason: string }[] {
+    const hourAgo = new Date(clock() - REVIEW_LATE_MS).toISOString();
+    return handIns.waitingForReview(hourAgo).flatMap((h) => {
+      const task = getTask(h.task_id);
+      const [project, runtime] = [projectNameOfTask(task.id)!, runtimeOf(task.id)];
+      const mine = runtime?.item_key === `review:${h.id}` ? runtime : null;
+      if (task.status !== 'in_progress' || mine?.state === 'running' || (mine?.started_at ?? '') > hourAgo) return [];
+      const reason = !runnerOf(project)?.connected ? 'The runner on your Mac is not connected.' : mine?.state === 'waiting' && mine.detail ? mine.detail : 'It has not started yet.';
+      return [{ id: task.id, title: task.title, project, hand_in: h.id, reason }];
+    });
   }
 
   /** "Show it to me now". */
@@ -2147,7 +2163,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
       saveGit(taskId, git);
       switch (r.result) {
         case 'verified':
-          handIns.set(h.id, { commit_sha: r.commit, base_sha: r.base, branch: git.branch ?? null, tests: r.tests, verified_at: now(), refusal: null });
+          handIns.set(h.id, { commit_sha: r.commit, base_sha: r.base, branch: git.branch ?? null, tests: r.tests, verified_at: new Date(clock()).toISOString(), refusal: null });
           moveOn(task, handIns.get(h.id)!);
           break;
         case 'delivered':
@@ -2543,7 +2559,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
    * the order of work. And, for the tasks it says it has worktrees for, where each one stands, so it
    * can tidy up (a task that is gone, or of a project it no longer serves, is left out).
    */
-  function runnerQueue(runnerId: string, have: number[] = []): { items: RunnerItem[]; tasks: { id: number; status: Status; pr_url: string | null; undelivered: boolean }[] } {
+  function runnerQueue(runnerId: string, have: number[] = []): { items: RunnerItem[]; tasks: { id: number; status: Status; pr_url: string | null; undelivered: boolean; by_hand: boolean }[] } {
     const runner = runnerById(runnerId);
     if (!runner) throw new DomainError('invalid_state', NO_HELLO);
     const ranked: { rank: number; item: RunnerItem }[] = [];
@@ -2566,7 +2582,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
              WHERE t.id IN (${ids.map(() => '?').join(', ')}) AND t.project_id IN (${served.map(() => '?').join(', ')}) ORDER BY t.id`,
             ...ids,
             ...served,
-          ).map((r) => ({ id: r.id, status: r.status, pr_url: r.pr_url, undelivered: handIns.isUndelivered(r.id) }))
+          ).map((r) => ({ id: r.id, status: r.status, pr_url: r.pr_url, undelivered: handIns.isUndelivered(r.id), by_hand: executionOf(r.id).agent_profile === 'manual' }))
         : [];
     return { items: inOrderOfWork(ranked), tasks };
   }
@@ -2662,6 +2678,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     retryRuntime,
     deliverAgain,
     showNow,
+    lateReviews,
+    toldOfLate: handIns.toldOfLate,
     setReview,
     handInResult,
     runnerPrompt,

@@ -277,6 +277,29 @@ export function pushFor(known: ReadonlySet<number>, waiting: Waiting[]): PushMes
   return { title: 'Plan desk', body: cut(needsYouText(counts), MAX_BODY), url: '/#/', tag: PUSH_TAG };
 }
 
+/** Looked at this often. */
+const LATE_EVERY_MS = 60_000;
+
+/** Tells the owner of a review that cannot start: once each, when there is a browser to tell. */
+export function watchLateReviews(
+  domain: Pick<Domain, 'lateReviews' | 'toldOfLate'>,
+  push: Pick<Push, 'count' | 'send'>,
+  opts: { onError?: (e: unknown) => void } = {},
+) {
+  let running: Promise<void> = Promise.resolve();
+  async function look() {
+    if (!push.count()) return;
+    for (const r of domain.lateReviews()) {
+      domain.toldOfLate(r.hand_in);
+      await push.send({ title: 'Plan desk', body: cut(`The review waits: #${r.id} ${cut(r.title, 120)} (${cut(r.project, 60)}). ${r.reason}`, MAX_BODY), url: `/#/t/${r.id}`, tag: 'pm-review-waits' });
+    }
+  }
+  const check = () => (running = running.then(look).catch((e) => opts.onError?.(e)));
+  const timer = setInterval(check, LATE_EVERY_MS);
+  timer.unref();
+  return { check, stop: () => clearInterval(timer) };
+}
+
 /**
  * Sends a push when a task starts to need the user. Changes that come together (Claude files three
  * tasks) make one push. What already waited when the server started, or while no browser was

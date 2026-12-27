@@ -17,6 +17,8 @@ import {
   MAX_SUBSCRIPTIONS,
   pushFor,
   vapidAuthorization,
+  PUSH_TAG,
+  watchLateReviews,
   watchNeedsYou,
   type PushMessage,
 } from '../server/push.ts';
@@ -414,6 +416,26 @@ test('a push goes out when a task starts to need the user, and not for what alre
   await watch.flush();
   assert.deepEqual(messages.map((m) => m.body).slice(1), [`Review the work: #${t.id} Fix the login button (shop)`]);
   watch.stop();
+});
+
+test('a review that cannot start is pushed once, and not before a browser asked for it', async () => {
+  const waiting = [{ id: 7, title: 'Add the export', project: 'shop', hand_in: 3, reason: 'Every profile has reached its usage limit.' }];
+  const messages: PushMessage[] = [];
+  let browsers = 0;
+  const watch = watchLateReviews(
+    { lateReviews: () => waiting, toldOfLate: (h) => void waiting.splice(waiting.findIndex((w) => w.hand_in === h), 1) },
+    { count: () => browsers, send: async (m) => (messages.push(m), { sent: 1, failed: 0, removed: 0 }) },
+  );
+  await watch.check();
+  assert.deepEqual(messages, []);
+  browsers = 1;
+  await watch.check();
+  await watch.check();
+  watch.stop();
+  assert.equal(messages.length, 1);
+  const [told] = messages as PushMessage[];
+  assert.deepEqual([told.body, told.url], ['The review waits: #7 Add the export (shop). Every profile has reached its usage limit.', '/#/t/7']);
+  assert.notEqual(told.tag, PUSH_TAG, 'it does not take the place of what needs the owner');
 });
 
 test("reopening a task is the user's own move: no push for it, and Claude's next one still pushes", async () => {

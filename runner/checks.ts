@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { withRepoLock } from './lock.ts';
-import { git } from './worktree.ts';
+import { git, wholeRef } from './worktree.ts';
 
 /** A check that failed: what is wrong and what to do, for the agent. */
 export class Refused extends Error {}
@@ -108,7 +108,7 @@ export async function fetchBase(o: Pick<WorkToCheck, 'home' | 'repo' | 'worktree
   const safe = o.safe ?? [];
   const name = o.base.replace(/^origin\//, '');
   if (name !== o.base) await withRepoLock(o.home, o.repo, () => git(o.worktree, [...safe, 'fetch', '--quiet', 'origin', `+refs/heads/${name}:refs/remotes/origin/${name}`], { timeoutMs: FETCH_TIMEOUT_MS }), { waitMs: LOCK_WAIT_MS });
-  return git(o.worktree, ['rev-parse', '--verify', `${o.base}^{commit}`]);
+  return git(o.worktree, ['rev-parse', '--verify', `${wholeRef(o.base)}^{commit}`]);
 }
 
 export const contains = (cwd: string, commit: string, ancestor: string): Promise<boolean> =>

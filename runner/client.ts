@@ -1,6 +1,6 @@
 // The runner's calls to Plan desk. In local mode there is no token; in hosted mode `token`
 // gives the one to send (and renews it when needed).
-import type { Delivery, HandIn, HandInResult, RunnerInfo, RunnerItem, Runtime, RuntimeState, Status } from '../server/domain/types.ts';
+import type { Delivery, HandIn, HandInResult, Reviewer, RunnerInfo, RunnerItem, Runtime, RuntimeState, Status } from '../server/domain/types.ts';
 
 export type { Delivery, HandIn, HandInResult, RunnerInfo, RunnerItem, Runtime, RuntimeState };
 
@@ -25,8 +25,9 @@ export interface HelloBody {
   max_active_tasks: number;
   running: number;
   paused: boolean;
-  /** `deliver`: it checks what is handed in, pushes it and opens the pull request. An older Plan desk takes no notice. */
+  /** `deliver`: it checks what is handed in, pushes it and opens the pull request. `review`: it reviews that too. An older Plan desk takes no notice. */
   can?: string[];
+  review?: Reviewer;
   /** The runner is going away on purpose: it counts as not connected at once. */
   stopping?: boolean;
   /** The runner's process has just started: what Plan desk still has as running under its id is not. */
@@ -55,7 +56,7 @@ export interface ProblemBody {
 export interface Queue {
   items: RunnerItem[];
   /** Where the tasks the runner has worktrees for stand. */
-  tasks: { id: number; status: Status; pr_url: string | null; undelivered?: boolean }[];
+  tasks: { id: number; status: Status; pr_url: string | null; undelivered?: boolean; by_hand?: boolean }[];
 }
 
 export interface RunnerClient {

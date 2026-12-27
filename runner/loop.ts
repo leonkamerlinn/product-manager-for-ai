@@ -126,6 +126,8 @@ interface ActiveRun {
   cut: boolean;
   /** The owner stopped it. */
   byOwner: boolean;
+  /** Its step is gone, and nothing it does would count. */
+  over: boolean;
   ended: Promise<void>;
 }
 
@@ -135,6 +137,7 @@ const hhmm = (ms: number) => iso(ms).slice(11, 16);
 const isBuild = (key: string) => key.startsWith('start:') || key.startsWith('build:');
 const short = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 const sameServer = (a: string, b: string) => a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
+const times = (n: number) => ['once', 'twice', 'three times'][n - 1] ?? `${n} times`;
 const sentence = (text: string) => (/[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`);
 
 /** A task that waits for the owner's start. */
@@ -466,7 +469,8 @@ export function createRunner(deps: RunnerDeps): Runner {
         max_active_tasks: config.max_active_tasks,
         running,
         paused: config.paused,
-        can: ['deliver'],
+        can: ['deliver', 'review'],
+        review: { on: config.orchestrator.review, profile: config.orchestrator.profile ?? null, model: config.orchestrator.model, effort: config.orchestrator.effort },
         ...more,
       });
       helloRunning = running;
@@ -561,6 +565,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       outcome: null,
       cut: false,
       byOwner: false,
+      over: false,
       ended: new Promise<void>((r) => (done = r)),
     };
     active.set(item.task_id, run);
@@ -595,9 +600,10 @@ export function createRunner(deps: RunnerDeps): Runner {
                 project: item.project,
                 taskUrl: `${config.server.replace(/\/+$/, '')}/#/t/${item.task_id}`,
               }),
+            tell: (text) => tellTask(item.task_id, text),
             onAgent: (agent) => {
               run.agent = agent;
-              if (stopping || run.byOwner) agent.stop();
+              if (stopping || run.byOwner || run.over) agent.stop();
               else saveStatus();
               void remember(run, agent.pid);
             },
@@ -633,6 +639,42 @@ export function createRunner(deps: RunnerDeps): Runner {
     // Stopped by the owner before it said a word: the session is as it was.
     return o.facts.init || (run.byOwner && run.resume) ? run.sessionId : null;
   };
+
+  /** Tells what came of the hand-in a run was about. False when Plan desk could not be told: it is said again at the next look. */
+  async function sayResult(run: ActiveRun): Promise<boolean> {
+    const o = run.outcome!;
+    if (!o.result || run.over) return true;
+    try {
+      await withHello(() => client.handInResult(run.item.task_id, run.item.hand_in!.id, { runner_id: runnerId, ...o.result! }));
+    } catch (e) {
+      // It waits for that no more: the owner wrote meanwhile, or closed it.
+      if (e instanceof ServerError && (e.status === 409 || e.status === 404)) log(`Task #${run.item.task_id}: what step ${run.item.key} found came too late.`);
+      else if (e instanceof ServerError && e.status === 400) o.failure = e.message;
+      else {
+        failed(e, `What step ${run.item.key} of task #${run.item.task_id} found`);
+        return false;
+      }
+    }
+    o.result = null;
+    return true;
+  }
+
+  /**
+   * Ends the runs that work for nothing: a review that nobody waits for any more, and the finishing
+   * of a task that is closed or that the owner took over. Any other run ends its step by itself.
+   */
+  function stopTheOver(queue: Queue): void {
+    for (const run of active.values()) {
+      if (run.outcome || run.over) continue;
+      const { key, task_id } = run.item;
+      const task = queue.tasks.find((t) => t.id === task_id);
+      const taken = !task || task.status === 'closed' || task.status === 'done' || !!task.by_hand;
+      if (key.startsWith('review:') ? queue.items.some((i) => i.task_id === task_id && i.key === key) : !(key.startsWith('finish:') && taken)) continue;
+      run.over = true;
+      log(`Task #${task_id}: step ${key} is not waited for any more. It is stopped.`);
+      run.agent?.stop();
+    }
+  }
 
   /** A run ended before this look at the queue: say how it went. */
   async function settle(run: ActiveRun, queue: Queue): Promise<void> {
@@ -730,6 +772,12 @@ export function createRunner(deps: RunnerDeps): Runner {
       if (couldNotStart.get(item.task_id) !== why) await problem('warning', where, `Task #${item.task_id} "${short(item.title, 80)}" could not be started: ${why}`, context);
       couldNotStart.set(item.task_id, why);
       log(`Task #${item.task_id}: ${body.detail}`);
+    } else if (item.key.startsWith('review:') && run.attempts >= maxAttempts) {
+      // The owner does not wait for a verdict that does not come.
+      o.result = { result: 'unreviewed', reason: `The review was tried ${times(run.attempts)}, and gave no verdict. The last time: ${sentence(o.failure ?? NOT_DONE)}` };
+      if (!(await sayResult(run))) return void active.set(item.task_id, run);
+      items.splice(items.findIndex((i) => i.key === item.key), 1);
+      later(0, () => void sync());
     } else {
       body.detail = o.failure ?? NOT_DONE;
       if (run.attempts >= maxAttempts) {
@@ -756,7 +804,9 @@ export function createRunner(deps: RunnerDeps): Runner {
       detail: body.detail ?? '',
       started_at: run.startedAt,
     };
-    for (const i of items) if (i.task_id === item.task_id) i.runtime = runtime;
+    // A review has a session of its own: what comes after it goes on in another one, which Plan desk named.
+    const review = (key: string) => key.startsWith('review:');
+    for (const i of items) if (i.task_id === item.task_id && review(i.key) === review(item.key)) i.runtime = runtime;
   }
 
   // ---------- builds that wait for a pull request ----------
@@ -869,6 +919,8 @@ export function createRunner(deps: RunnerDeps): Runner {
       await hello();
       await notePlaces();
     }
+    // What a review said, first: the queue goes by it.
+    for (const run of ended) if (!(await sayResult(run))) return saveStatus();
     let queue: Queue;
     try {
       queue = await withHello(() => client.queue(runnerId, [...trees.keys()]));
@@ -879,6 +931,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       return;
     }
     if (stopping) return;
+    stopTheOver(queue);
     inQueue = new Set(queue.items.map((i) => i.task_id));
     for (const run of ended) await settle(run, queue);
     // Before the next agent starts: it reads them on the task.

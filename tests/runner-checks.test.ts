@@ -62,6 +62,9 @@ test('the default branch is what the remote says, whatever the settings here mak
   const newest = pushFromElsewhere(remote, 'main', 'newer.txt');
   sh(repo, 'config', 'remote.origin.fetch', '+refs/heads/other:refs/remotes/origin/other');
   sh(repo, 'update-ref', 'refs/remotes/origin/main', commit(repo, 'mine.txt', 'mine\n'));
+  // Names that git would take first.
+  sh(repo, 'branch', 'origin/main', 'HEAD');
+  sh(repo, 'tag', 'origin/main', 'HEAD');
   assert.equal(await fetchBase({ home: tmp('home'), repo, worktree: repo, base: 'origin/main' }), newest);
 });
 

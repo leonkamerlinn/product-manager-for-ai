@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { DriverConfig } from '../runner/config.ts';
-import { ClaudeDriver, claudeArgs, readStream, sessionGone, type RunSpec } from '../runner/drivers.ts';
+import { ClaudeDriver, claudeArgs, readStream, sessionGone, streamReader, type RunSpec } from '../runner/drivers.ts';
 import { alive, fakeClaudeCommand, starts, until } from './support/runner.ts';
 import { tmp } from './support/git.ts';
 
@@ -47,6 +47,14 @@ test('the argument list: first run, resume, model, effort, strict_mcp; no --mode
   // The prompt is one argument, whatever is in it.
   const odd = claudeArgs(driver(), run({ prompt: '--resume "x"\nline two' }), SERVER);
   assert.deepEqual(odd.slice(0, 2), ['-p', '--resume "x"\nline two']);
+});
+
+test('a review: the fixed fields of the answer, nothing to edit with, and no tool server', async () => {
+  const args = claudeArgs(driver({ strict_mcp: true }), run({ review: { schema: '{"type":"object"}' }, settings: '/s.json' }), SERVER);
+  assert.deepEqual(args, ['-p', 'Do the step.', '--session-id', SID, '--permission-mode', 'auto', '--permission-prompts', 'none', '--disallowedTools', 'Edit,Write,NotebookEdit', '--json-schema', '{"type":"object"}', '--settings', '/s.json', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--output-format', 'stream-json', '--verbose']);
+  const reader = streamReader(null);
+  for (const e of [{ ...INIT, mcp_servers: [] }, { ...DONE, structured_output: { ok: true } }]) reader.line(JSON.stringify(e));
+  assert.deepEqual([reader.facts().mcpConnected, reader.facts().structured], [null, { ok: true }]);
 });
 
 test('readStream finds system/init after hook events', async () => {

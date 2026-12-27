@@ -352,3 +352,33 @@ test("a reviewer's words are never taken for the user's", () => {
   again(d, id, 2);
   plain(itemOf(d, id)!.prompt);
 });
+
+test('an hour without a review that starts: the owner is told once, with the reason', () => {
+  const { d, db, tick, id } = inReview();
+  const late = (domain = d) => domain.lateReviews().map((r) => [r.id, r.reason]);
+  // It runs: nothing to tell, however long.
+  runs(d, id, { session_id: 'of-the-reviewer' });
+  tick(80);
+  d.runnerHello(helloOf(REVIEWS));
+  tick(3530);
+  d.runnerHello(helloOf(REVIEWS));
+  assert.deepEqual(late(), []);
+  d.setRuntime(id, { runner_id: 'runner-mini-01', state: 'waiting', agent_profile: null, session_id: null, item_key: keyOf(d, id), attempts: 0, detail: 'Every profile has reached its usage limit.' });
+  assert.deepEqual(late(), [[id, 'Every profile has reached its usage limit.']]);
+  tick(100);
+  assert.match(d.lateReviews()[0].reason, /not connected/);
+  d.toldOfLate(d.lateReviews()[0].hand_in);
+  assert.deepEqual(late(), []);
+  // Also not after Plan desk itself started again.
+  assert.deepEqual(late(setup(null, db).d), []);
+  // Another build is another review.
+  note(d, id, 'One more thing.');
+  d.runnerHello(helloOf(REVIEWS));
+  d.claudeGetTask(id);
+  again(d, id, 2);
+  assert.deepEqual(late(), []);
+  tick(3601);
+  assert.equal(late().length, 1);
+  d.showNow(id);
+  assert.deepEqual(late(), []);
+});

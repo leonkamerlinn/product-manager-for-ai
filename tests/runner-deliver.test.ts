@@ -159,6 +159,12 @@ test('tags and submodules are not pushed along, whatever the settings say', asyn
   assert.equal(sh(w.repo, 'rev-parse', `refs/remotes/origin/${BRANCH}`), w.head, 'what is there now is known here');
 });
 
+test('a branch or tag that is called like the default branch is not taken for it', async () => {
+  const w = await world();
+  sh(w.repo, 'tag', 'origin/main', w.head);
+  assert.equal(await hasCommits({ repo: w.repo, base: 'origin/main', commit: w.head, safe: w.work.safe! }), true);
+});
+
 // ---------- up to date ----------
 test('up to date and checked already: nothing is done again', async () => {
   const w = await world();
