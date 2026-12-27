@@ -60,3 +60,24 @@ test('a folder that goes away is watched again when it is back, and so is a copy
     stop();
   }
 });
+
+test('a project that is a part of a repository: another branch is told, also when no file in it changes', async () => {
+  const repo = makeRepo();
+  mkdirSync(join(repo, 'apps/shop'), { recursive: true });
+  writeFileSync(join(repo, 'apps/shop/a.txt'), 'a\n');
+  sh(repo, 'add', '.');
+  sh(repo, 'commit', '-q', '-m', 'shop');
+  sh(repo, 'branch', 'other');
+  await wait(300);
+  let told = 0;
+  const stop = watchFolder(join(repo, 'apps/shop'), () => void told++, 20);
+  try {
+    await wait(400);
+    told = 0;
+    sh(repo, 'switch', '-q', 'other');
+    await wait(500);
+    assert.ok(told > 0);
+  } finally {
+    stop();
+  }
+});

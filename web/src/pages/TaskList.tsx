@@ -96,6 +96,8 @@ export function TaskList({ project }: { project: string }) {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
       const el = e.target;
       if (el instanceof HTMLElement && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))) return;
+      // The desktop app's code editor beside this page: it takes letters without being one of those.
+      if (el instanceof HTMLElement && 'editContext' in el && el.editContext) return;
       if (e.key === '/' && searchBox.current) {
         e.preventDefault();
         searchBox.current.focus();

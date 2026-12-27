@@ -1,6 +1,7 @@
 // The files open in the editor, by the place they belong to. An agent may write the same files:
 // a file nobody typed in follows it, and one that was typed in is never overwritten unasked.
 import type { FileRead, FileWritten, Place } from '../shared/bridge.ts';
+import { keyOf } from '../shared/place.ts';
 
 /** The text being edited; the editor's own model stands behind it. */
 export interface Box {
@@ -46,7 +47,6 @@ interface Room {
 }
 
 const NOTHING: OpenIn = { files: [], current: null };
-const keyOf = (p: Place) => `${p.project}/${p.chat ?? ''}/${p.task ?? ''}`;
 const dirty = (f: Kept) => f.box !== null && f.box.version() !== f.saved;
 const stampOf = (read: FileRead | null) => (read && 'stamp' in read ? read.stamp : null);
 const clashWith = (read: FileRead | null) => ({ now: read && 'text' in read ? read.text : null, there: read !== null, stamp: stampOf(read) });

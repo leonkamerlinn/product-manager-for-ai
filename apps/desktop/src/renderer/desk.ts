@@ -1,6 +1,6 @@
 // The page's side of the bridge, and the few things every part of the window knows.
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { Desk, DeskEvent, Place, RunnerView } from '../shared/bridge.ts';
+import type { Desk, DeskEvent, RunnerView } from '../shared/bridge.ts';
 
 declare global {
   interface Window {
@@ -123,8 +123,7 @@ export async function attempt<T>(what: () => Promise<T>): Promise<T | undefined>
   }
 }
 
-export const keyOf = (p: Place | null): string => (p ? `${p.project}/${p.chat !== undefined ? `chat-${p.chat}` : p.task !== undefined ? `task-${p.task}` : ''}` : '');
-export const samePlace = (a: Place | null, b: Place | null) => keyOf(a) === keyOf(b);
+export { isOwn, keyOf, samePlace } from '../shared/place.ts';
 
 /** Something kept from one start of the app to the next. */
 export function remember(key: string, value: string | null): void {

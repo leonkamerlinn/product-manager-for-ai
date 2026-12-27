@@ -25,4 +25,10 @@ test('the code beside it', () => {
   assert.equal(placeOf({ page: 'task', id: 4 }, { chats, task: { id: 3, project: 'ledger' }, project: 'shop' }), null, 'not yet known');
   assert.deepEqual(placeOf({ page: 'project', project: 'shop' }, { chats, task: null, project: null }), { project: 'shop' });
   assert.deepEqual(placeOf({ page: 'settings' }, { chats, task: null, project: 'shop' }), { project: 'shop' });
+  // Another worktree is looked at in the place of the project's own folder, and of nothing else.
+  const looking = { shop: 'try' };
+  assert.deepEqual(placeOf({ page: 'project', project: 'shop' }, { chats, task: null, project: null, looking }), { project: 'shop', tree: 'try' });
+  assert.deepEqual(placeOf({ page: 'new', project: null }, { chats, task: null, project: 'shop', looking }), { project: 'shop', tree: 'try' });
+  assert.deepEqual(placeOf({ page: 'project', project: 'constructor' }, { chats, task: null, project: null, looking }), { project: 'constructor' });
+  assert.deepEqual(placeOf({ page: 'chat', id: 1 }, { chats, task: null, project: null, looking }), { project: 'shop', chat: 1 });
 });

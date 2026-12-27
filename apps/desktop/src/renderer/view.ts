@@ -23,6 +23,15 @@ export function setList(value: number): void {
   remember('list', String(list.get()));
 }
 
+/** The worktree that is looked at instead of a project's own folder, by project. A new start of the app begins in the owner's own. */
+export const looking = store<Record<string, string>>({});
+export function lookAt(project: string, tree: string | null): void {
+  const { [project]: _before, ...others } = looking.get();
+  looking.set(tree === null ? others : { ...others, [project]: tree });
+}
+/** The list of branches and worktrees is open. */
+export const branching = store(false);
+
 /** The folder of the code that is shown, for a link that names a file by its whole path. */
 export const root = store<string | null>(null);
 

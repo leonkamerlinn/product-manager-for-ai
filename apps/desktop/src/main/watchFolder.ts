@@ -1,7 +1,7 @@
 // Tells when something in a folder changed, once for a burst. What packages and git's own store do
 // inside does not count; a commit or a switch of branch does.
-import { readFileSync, statSync, watch, type FSWatcher } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readFileSync, statSync, watch, type FSWatcher } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 
 /**
  * Of git's own: what is staged, and the branch. A commit that changes no file, or only the words of
@@ -9,14 +9,16 @@ import { join, resolve } from 'node:path';
  */
 const OF_GIT = ['index', 'HEAD', 'ORIG_HEAD', 'HEAD.lock'];
 
-/** A copy's git folder is not in it: a file there says where. */
+/** The git folder that is not in what is watched: a copy has a file that says where, and a project can be a part of a repository. */
 function gitFolder(root: string): string | null {
+  let top = root;
+  while (!existsSync(join(top, '.git')) && dirname(top) !== top) top = dirname(top);
   try {
-    const at = /^gitdir: (.+)$/m.exec(readFileSync(join(root, '.git'), 'utf8'))?.[1];
-    return at ? resolve(root, at) : null;
+    const at = /^gitdir: (.+)$/m.exec(readFileSync(join(top, '.git'), 'utf8'))?.[1];
+    return at ? resolve(top, at) : null;
   } catch {
     // A folder of its own, or no git.
-    return null;
+    return top !== root && existsSync(join(top, '.git')) ? join(top, '.git') : null;
   }
 }
 

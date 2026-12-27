@@ -17,11 +17,43 @@ export type Settings = Awaited<ReturnType<typeof shownSettings>>;
 /** An agent is at work in a chat in one of these, or waits for the owner's word to go on. */
 export const BUSY: Chat['state'][] = ['starting', 'working', 'asking'];
 
-/** Code: a chat's copy, a task's copy, or the project's own folder. */
+/** Code: a chat's copy, a task's copy, another worktree of the repository, or the project's own folder. */
 export interface Place {
   project: string;
   chat?: number;
   task?: number;
+  /** Git's own name of the worktree, never where it is; `.` for the main one, when the project's folder is not that. */
+  tree?: string;
+}
+
+/** Where a folder is: its branch, and how far that is from the one it follows, as of the last fetch. */
+export interface Where {
+  branch: string | null;
+  /** Its commit, when it is on no branch. */
+  head: string | null;
+  ahead: number;
+  behind: number;
+}
+/** One of a repository's worktrees; the project's own folder is one too. */
+export interface Worktree {
+  /** Null when it cannot be looked at: its folder is gone, or was moved. */
+  place: Place | null;
+  /** To read, not to ask with. */
+  path: string;
+  branch: string | null;
+  head: string | null;
+}
+export interface Branch {
+  name: string;
+  /** The remote that has it, when there is none of its name here. */
+  remote: string | null;
+  /** When its newest commit was made. */
+  at: string;
+}
+export interface Branches {
+  trees: Worktree[];
+  /** The newest first. */
+  branches: Branch[];
 }
 
 export interface FileEntry {
@@ -253,7 +285,11 @@ export interface DeskCalls {
   publish(project: string, o: { owner: string; branch: string; head: string }): { name: string; url: string };
 
   /** Where the code of a place is: the project's own folder when it has no copy yet. */
-  folder(place: Place): { place: Place; path: string; branch: string | null } | null;
+  folder(place: Place): ({ place: Place; path: string } & Where) | null;
+  /** The repository's worktrees and branches; null without git. */
+  branches(place: Place): Branches | null;
+  /** The project's own folder goes to this branch, with what is not committed. `remote`: one that only that remote has. */
+  switchBranch(place: Place, to: { name: string; remote: string | null }): void;
   /** From now on `files` events tell of this place; null for none. */
   watch(place: Place | null): void;
   list(place: Place, dir: string): FileEntry[];
@@ -308,7 +344,7 @@ export const CALLS = [
   ...(['chat', 'createChat', 'sendMessage', 'haltChat', 'answerChat', 'undoChat', 'drafts', 'keepChanges', 'discardChanges', 'closeChat', 'chatImage'] as const),
   ...(['settings', 'changeSettings', 'startsAtLogin', 'setStartsAtLogin', 'signInRunner', 'addRepository', 'removeRepository', 'projectsFolder', 'chooseFolder', 'suggestNames', 'newProject'] as const),
   ...(['away', 'gitHub', 'cloneProject', 'cancelClone', 'locateProject', 'deletion', 'deleteProject', 'publishLook', 'publish'] as const),
-  ...(['folder', 'watch', 'list', 'read', 'write', 'rename', 'trash', 'showInFinder', 'allFiles', 'search'] as const),
+  ...(['folder', 'branches', 'switchBranch', 'watch', 'list', 'read', 'write', 'rename', 'trash', 'showInFinder', 'allFiles', 'search'] as const),
   ...(['changes', 'pair', 'delivery', 'pullRequest', 'openPullRequest', 'mergeIntoMain'] as const),
   ...(['terminals', 'openTerminal', 'terminalOutput', 'typeTerminal', 'sizeTerminal', 'closeTerminal'] as const),
   ...(['preview', 'setUpPreview', 'changePreview', 'startPreview', 'keepPreview', 'dropPreview', 'stopPreview', 'showPreview', 'reloadPreview', 'goPreview', 'previewPicture'] as const),
@@ -319,7 +355,7 @@ type Missing = Exclude<keyof DeskCalls, (typeof CALLS)[number]>;
 export const complete: [Missing] extends [never] ? true : Missing = true;
 
 /** What the window's menu asks the page for. */
-export type MenuAction = 'new-chat' | 'new-task' | 'quick-open' | 'search' | 'save' | 'close-tab' | 'reload-preview' | 'wide' | 'changes' | 'files' | 'terminal' | 'preview' | 'settings' | 'runs' | 'new-project';
+export type MenuAction = 'new-chat' | 'new-task' | 'quick-open' | 'search' | 'save' | 'close-tab' | 'reload-preview' | 'wide' | 'changes' | 'files' | 'terminal' | 'preview' | 'branches' | 'settings' | 'runs' | 'new-project';
 
 /** What the main process tells the page. */
 export type DeskEvent =

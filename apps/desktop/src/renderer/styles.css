@@ -312,6 +312,37 @@ dialog .row select { width: auto; }
 .results i { font: 12px/1.6 var(--mono); min-width: 24px; text-align: end; flex: none; }
 .results b { font-weight: 400; background: light-dark(#cfe4f4, #1f4a66); color: var(--ink); border-radius: 2px; }
 
+/* Where the code is: the last line, whatever is above it. */
+.where { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 4px 12px; border-top: 1px solid var(--line); background: var(--side); font-size: 12.5px; flex: none; anchor-name: --where; }
+.where:hover:not(:disabled), .where[aria-expanded='true'] { background: var(--raised); }
+.where:focus-visible { outline-offset: -2px; }
+.where svg { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.where svg:last-child { color: var(--muted); width: 13px; height: 13px; }
+.where .far { flex: none; }
+.where .folder { flex: 0 2 auto; }
+dialog.branches { position-anchor: --where; inset: auto auto anchor(top) anchor(left); margin: 0 0 6px 8px; padding: 8px; width: min(620px, anchor-size(width) - 16px); max-width: none; gap: 6px; box-shadow: 0 12px 40px #0004; transform-origin: bottom left; animation: rise 0.14s ease-out; }
+dialog.branches::backdrop { background: transparent; }
+dialog.branches.done { opacity: 0; transition: opacity 0.1s; }
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+.branches .first { display: grid; gap: 12px; padding: 12px; }
+.branches .first p { overflow-wrap: anywhere; }
+.where-list { max-height: min(56vh, 520px); overflow: auto; overscroll-behavior: contain; }
+.where-list h3 { padding: 10px 8px 4px; font-size: 12.5px; font-weight: 500; color: var(--muted); }
+.where-list p { padding: 2px 8px 6px 32px; font-size: 13px; }
+.spot { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 3px 8px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+.spot[aria-selected='true'] { background: var(--raised); }
+.spot[aria-disabled] { cursor: default; opacity: 0.55; }
+.spot .tick { width: 16px; height: 16px; flex: none; }
+.spot .tick svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.spot[aria-current] .name { font-weight: 600; }
+.spot .name { flex: 0 1 auto; }
+.spot .name b { font-weight: 600; color: var(--pencil); }
+.spot .about { flex: 1 1 0; font-size: 12.5px; }
+.spot .about.path { direction: rtl; text-align: left; }
+.spot .note { flex: none; max-width: 45%; font-size: 12.5px; }
+.refusal { padding: 8px 10px; border-radius: 7px; background: var(--del); font-size: 13px; overflow-wrap: anywhere; }
+.spot .busy { display: flex; align-items: center; gap: 6px; color: var(--pencil); }
+
 .shell { flex: 1; min-height: 0; padding: 10px 4px 10px 14px; }
 .term { flex: 1; overflow: auto; margin: 0; padding: 6px 16px 20px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .starting > .note { padding: 12px 16px 0; font-size: 13px; }

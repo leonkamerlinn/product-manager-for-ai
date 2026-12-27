@@ -32,6 +32,8 @@ export interface Previewing {
   end(key: string): Promise<void>;
   /** The keys of those whose folder is not there any more. */
   gone(): string[];
+  /** The keys of all that run, are set up, or were. */
+  keys(): string[];
   /** From the app that runs: it changed, or it was stopped (null). */
   changed(key: string, app: AppState | null): void;
   closeAll(): Promise<void>;
@@ -210,7 +212,7 @@ export function previewing(o: {
   }
 
   const nameOf = (place: Place, project: string) =>
-    place.project !== project ? `The preview of ${place.project}` : place.chat !== undefined ? 'The preview of another chat' : place.task !== undefined ? `The preview of task #${place.task}` : 'The preview of your own folder';
+    place.project !== project ? `The preview of ${place.project}` : place.chat !== undefined ? 'The preview of another chat' : place.task !== undefined ? `The preview of task #${place.task}` : place.tree !== undefined ? 'The preview of another worktree' : 'The preview of your own folder';
 
   /** Another app of ours that has the port. */
   function ours(key: string, port: number): Session | undefined {
@@ -315,6 +317,7 @@ export function previewing(o: {
       void end(at.key);
       tell(at);
     },
+    keys: () => [...sessions.keys()],
     gone: () => [...new Set([...apps.gone(), ...[...sessions].filter(([, s]) => !existsSync(s.at.folder)).map(([key]) => key)])],
     async closeAll() {
       const reading = [...sessions.values()].flatMap((s) => (s.reading ? [s.reading] : []));

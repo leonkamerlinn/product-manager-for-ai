@@ -2,11 +2,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Chat, Delivery, GitView, Pair, Place, PullRequest } from '../shared/bridge.ts';
 import { onPlace } from './code.ts';
-import { attempt, desk, keyOf, remember, remembered, soon, tell, useSettled } from './desk.ts';
+import { attempt, desk, isOwn, keyOf, remember, remembered, soon, tell, useSettled } from './desk.ts';
 import { DiffView } from './DiffView.tsx';
 import { Dialog, Empty, Icon } from './parts.tsx';
 import { PublishButton } from './Publish.tsx';
 import { look, wanted } from './view.ts';
+import { nameOf } from './where.ts';
 
 type Changed = GitView['files'][number];
 export interface Changes {
@@ -132,8 +133,7 @@ export function ChangesPane({ place, chat, changes }: { place: Place; chat: Chat
     [setWorking],
   );
 
-  /** The owner's own folder, no agent's copy. */
-  const own = place.chat === undefined && place.task === undefined;
+  const own = isOwn(place);
   if (view === undefined) return <div className="empty" />;
   if (view === null)
     return (
@@ -152,7 +152,7 @@ export function ChangesPane({ place, chat, changes }: { place: Place; chat: Chat
                 : 'What the agent changes shows up here, line by line, as it works.'
               : place.task !== undefined
                 ? 'The agent has changed nothing yet. What it changes shows up here, line by line, as it works.'
-                : 'Your own folder is as it was at the last commit.'}
+                : `${nameOf(place)} is as it was at the last commit.`}
           </p>
           {own && <PublishButton project={place.project} />}
         </Empty>
@@ -229,7 +229,7 @@ export function ChangesPane({ place, chat, changes }: { place: Place; chat: Chat
           <span className="grow muted">
             {place.task !== undefined
               ? `${view.uncommitted ? `${view.uncommitted} not committed yet, ` : ''}${view.ahead} ${view.ahead === 1 ? 'commit' : 'commits'} on the task's branch, ${view.branch}`
-              : `Your own folder on branch ${view.branch}. Commit it in the terminal.`}
+              : `${nameOf(place)}, on branch ${view.branch}. Commit it in the terminal.`}
           </span>
           {own && <PublishButton project={place.project} />}
         </div>

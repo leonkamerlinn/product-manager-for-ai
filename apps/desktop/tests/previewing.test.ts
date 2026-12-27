@@ -11,8 +11,12 @@ import { tmp } from '../../../tests/support/git.ts';
 import type { AppState, Starts } from '../src/main/preview.ts';
 import { allowedIn, marksOf, previewing, type At } from '../src/main/previewing.ts';
 import type { Place, PreviewState } from '../src/shared/bridge.ts';
+import { keyOf } from '../src/shared/place.ts';
 
-const tick = () => new Promise((r) => setTimeout(r, 5));
+/** Long enough for all that follows from one thing here. In turns: on a busy machine one wait can end before what it is for has begun. */
+const tick = async () => {
+  for (let n = 0; n < 6; n++) await new Promise((r) => setTimeout(r, 5));
+};
 const FAR = 'DATABASE_URL=postgres://u:p@db.example.com/x\n';
 const answer = (command: string, more: Partial<PreviewAnswer> = {}): PreviewAnswer => ({ found: true, summary: `Starts ${command}.`, creates: [], command, address: 'http://localhost:4200', reason: '', ...more });
 const nothing = (reason: string): PreviewAnswer => ({ found: false, summary: '', creates: [], command: '', address: '', reason });
@@ -75,7 +79,7 @@ function desk(o: { answers?: (PreviewAnswer | Error | null)[]; saved?: Starts; t
   });
   const folders: Record<string, string> = {};
   const at = (place: Place = { project: 'shop' }, files: Record<string, string> = {}): At => {
-    const key = `${place.project}/${place.chat ? `chat-${place.chat}` : ''}`;
+    const key = keyOf(place);
     folders[key] ??= tmp('folder');
     for (const [name, text] of Object.entries(files)) writeFileSync(join(folders[key], name), text);
     return { key, place, folder: folders[key] };
@@ -367,6 +371,13 @@ test('a port that somebody has starts nothing, and another preview can be ended 
   taken[4200] = { name: 'node', pid: 9 };
   await d.starts.start(chat, { command: 'dev' });
   assert.equal(d.starts.state(chat).inTheWay, 'The preview of your own folder has port 4200.');
+  const beside = desk({ saved });
+  const [tree, its] = [beside.at({ project: 'shop', tree: 'try' }), beside.at()];
+  await beside.starts.start(tree, { command: 'dev' });
+  beside.there(tree.key);
+  await beside.starts.start(its, { command: 'dev' });
+  assert.equal(beside.starts.state(its).inTheWay, 'The preview of another worktree has port 4200.');
+  assert.deepEqual(beside.starts.keys().sort(), ['shop/', 'shop/tree-try']);
   assert.equal(d.log.length, 1);
   delete taken[4200];
   await d.starts.start(chat, { command: 'dev', instead: true });

@@ -91,7 +91,7 @@ function NameField({ start, onDone }: { start: string; onDone: (name: string | n
   );
 }
 
-export function FilesPane({ place, path: folderPath, branch, changes, visible }: { place: Place; path: string; branch: string | null; changes: Changes; visible: boolean }) {
+export function FilesPane({ place, path: folderPath, changes, visible }: { place: Place; path: string; changes: Changes; visible: boolean }) {
   const { files, current } = useOpen(place);
   const folders = useFolders(place);
   const search = searching.use();
@@ -197,7 +197,6 @@ export function FilesPane({ place, path: folderPath, branch, changes, visible }:
     });
 
   const file = files.find((f) => f.path === current) ?? null;
-  const own = place.chat === undefined && place.task === undefined;
   return (
     <div className="edit">
       <div className="side">
@@ -276,9 +275,8 @@ export function FilesPane({ place, path: folderPath, branch, changes, visible }:
               </Empty>
             )}
             <div className="bar">
-              <span className="muted grow cut">
-                {own ? 'Your own folder' : "The agent's copy"}
-                {branch && `, branch ${branch}`}
+              <span className="muted grow cut" title={file.path}>
+                {file.path}
               </span>
               <button type="button" className="btn" disabled={!file.dirty} onClick={() => void attempt(() => code.save(place, file.path))}>
                 Save

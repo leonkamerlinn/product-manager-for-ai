@@ -1,7 +1,7 @@
 // What stands behind each call of the bridge.
 import { dialog, shell, type BrowserWindow } from 'electron';
 import { execFile } from 'node:child_process';
-import { existsSync, readdirSync, statfsSync } from 'node:fs';
+import { existsSync, statfsSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { expandHome, type RunnerConfig } from '../../../../runner/config.ts';
@@ -10,11 +10,12 @@ import { chatStore } from '../../../../runner/chat/store.ts';
 import { readStatus, isFresh } from '../../../../runner/status.ts';
 import { readPlaces } from '../../../../runner/places.ts';
 import { PROJECT_NAME } from '../../../../runner/projects.ts';
-import { awayReason, copiesOf } from '../../../../runner/worktree.ts';
+import { awayReason } from '../../../../runner/worktree.ts';
 import { BUSY, type Account, type Chat, type ChatView, type DeskCalls, type Place, type PublishLook, type Repository, type RunnerView, type Settings } from '../shared/bridge.ts';
+import { keyOf } from '../shared/place.ts';
 import type { Deletes } from './deleting.ts';
 import { files } from './files.ts';
-import { folderOf, type Folder } from './folders.ts';
+import { folderOf, placesOf, type Folder } from './folders.ts';
 import { ownersGit } from './git.ts';
 import type { Previews } from './preview.ts';
 import type { At, Previewing } from './previewing.ts';
@@ -30,8 +31,6 @@ type Calls = { [K in keyof DeskCalls]: (...args: Parameters<DeskCalls[K]>) => Re
 
 /** The runner's LaunchAgent, as in runner/launchd.ts. */
 const LABEL = 'com.plandesk.runner';
-
-const keyOf = (p: Place) => `${p.project}/${p.chat !== undefined ? `chat-${p.chat}` : p.task !== undefined ? `task-${p.task}` : ''}`;
 
 const NAME_RULE = 'A name has letters, digits, dots, dashes or underscores (100 at most), and starts with a letter or digit.';
 
@@ -91,11 +90,10 @@ export function makeCalls(o: {
     }
     await starts.end(key);
   }
-  /** Whatever the owner has open in the project and in its copies. */
+  /** Whatever the owner has open in the project, in its copies and in its other worktrees. */
   async function endAll(project: string): Promise<void> {
-    const copies = copiesOf(home, project);
-    const open = existsSync(copies) ? readdirSync(copies) : [];
-    await Promise.all(['', ...open].map((name) => endIn(`${project}/${name}`)));
+    const open = new Set([...shells.keys(), ...starts.keys(), ...(watched ? [watched.key] : [])]);
+    await Promise.all([...open].filter((key) => key.startsWith(`${project}/`)).map(endIn));
   }
   const last = (lines: string[]) => lines.at(-1) ?? 'Done.';
   const first = (lines: string[]) => lines[0] ?? 'Done.';
@@ -205,7 +203,10 @@ export function makeCalls(o: {
     },
     removeRepository: async (project) => {
       if (!Object.hasOwn(o.config().repos, project)) throw new Error(`The runner does not serve ${project}.`);
-      return first(await link.command(['remove', project]));
+      const said = first(await link.command(['remove', project]));
+      // Nothing leads to it from here any more.
+      await endAll(project);
+      return said;
     },
     projectsFolder: () => usualFolder(o.config()),
     async chooseFolder() {
@@ -254,7 +255,7 @@ export function makeCalls(o: {
     deletion: (project) => o.deletes.look(project),
     async deleteProject(project, tasks) {
       const said = await o.deletes.delete(project, tasks);
-      await endIn(`${project}/`);
+      await endAll(project);
       return said;
     },
     publishLook: (project) => asked<PublishLook>(['publish', project, '--look']),
@@ -263,8 +264,17 @@ export function makeCalls(o: {
     async folder(place) {
       const found = folderOf(home, o.config(), place);
       if (!found || !existsSync(found.path)) return null;
-      const branch = await new Promise<string | null>((done) => execFile('git', ['symbolic-ref', '--quiet', '--short', 'HEAD'], { cwd: found.path }, (error, out) => done(error ? null : out.trim())));
-      return { place: found.place, path: found.path, branch };
+      return { place: found.place, path: found.path, ...(await git.where(found)) };
+    },
+    async branches(place) {
+      const found = await git.branches(folder(place), placesOf(home, o.config(), place.project));
+      const shown = (path: string) => (path.startsWith(`${homedir()}/`) ? `~${path.slice(homedir().length)}` : path);
+      return found && { ...found, trees: found.trees.map((t) => ({ ...t, path: shown(t.path) })) };
+    },
+    async switchBranch(place, to) {
+      const at = folder(place);
+      // Said here too: what is watched may be another folder, or see no file change.
+      await git.switchBranch(at, to).finally(() => o.onFiles(at.place));
     },
     watch(place) {
       const next = place ? key(place) : null;
