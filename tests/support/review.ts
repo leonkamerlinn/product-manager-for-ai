@@ -17,4 +17,4 @@ export const inReview = (w: World, id: number) => until(async () => ((d) => (d.t
 export const there = (w: World, branch: string) => sh(w.remote, 'for-each-ref', '--format=%(objectname)', `refs/heads/${branch}`);
 export const isReview = (s: { args: string[] }) => s.args.includes('--json-schema');
 /** What the stand-in was started for, in order. */
-export const kinds = (w: World) => starts(w.record).map((s) => (isReview(s) ? 'review' : /^Step: (Your work came back|Finish this task)/m.test(s.args[1]) ? (/came back/.test(s.args[1]) ? 'fix' : 'finish') : 'work'));
+export const kinds = (w: World) => starts(w.record).map((s) => (isReview(s) ? 'review' : /^Step: Your work came back/m.test(s.args[1]) ? 'fix' : /^Step: Finish this task/m.test(s.args[1]) ? 'finish' : 'work'));

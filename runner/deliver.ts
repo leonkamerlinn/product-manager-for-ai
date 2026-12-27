@@ -141,15 +141,22 @@ const quiet = (text: string) =>
     .join('')
     .trim();
 
+/** Folders of this Mac have the owner's name in them: the repository's (`folders`) are called that, and the rest begins at `~`. */
+function nowhere(text: string, folders: string[]): string {
+  const as = (path: string, name: string) => (t: string) => t.replace(new RegExp(`(?:/private)?${path.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')}(?![\\w-])`, 'g'), name);
+  const names = [...folders].sort((a, b) => b.length - a.length).map((f) => as(f.replace(/^\/private(?=\/)/, ''), 'path/to/repository'));
+  return [...names, as(homedir(), '~')].reduce((t, name) => name(t), text);
+}
+
 /** The part of a pull request's text that is Plan desk's. Not what a review said, and not where Plan desk is: a repository can be public. */
-export function prText(h: Pick<HandIn, 'summary' | 'test_steps' | 'mark'>): string {
+export function prText(h: Pick<HandIn, 'summary' | 'test_steps' | 'mark'>, folders: string[] = []): string {
   const parts = [quiet(h.summary)];
   if (h.test_steps.length) {
     parts.push('## How to test');
     parts.push(h.test_steps.map((s, n) => [`${n + 1}. ${quiet(s.action)}`, ...(s.expected.trim() ? [`   - You should see: ${quiet(s.expected)}`] : [])].join('\n')).join('\n'));
   }
   if (h.mark) parts.push(MARKS[h.mark]);
-  return `${FROM}\n${parts.join('\n\n').slice(0, TEXT_MAX)}\n${TO}`;
+  return `${FROM}\n${nowhere(parts.join('\n\n'), folders).slice(0, TEXT_MAX)}\n${TO}`;
 }
 
 /** The text with Plan desk's part in it: in its place, or after what is there. */
@@ -161,7 +168,7 @@ function withPart(body: string, part: string): string {
 }
 
 /** The branch's open pull request: the one there is (`known` first), with Plan desk's part brought up to date, or a new one. Gives its address. */
-export async function openPullRequest(o: { gh?: string; repo: string; branch: string; base: string; title: string; handIn: Pick<HandIn, 'summary' | 'test_steps' | 'mark'>; known: string | null; signal?: AbortSignal }): Promise<string> {
+export async function openPullRequest(o: { gh?: string; repo: string; branch: string; base: string; title: string; handIn: Pick<HandIn, 'summary' | 'test_steps' | 'mark'>; known: string | null; folders?: string[]; signal?: AbortSignal }): Promise<string> {
   const { name } = await onGitHub(o.repo);
   // gh runs git where it is started: that is outside of what an agent can write.
   const gh = (...args: string[]) => run(o.gh ?? 'gh', args, { cwd: homedir(), timeout: GITHUB_MS, signal: o.signal });
@@ -169,7 +176,7 @@ export async function openPullRequest(o: { gh?: string; repo: string; branch: st
   // One from somebody's copy can have a branch of the same name.
   const own = found.filter((p) => !p.isCrossRepository);
   const there = own.find((p) => p.url === o.known) ?? own[0];
-  const part = prText(o.handIn);
+  const part = prText(o.handIn, o.folders);
   if (there) {
     // GitHub gives a text that was written on its page with the line ends of a form.
     const body = there.body.replace(/\r\n/g, '\n');

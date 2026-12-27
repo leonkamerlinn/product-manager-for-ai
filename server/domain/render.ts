@@ -504,7 +504,7 @@ const HAND_IN: Record<Delivery, string> = {
 /** With a runner that does the rest: the agent commits and hands in. */
 const HAND_IN_TO_RUNNER: Record<Delivery, string> = {
   pr: [
-    'How to hand in the build: commit everything, bring the branch up to date with the default branch (`git fetch`, then rebase onto it) and run the tests. Then call submit_for_review. Do not push, and write nothing to GitHub: the runner pushes the branch and opens the pull request once the work is checked, and refuses both from you. The user merges.',
+    'How to hand in the build: commit everything, bring the branch up to date with the default branch (`git fetch`, then rebase onto it) and run the tests. Then call submit_for_review. Do not push, and write nothing to GitHub: the runner pushes the branch and opens the pull request once the work is checked, and refuses both from you. The user merges. Your summary and test steps are the pull request\'s text too: name files from the root of the repository, name no folder of this Mac, and do not say whether it is pushed.',
     `${HAND_IN_CHECKED} everything is committed, the branch contains the default branch's latest commit, and the tests pass. Fix what it names and call submit_for_review again.`,
   ].join('\n'),
   branch: [

@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { HandIn } from '../server/domain/types.ts';
 import { Refused, type WorkToCheck } from '../runner/checks.ts';
@@ -244,6 +245,22 @@ test('a summary calls nobody, closes nothing and does not end the part of Plan d
   assert.doesNotMatch(text, /#12|@someone/);
   assert.match(text, /`#3`/, 'code is left as it is');
   assert.equal(text.match(/<!-- \/plan-desk -->/g)!.length, 1);
+});
+
+test('no folder of this Mac is named in it: a repository can be public', () => {
+  const home = homedir();
+  const folders = [`${home}/.plandesk/worktrees/shop/task-2`, `${home}/code/shop`];
+  const text = prText(
+    handIn({
+      summary: `Run \`cd ${folders[0]} && npm test\`. Not ${folders[1]}-two, but ${folders[1]}/src/a.ts and /private${folders[0]}.`,
+      test_steps: [{ action: `Open ${home}/Downloads/x.csv`, expected: `It is in ${folders[1]}.` }],
+    }),
+    folders,
+  );
+  assert.equal(text.includes(home), false, text);
+  assert.match(text, /`cd path\/to\/repository && npm test`\. Not ~\/code\/shop-two, but path\/to\/repository\/src\/a\.ts and path\/to\/repository\./);
+  assert.match(text, /Open ~\/Downloads\/x\.csv/);
+  assert.match(text, /It is in path\/to\/repository\./);
 });
 
 test('one is opened, then kept up to date, and only in its own part', async () => {

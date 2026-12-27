@@ -104,7 +104,7 @@ export function createChores(deps: ChoresDeps): Chores {
     const delivered = (pr_url: string | null): HandInResult => ({ result: 'delivered', pr_url, commit, rebased, tests: now.tests ?? h.tests ?? 'none' });
     if (!(await hasCommits({ repo, base, commit, safe }))) return delivered(null);
     await pushWork({ repo, branch, commit, base, safe, signal });
-    return delivered(await openPullRequest({ gh: deps.gh, repo, branch, base, title: item.title, handIn: h, known: item.git?.pr_url ?? null, signal }));
+    return delivered(await openPullRequest({ gh: deps.gh, repo, branch, base, title: item.title, handIn: h, known: item.git?.pr_url ?? null, folders: [work.worktree, repo], signal }));
   }
 
   /** How the step ended; null when it is tried again, or was stopped. */
