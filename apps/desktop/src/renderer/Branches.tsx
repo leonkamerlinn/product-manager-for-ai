@@ -4,11 +4,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../../../web/src/api.ts';
 import type { Branches as Found, Place } from '../shared/bridge.ts';
 import { code, onPlace } from './code.ts';
-import { attempt, desk, isOwn, runner, soon, tell } from './desk.ts';
+import { attempt, desk, isOwn, runner, soon, tell, useSettled } from './desk.ts';
 import { Dialog, Icon, Pencil } from './parts.tsx';
 import { to } from './route.ts';
 import { lookAt, turnTo } from './view.ts';
-import { listOf, type Row } from './where.ts';
+import { listOf, usual, type Row } from './where.ts';
 
 /** Shows the code of a place. A page about something else gives way to the project's. */
 function open(place: Place, asked: Place): void {
@@ -22,7 +22,7 @@ function open(place: Place, asked: Place): void {
 
 const files = (n: number) => (n === 1 ? 'a file' : `${n} files`);
 
-export function Branches({ asked, place, branch, uncommitted, onClose }: { asked: Place; place: Place; branch: string | null; uncommitted: number; onClose: () => void }) {
+export function Branches({ asked, place, branch, onClose }: { asked: Place; place: Place; branch: string | null; onClose: () => void }) {
   const [found, setFound] = useState<Found | null>(null);
   const [wrong, setWrong] = useState<string | null>(null);
   const [tasks, setTasks] = useState<Map<number, string>>(new Map());
@@ -37,6 +37,11 @@ export function Branches({ asked, place, branch, uncommitted, onClose }: { asked
   const [refusal, setRefusal] = useState<string | null>(null);
   const chats = runner.use()?.chats;
   const list = useRef<HTMLDivElement>(null);
+  /** Closed by the owner, who may have started a switch before. */
+  const gone = useRef(false);
+  useEffect(() => () => void (gone.current = true), []);
+  // The click or the key that asks for a branch must not answer the question that comes up under it.
+  const settled = useSettled(unsaved ? 'asked' : '');
 
   useEffect(() => {
     let gone = false;
@@ -70,16 +75,14 @@ export function Branches({ asked, place, branch, uncommitted, onClose }: { asked
     [found, place, branch, typed, chats, tasks],
   );
   const rows = lists.flatMap((l) => l.rows).filter((r) => r.does !== null);
-  // Typed letters are for something else than where the owner is already.
-  const usual = (typed && rows.find((r) => r.does !== 'stay')) || rows[0];
-  const chosen = rows.find((r) => r.key === on) ?? usual;
+  const chosen = rows.find((r) => r.key === on) ?? usual(rows, typed);
   const idOf = (r: Row) => `where-${lists.flatMap((l) => l.rows).indexOf(r)}`;
   const own = isOwn(place);
 
   /** The list goes at once, and still catches the second click of an impatient hand. */
   function close(): void {
     setDone(true);
-    setTimeout(onClose, 260);
+    setTimeout(() => !gone.current && onClose(), 260);
   }
 
   async function go(row: Row): Promise<void> {
@@ -108,12 +111,13 @@ export function Branches({ asked, place, branch, uncommitted, onClose }: { asked
     try {
       await desk.switchBranch(place, branchTo);
     } catch (e) {
-      return setRefusal((e as Error).message);
+      return gone.current ? tell((e as Error).message, true) : setRefusal((e as Error).message);
     } finally {
       setGoing(null);
     }
-    tell(`You are on ${branchTo.name} now.${uncommitted ? ` ${uncommitted === 1 ? 'Your uncommitted change' : `Your ${uncommitted} uncommitted changes`} came along.` : ''}`);
     close();
+    const came = (await desk.changes(place).catch(() => null))?.uncommitted ?? 0;
+    tell(`You are on ${branchTo.name} now.${came ? ` ${came === 1 ? 'Your uncommitted change' : `Your ${came} uncommitted changes`} came along.` : ''}`);
   }
 
   async function saveAndSwitch(): Promise<void> {
@@ -138,7 +142,7 @@ export function Branches({ asked, place, branch, uncommitted, onClose }: { asked
             <button type="button" className="btn" onClick={() => setUnsaved(null)}>
               Go back
             </button>
-            <button type="button" className="btn ink" autoFocus onClick={() => void saveAndSwitch()}>
+            <button type="button" className="btn ink" autoFocus aria-disabled={!settled || undefined} onKeyDown={(e) => e.repeat && e.preventDefault()} onClick={() => settled && void saveAndSwitch()}>
               Save and switch
             </button>
           </div>

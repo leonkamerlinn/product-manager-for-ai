@@ -271,7 +271,11 @@ export function makeCalls(o: {
       const shown = (path: string) => (path.startsWith(`${homedir()}/`) ? `~${path.slice(homedir().length)}` : path);
       return found && { ...found, trees: found.trees.map((t) => ({ ...t, path: shown(t.path) })) };
     },
-    switchBranch: (place, to) => git.switchBranch(folder(place), to),
+    async switchBranch(place, to) {
+      const at = folder(place);
+      // Said here too: what is watched may be another folder, or see no file change.
+      await git.switchBranch(at, to).finally(() => o.onFiles(at.place));
+    },
     watch(place) {
       const next = place ? key(place) : null;
       if (next === (watched?.key ?? null)) return;

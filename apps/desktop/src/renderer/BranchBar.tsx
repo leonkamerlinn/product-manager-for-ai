@@ -8,7 +8,7 @@ import { nameOf } from './where.ts';
 
 const commits = (n: number) => `${n} ${n === 1 ? 'commit' : 'commits'}`;
 
-export function BranchBar({ asked, place, where, uncommitted }: { /** What the page is about: a chat may not have its worktree yet. */ asked: Place; place: Place; where: Where; uncommitted: number }) {
+export function BranchBar({ asked, place, where }: { /** What the page is about: a chat may not have its worktree yet. */ asked: Place; place: Place; where: Where }) {
   const open = branching.use();
   const { branch, head, ahead, behind } = where;
   // It belongs to the folder it was opened in.
@@ -28,7 +28,7 @@ export function BranchBar({ asked, place, where, uncommitted }: { /** What the p
         <span className="muted cut folder">{name}</span>
         {git && <Icon name="up" />}
       </button>
-      {open && git && <Branches asked={asked} place={place} branch={branch} uncommitted={uncommitted} onClose={() => branching.set(false)} />}
+      {open && git && <Branches asked={asked} place={place} branch={branch} onClose={() => branching.set(false)} />}
     </>
   );
 }

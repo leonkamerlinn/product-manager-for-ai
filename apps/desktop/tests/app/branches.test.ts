@@ -208,6 +208,36 @@ test('what is typed and not saved is asked about first', async () => {
   sh(repo, 'checkout', '-q', '.');
 });
 
+test('the question about what is not saved is not answered by the click or the key that brought it up', async () => {
+  await openFile('test/login.test.ts');
+  await until('it is as it was', async () => !(await typed()).includes('// mine'));
+  await d.page.locator('.monaco-editor .view-lines').first().click();
+  await d.page.keyboard.type('// again ');
+  await right().getByText('not saved').waitFor();
+  await openList();
+  await find().fill('main');
+  const press = (repeat: boolean) => d.page.evaluate((again) => {
+    const el = document.activeElement!;
+    if (el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, repeat: again })) && el instanceof HTMLButtonElement) el.click();
+  }, repeat);
+  await press(false);
+  const save = list().getByRole('button', { name: 'Save and switch' });
+  await save.waitFor();
+  await press(true);
+  await save.click({ force: true, noWaitAfter: true, timeout: 300 }).catch(() => {});
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(on(), 'feat/new-header');
+  assert.equal(await save.isVisible(), true);
+  assert.doesNotMatch(readFileSync(join(repo, 'test/login.test.ts'), 'utf8'), /again/);
+  // What is saved now is not committed either, and comes along.
+  await save.click();
+  await note('You are on main now. Your uncommitted change came along.').waitFor();
+  await closed();
+  sh(repo, 'checkout', '-q', '.');
+  sh(repo, 'switch', '-q', 'feat/new-header');
+  await says(/^feat\/new-header/);
+});
+
 test('two quick clicks on two branches: one switch', async () => {
   await openList();
   const started = await d.page.evaluate(async () => {
@@ -286,6 +316,33 @@ test('a task’s worktree opens the task, and the way back is the project', asyn
   await says(/^main 1 behind Your own folder$/);
 });
 
+test('a task without a worktree shows the owner’s own folder, and the line follows a switch from there', async () => {
+  await d.go(`#/t/${desk.tasks.plan}`);
+  await says(/^main .*Your own folder$/);
+  await openList();
+  await row('feat/new-header', group('Branches')).click();
+  await note('You are on feat/new-header now.').waitFor();
+  await closed();
+  await says(/^feat\/new-header Your own folder$/);
+  sh(repo, 'switch', '-q', 'main');
+  await says(/^main .*Your own folder$/);
+  assert.match(d.page.url(), new RegExp(`#/t/${desk.tasks.plan}$`));
+  await d.go('#/p/shop');
+});
+
+test('a switch that is refused after the list was closed is told all the same', async () => {
+  writeFileSync(join(repo, 'src/login.ts'), 'export const mine = 1;\n');
+  await right().getByRole('tab', { name: 'Changes 1' }).waitFor();
+  await openList();
+  await row('feat/new-header', group('Branches')).evaluate((el) => {
+    (el as HTMLElement).click();
+    document.querySelector('dialog.branches')!.dispatchEvent(new Event('cancel', { cancelable: true }));
+  });
+  await note(/^feat\/new-header has another version of what you changed/).waitFor();
+  assert.equal(await list().count(), 0);
+  sh(repo, 'checkout', '-q', '.');
+});
+
 test('a chat without its worktree shows the owner’s own folder and says so; with one, that', async () => {
   await d.go('#/new/shop');
   await d.page.getByLabel('Message', { exact: true }).fill('write notes.md From the chat\nsay Ready.');
@@ -352,7 +409,15 @@ test('a worktree that is removed while it is on screen gives way to the owner’
   await row('try-css', group('Worktrees')).click();
   await says(/Worktree try-css$/);
   sh(repo, 'worktree', 'remove', '--force', beside);
-  await note('The worktree try-css is not there any more. This is your own folder. What you typed in only-here.css was not saved.').waitFor();
+  const lost = d.page.getByRole('dialog', { name: 'What you typed is not saved' });
+  await lost.getByText('The worktree try-css is not there any more. You typed in only-here.css there and did not save.').waitFor();
+  await looks('lost');
+  // The Mac has one clipboard, and somebody uses it.
+  await d.page.evaluate(() => void (navigator.clipboard.writeText = async (text) => void ((window as unknown as { copied: string }).copied = text)));
+  await lost.getByRole('button', { name: 'Copy the text' }).click();
+  await note('Copied.').waitFor();
+  assert.match(await d.page.evaluate(() => (window as unknown as { copied: string }).copied), /^body \{\}\n?\/\* mine \*\//);
+  await lost.waitFor({ state: 'detached' });
   await says(/^main .*Your own folder$/);
   await openList();
   assert.equal(await row('try-css', group('Worktrees')).count(), 0);

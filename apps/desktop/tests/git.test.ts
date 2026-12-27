@@ -325,7 +325,7 @@ test('reading the branches changes nothing in the repository', async () => {
 });
 
 /** Everything of a folder that a refused switch must leave alone. */
-const asItIs = (repo: string) => [readFileSync(join(repo, '.git/HEAD'), 'utf8'), sh(repo, 'status', '--porcelain'), sh(repo, 'for-each-ref')];
+const asItIs = (repo: string) => ['.git/HEAD', '.git/config'].map((f) => readFileSync(join(repo, f), 'utf8')).concat(sh(repo, 'status', '--porcelain', '--ignored'), sh(repo, 'for-each-ref'));
 async function refused(repo: string, to: { name: string; remote: string | null }, says: RegExp): Promise<void> {
   const before = asItIs(repo);
   const { folder, git } = own(repo);
@@ -370,6 +370,87 @@ test('a switch that would write over something says what, and does nothing', asy
   assert.equal(readFileSync(join(repo, 'new 6.txt'), 'utf8'), 'mine\n');
 });
 
+test('what git ignores is in no commit: a switch that would write over it does nothing', async () => {
+  const repo = makeRepo();
+  sh(repo, 'switch', '-q', '-c', 'old');
+  commit(repo, '.env', 'KEY=old\n');
+  commit(repo, 'data', 'a file here\n');
+  sh(repo, 'switch', '-q', 'main');
+  commit(repo, '.gitignore', '.env\ndata/\n');
+  writeFileSync(join(repo, '.env'), 'KEY=mine\n');
+  await refused(repo, { name: 'old', remote: null }, /^Error: old has a \.env of its own, and git ignores yours: there is no other copy of it\. Move it somewhere else first\.$/);
+  assert.equal(readFileSync(join(repo, '.env'), 'utf8'), 'KEY=mine\n');
+  rmSync(join(repo, '.env'));
+  mkdirSync(join(repo, 'data'));
+  writeFileSync(join(repo, 'data/shop.db'), 'mine\n');
+  await refused(repo, { name: 'old', remote: null }, /old has a data of its own, .*Move it somewhere else first/);
+  // Also when it is only the file that is ignored, and the project is a part of the repository.
+  mkdirSync(join(repo, 'shop'));
+  commit(repo, 'shop/a.txt', 'a\n');
+  commit(repo, '.gitignore', '.env\n*.db\n');
+  writeFileSync(join(repo, '.env'), 'KEY=mine\n');
+  const { git, folder } = own(repo);
+  await assert.rejects(git.switchBranch({ ...folder, path: join(repo, 'shop') }, { name: 'old', remote: null }), /^Error: old has its own .*, and git ignores yours: there is no other copy of them\. Move them somewhere else first\.$/);
+  rmSync(join(repo, '.env'));
+  assert.equal(readFileSync(join(repo, 'data/shop.db'), 'utf8'), 'mine\n');
+  sh(repo, 'branch', '-m', 'old', 'older');
+  sh(repo, 'update-ref', 'refs/remotes/origin/old', 'older');
+  sh(repo, 'config', 'remote.origin.url', repo);
+  sh(repo, 'config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*');
+  await refused(repo, { name: 'old', remote: 'origin' }, /old has a data of its own/);
+});
+
+test('a branch that cannot be made here changes no file', async () => {
+  const { repo, remote } = makeRepoWithRemote();
+  sh(repo, 'switch', '-q', '-c', 'there');
+  commit(repo, 'README.md', 'theirs\n');
+  commit(repo, 'more.txt', 'theirs\n');
+  sh(repo, 'push', '-q', 'origin', 'there:release/2', 'there:late');
+  sh(repo, 'switch', '-q', 'main');
+  sh(repo, 'branch', 'release');
+  await refused(repo, { name: 'release/2', remote: 'origin' }, /^Error: There is a branch release here already, and git cannot have release\/2 beside it\./);
+  const one = join(tmp('one'), 'shop');
+  sh(repo, 'clone', '-q', '--single-branch', '--branch', 'main', remote, one);
+  sh(one, 'fetch', '-q', 'origin', 'late:refs/remotes/origin/late');
+  await refused(one, { name: 'late', remote: 'origin' }, /does not fetch late from origin.*in the terminal/);
+});
+
+test('files that are still on the remote are not fetched, and none is lost over it', async () => {
+  const { repo, remote } = makeRepoWithRemote();
+  commit(repo, 'only-main.txt', 'main\n');
+  sh(repo, 'push', '-q', 'origin', 'main');
+  sh(repo, 'switch', '-q', '-c', 'there', 'main~1');
+  commit(repo, 'README.md', 'theirs\n');
+  sh(repo, 'push', '-q', 'origin', 'there');
+  sh(remote, 'config', 'uploadpack.allowFilter', 'true');
+  const part = join(tmp('part'), 'shop');
+  sh(repo, 'clone', '-q', '--filter=blob:none', '--branch', 'main', `file://${remote}`, part);
+  sh(part, 'branch', 'same');
+  await refused(part, { name: 'there', remote: 'origin' }, /^Error: Some files of there are not on this Mac yet.*in the terminal/);
+  assert.equal(existsSync(join(part, 'only-main.txt')), true);
+  // What is here already needs nobody.
+  await own(part).git.switchBranch(own(part).folder, { name: 'same', remote: null });
+});
+
+test('a switch that stops on the way says that files were written already', async () => {
+  const repo = makeRepo();
+  sh(repo, 'switch', '-q', '-c', 'other');
+  commit(repo, '.gitattributes', '*.big filter=big\n');
+  commit(repo, 'a.txt', 'other\n');
+  commit(repo, 'z.big', 'other\n');
+  sh(repo, 'switch', '-q', 'main');
+  const account = join(tmp('account'), 'gitconfig');
+  writeFileSync(account, '[filter "big"]\n\tsmudge = false\n\trequired = true\n');
+  process.env.GIT_CONFIG_GLOBAL = account;
+  try {
+    const { folder, git } = own(repo);
+    await assert.rejects(git.switchBranch(folder, { name: 'other', remote: null }), /^Error: Git stopped on the way to other: .*smudge filter.*\. You are still on main, but these files are not as they were: .*a\.txt.*\. Look at them under Changes\.$/s);
+    assert.equal(sh(repo, 'branch', '--show-current'), 'main');
+  } finally {
+    process.env.GIT_CONFIG_GLOBAL = '/dev/null';
+  }
+});
+
 test('only to a branch that is there, and only in the project’s own folder', async () => {
   const { repo } = makeRepoWithRemote();
   sh(repo, 'branch', 'other');
@@ -405,8 +486,24 @@ test('not in the middle of a merge or a rebase, and not away from a commit that 
   sh(repo, 'switch', '-q', '--detach');
   const lost = commit(repo, 'lost.txt', 'lost\n');
   await refused(repo, { name: 'main', remote: null }, new RegExp(`no branch has your newest commit, ${lost.slice(0, 7)}`));
+  // What was put away is behind it, and goes with the next "git stash drop".
+  writeFileSync(join(repo, 'README.md'), 'for later\n');
+  sh(repo, 'stash');
+  await refused(repo, { name: 'main', remote: null }, /no branch has your newest commit/);
+  sh(repo, 'stash', 'drop', '-q');
   sh(repo, 'tag', 'keep');
   await own(repo).git.switchBranch(own(repo).folder, { name: 'main', remote: null });
+});
+
+test('a rebase that stopped at a later commit is said to be one', async () => {
+  const repo = makeRepo();
+  sh(repo, 'switch', '-q', '-c', 'other');
+  commit(repo, 'b.txt', 'other\n');
+  sh(repo, 'switch', '-q', 'main');
+  commit(repo, 'a.txt', 'mine\n');
+  commit(repo, 'b.txt', 'mine\n');
+  assert.throws(() => sh(repo, 'rebase', 'other'));
+  await refused(repo, { name: 'other', remote: null }, /Git is in the middle of something in your folder/);
 });
 
 test('a switch starts nothing the repository names, and does not leave its files unreadable', async () => {

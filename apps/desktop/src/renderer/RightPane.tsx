@@ -1,5 +1,5 @@
 // The right side: what changed, the files, terminals, and the project's app.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Place, Where } from '../shared/bridge.ts';
 import { AwaySmall, useAway } from './Away.tsx';
 import { BranchBar } from './BranchBar.tsx';
@@ -7,7 +7,7 @@ import { ChangesPane, useChanges } from './Changes.tsx';
 import { code, onPlace } from './code.ts';
 import { attempt, desk, isOwn, keyOf, runner, soon, tell } from './desk.ts';
 import { FilesPane } from './FilesPane.tsx';
-import { Empty, Guarded, Icon } from './parts.tsx';
+import { Dialog, Empty, Guarded, Icon } from './parts.tsx';
 import { PreviewPane } from './PreviewPane.tsx';
 import { TerminalPane } from './TerminalPane.tsx';
 import { branching, lookAt, root, searching, tab, turnTo, wide, type Tab } from './view.ts';
@@ -21,11 +21,13 @@ interface Folder extends Where {
 function useFolder(asked: Place | null, away: boolean): Folder | null | undefined {
   const key = keyOf(asked);
   const [found, setFound] = useState<{ key: string; folder: Folder | null } | null>(null);
+  const again = useRef(() => {});
   useEffect(() => {
     if (!asked) return;
     let gone = false;
     const load = soon(() => desk.folder(asked).then((folder) => !gone && setFound((was) => (was?.key === key && JSON.stringify(was.folder) === JSON.stringify(folder) ? was : { key, folder })), () => !gone && setFound({ key, folder: null })), 20);
     load();
+    again.current = load;
     const off = onPlace(asked, load);
     return () => {
       gone = true;
@@ -33,6 +35,14 @@ function useFolder(asked: Place | null, away: boolean): Folder | null | undefine
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, away]);
+  // A chat or a task without a copy shows the owner's own folder, and what happens there is told of that one.
+  const shown = found?.key === key ? (found.folder?.place ?? null) : null;
+  const there = keyOf(shown);
+  useEffect(() => {
+    if (!shown || there === key) return;
+    return onPlace(shown, () => again.current());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [there, key]);
   return found?.key === key ? found.folder : undefined;
 }
 
@@ -42,6 +52,43 @@ const TABS: [Tab, string][] = [
   ['terminal', 'Terminal'],
   ['preview', 'Preview'],
 ];
+
+/** What was typed in a worktree that is gone, and was not saved: there is no file any more to save it to. */
+function Left({ place, onClose }: { place: Place; onClose: () => void }) {
+  const [files] = useState(() => code.unsavedIn(place));
+  const text = () => files.map((path) => `${files.length > 1 ? `${path}\n\n` : ''}${code.box(place, path)?.text() ?? ''}`).join('\n\n');
+  const end = () => {
+    code.drop(place);
+    onClose();
+  };
+  const copy = () =>
+    attempt(async () => {
+      await navigator.clipboard.writeText(text());
+      end();
+      tell('Copied.');
+    });
+  const later = () => {
+    onClose();
+    tell(`What you typed is kept until you quit, in case the worktree ${place.tree} comes back.`);
+  };
+  return (
+    <Dialog label="What you typed is not saved" onClose={later}>
+      <h2>What you typed is not saved</h2>
+      <p>
+        The worktree {place.tree} is not there any more. You typed in {files.slice(0, 5).join(', ')}
+        {files.length > 5 && ` and ${files.length - 5} more`} there and did not save.
+      </p>
+      <div className="row end">
+        <button type="button" className="btn" onClick={end}>
+          Throw it away
+        </button>
+        <button type="button" className="btn ink" autoFocus onClick={() => void copy()}>
+          Copy the text
+        </button>
+      </div>
+    </Dialog>
+  );
+}
 
 /** `beside`: the page of the project is beside it. */
 export function RightPane({ asked, beside, onFolder }: { asked: Place | null; beside: boolean; onFolder: (place: Place | null) => void }) {
@@ -64,18 +111,20 @@ export function RightPane({ asked, beside, onFolder }: { asked: Place | null; be
   }, [key]);
   useEffect(() => root.set(folder?.path ?? null), [folder?.path]);
   // The worktree that was looked at is gone, and this is the owner's own folder instead.
+  const [left, setLeft] = useState<Place | null>(null);
   const lost = asked?.tree !== undefined && place && isOwn(place) ? asked : null;
   useEffect(() => {
     if (!lost) return;
     lookAt(lost.project, null);
-    const typed = code.unsavedIn(lost);
-    tell(`The worktree ${lost.tree} is not there any more. This is your own folder.${typed.length ? ` What you typed in ${typed.join(', ')} was not saved.` : ''}`, typed.length > 0);
+    if (code.unsavedIn(lost).length) setLeft(lost);
+    else tell(`The worktree ${lost.tree} is not there any more. This is your own folder.`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [keyOf(lost)]);
   // Without code there is no list to open, now or later.
   useEffect(() => void ((away || !asked) && branching.set(false)), [away, asked]);
   return (
     <section id="right" aria-label="Code">
+      {left && <Left place={left} onClose={() => setLeft(null)} />}
       {place && folder ? (
         <Code key={key} asked={asked!} folder={folder} />
       ) : (
@@ -167,7 +216,7 @@ function Code({ asked, folder }: { asked: Place; folder: Folder }) {
           </Guarded>
         </div>
       </div>
-      <BranchBar asked={asked} place={place} where={folder} uncommitted={changes.view?.uncommitted ?? 0} />
+      <BranchBar asked={asked} place={place} where={folder} />
     </>
   );
 }

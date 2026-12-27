@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Branches, Place } from '../src/shared/bridge.ts';
-import { listOf, nameOf, since, type List } from '../src/renderer/where.ts';
+import { listOf, nameOf, since, usual, type List } from '../src/renderer/where.ts';
 
 const NOW = Date.parse('2026-06-15T12:00:00Z');
 const days = (n: number) => new Date(NOW - n * 86_400_000).toISOString();
@@ -99,4 +99,15 @@ test('what a folder is called', () => {
 
 test('how long ago, in the largest whole measure', () => {
   assert.deepEqual([0, 0.01, 0.2, 1, 13, 14, 62, 63, 200, 400, 800].map((n) => since(days(n), NOW)), ['just now', '14 min', '4 h', '1 day', '13 days', '2 weeks', '8 weeks', '2 months', '6 months', '1 year', '2 years']);
+});
+
+test('Enter without a choice: the branch that is typed out in full, or else the first that is somewhere else', () => {
+  const found = { ...FOUND, branches: [branch('main'), branch('feat/main-menu'), branch('feat/new-header')] };
+  const enter = (typed: string, on: string | null = 'main') => usual(list({ found, branch: on, typed }).flatMap((l) => l.rows), typed)?.name;
+  assert.equal(enter('main'), 'main', 'the owner is there already');
+  assert.equal(enter(' MAIN '), 'main');
+  assert.equal(enter('mai'), 'feat/main-menu');
+  assert.equal(enter('main', 'feat/new-header'), 'main');
+  assert.equal(enter(''), 'Your own folder');
+  assert.equal(enter('nothing like it'), undefined);
 });

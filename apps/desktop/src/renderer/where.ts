@@ -115,3 +115,10 @@ export function listOf(o: { found: Branches; now: Place; branch: string | null; 
   }
   return lists.filter((l) => l.rows.length);
 }
+
+/** The row that Enter takes when none was chosen. Who types a whole name means that one; else it is for something else than where the owner is already. */
+export function usual(rows: Row[], typed: string): Row | undefined {
+  const name = typed.trim().toLowerCase();
+  const there = rows.filter((r) => r.does !== null);
+  return (name && (there.find((r) => r.name.toLowerCase() === name) ?? there.find((r) => r.does !== 'stay'))) || there[0];
+}

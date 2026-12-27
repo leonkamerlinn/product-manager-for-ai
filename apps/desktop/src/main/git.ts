@@ -3,6 +3,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { resolve } from 'node:path';
 import { gitSnapshot, type GitView } from '../../../../runner/gitView.ts';
 import { safeGitArgs } from '../../../../runner/safeGit.ts';
 import { baseRef, deliveryOf, nameOnGitHub, originUrl, worktrees } from '../../../../runner/worktree.ts';
@@ -39,7 +40,7 @@ function run(program: string, args: string[], cwd: string, timeout = 60_000): Pr
     execFile(program, args, { cwd, timeout, env, maxBuffer: 32 * 1024 * 1024 }, (error, stdout, stderr) => {
       if (!error) return done(stdout);
       if (error.code === 'ENOENT') return fail(new Error(`${program} is not installed, or not on the PATH this app was built with.`));
-      fail(Object.assign(new Error((stderr || stdout).trim().split('\n').slice(-4).join('\n') || error.message), { code: error.code, stdout, stderr }));
+      fail(Object.assign(new Error((stderr || stdout).trim().split('\n').slice(-4).join('\n') || error.message), { code: error.code, killed: error.killed, stdout, stderr }));
     });
   });
 }
@@ -122,21 +123,65 @@ export function ownersGit(o: { gh?: string }): OwnersGit {
     const known = remote === null || (await plain(path, 'remote')).split('\n').includes(remote);
     if (!name || name.startsWith('-') || !known || !(await plain(path, 'show-ref', '--verify', '--quiet', ref).then(() => true, () => false))) throw new Error(`There is no branch ${name || 'without a name'}${remote === null ? '' : ` on ${remote}`}.`);
     const { branch, head } = await where(path);
-    if (!branch && head && !(await plain(path, 'for-each-ref', '--count=1', '--contains=HEAD', '--format=%(refname)')).trim()) throw new Error(`You are on no branch, and no branch has your newest commit, ${head}. Make one for it in the terminal first (git branch a-name), or it is hard to find again.`);
+    const midway = new Error('Git is in the middle of something in your folder: a merge, a rebase or the like. Finish it or stop it in the terminal first.');
+    if (!branch && (await plain(path, 'rev-parse', '--git-path', 'rebase-merge', '--git-path', 'rebase-apply')).split('\n').some((at) => at && existsSync(resolve(path, at)))) throw midway;
+    // What "git stash" put away also has the commit before it, until it is dropped.
+    if (!branch && head && !(await plain(path, 'for-each-ref', '--count=1', '--contains=HEAD', '--format=%(refname)', 'refs/heads', 'refs/remotes', 'refs/tags')).trim()) throw new Error(`You are on no branch, and no branch has your newest commit, ${head}. Make one for it in the terminal first (git branch a-name), or it is hard to find again.`);
     const safe = await safeGitArgs(path);
     const program = await sealedBy(path, safe);
     if (program) throw new Error(`This repository runs a program of its own on its files (${program}). Plan desk does not run it, and the files would come out unreadable. Switch in the terminal.`);
+    if (await onRemoteOnly(path, ref)) throw new Error(`Some files of ${name} are not on this Mac yet: this repository gets them when they are needed, and Plan desk fetches nothing. Switch in the terminal.`);
+    const before = await status(path, safe);
+    if (remote !== null) await follow(path, safe, name, remote, ref);
     try {
       // Long: a large repository writes many files, and one that is cut off is left half switched.
-      await run('git', [...safe, 'switch', '--quiet', ...(remote === null ? ['--no-guess', name] : ['--create', name, '--track', ref])], path, 10 * 60_000);
+      // Git writes over what it ignores unless it is told not to, and nothing else has a copy of that.
+      await run('git', [...safe, 'switch', '--quiet', '--no-guess', '--no-overwrite-ignore', name], path, 10 * 60_000);
     } catch (e) {
+      // It was made for this a moment ago. Git keeps it if it is the one the folder is on.
+      if (remote !== null) await run('git', [...safe, 'branch', '--quiet', '-D', name], path).catch(() => {});
       const said = (e as { stderr?: string }).stderr ?? '';
       const files = [...said.matchAll(/^\t(.+)$/gm)].map((m) => m[1]);
-      const more = files.length - 5;
-      if (files.length && /would (?:be overwritten|lose)/.test(said)) throw new Error(`${name} has another version of what you changed and did not commit: ${files.slice(0, 5).join(', ')}${more > 0 ? ` and ${more} more` : ''}. Commit ${files.length > 1 ? 'them' : 'it'} or put ${files.length > 1 ? 'them' : 'it'} away first.`);
+      if (files.length && /would (?:be overwritten|be removed|lose)/.test(said)) {
+        const top = (await plain(path, 'rev-parse', '--show-toplevel')).trim();
+        // A folder counts too when something in it is ignored.
+        const kept = (await run('git', [...safe, 'ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z', '--', ...files], top).catch(() => '')).split('\0').filter(Boolean);
+        const ignored = files.filter((f) => kept.some((k) => k === f || k.startsWith(`${f}/`)));
+        if (ignored.length) throw new Error(`${name} has ${ignored.length > 1 ? `its own ${some(ignored)}` : `a ${ignored[0]} of its own`}, and git ignores yours: there is no other copy of ${ignored.length > 1 ? 'them. Move them' : 'it. Move it'} somewhere else first.`);
+        const it = files.length > 1 ? 'them' : 'it';
+        throw new Error(`${name} has another version of what you changed and did not commit: ${some(files)}. Commit ${it} or put ${it} away first.`);
+      }
       const at = /is already (?:used by worktree|checked out) at '(.+)'/.exec(said)?.[1];
       if (at) throw new Error(existsSync(at) ? `${name} is open in another worktree, ${at}.` : `${name} belongs to a worktree whose folder is gone: ${at}. Type git worktree prune in the terminal, and switch again.`);
-      if (/cannot switch branch (?:while|in the middle)|resolve your current index/.test(said)) throw new Error('Git is in the middle of something in your folder: a merge, a rebase or the like. Finish it or stop it in the terminal first.');
+      if (/cannot switch branch (?:while|in the middle)|resolve your current index/.test(said)) throw midway;
+      // Anything else can come after the first files were written.
+      const after = await status(path, safe).catch(() => before);
+      const other = [...new Set([...after.filter((l) => !before.includes(l)), ...before.filter((l) => !after.includes(l))].map((l) => l.slice(3)))];
+      const why = (e as { killed?: boolean }).killed ? 'it took longer than 10 minutes' : (said.trim().split('\n').at(-1) || (e as Error).message).replace(/^\w+: |\.$/g, '');
+      if (other.length) throw new Error(`Git stopped on the way to ${name}: ${why}. You are still on ${branch ?? 'no branch'}, but these files are not as they were: ${some(other)}. Look at them under Changes.`);
+      throw new Error(`Git did not switch to ${name}: ${why}.`);
+    }
+  }
+
+  const some = (files: string[]) => `${files.slice(0, 5).join(', ')}${files.length > 5 ? ` and ${files.length - 5} more` : ''}`;
+
+  const status = async (path: string, safe: string[]) => (await run('git', [...safe, 'status', '--porcelain', '--no-renames', '-z'], path)).split('\0').filter(Boolean);
+
+  /** The branch's files need something that this repository left on the remote. Git finds out halfway. */
+  async function onRemoteOnly(path: string, ref: string): Promise<boolean> {
+    if (!(await plain(path, 'config', '--get-regexp', '^(remote\\..*\\.(promisor|partialclonefilter)|extensions\\.partialclone)$').catch(() => ''))) return false;
+    return plain(path, 'rev-list', '--objects', '--missing=print', '--no-object-names', `${ref}^{tree}`, '^HEAD^{tree}').then((all) => /^\?/m.test(all), () => true);
+  }
+
+  /** Makes a branch here that follows one on a remote. Before any file is touched: a name can be impossible here. */
+  async function follow(path: string, safe: string[], name: string, remote: string, ref: string): Promise<void> {
+    try {
+      await run('git', [...safe, 'branch', '--quiet', '--track', name, ref], path);
+    } catch (e) {
+      const said = (e as { stderr?: string }).stderr ?? '';
+      const beside = /'refs\/heads\/([^']+)' exists/.exec(said)?.[1];
+      if (beside) throw new Error(`There is a branch ${beside} here already, and git cannot have ${name} beside it. Rename that one in the terminal first (git branch -m ${beside} another-name).`);
+      if (/cannot set up tracking/.test(said)) throw new Error(`This repository does not fetch ${name} from ${remote}, so a branch here cannot follow it. Make one in the terminal (git switch --no-track -c ${name} ${remote}/${name}).`);
       throw e;
     }
   }
