@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { changedPaths, discardFiles, keepFiles, restoreSnapshot, takeSnapshot } from '../runner/chat/snapshot.ts';
+import { putBack } from '../runner/review.ts';
 import { safeGitArgs } from '../runner/safeGit.ts';
 import { ensureChatWorktree } from '../runner/worktree.ts';
 import { commit, isolateGit, makeRepo, sh, tmp } from './support/git.ts';
@@ -31,6 +32,25 @@ test('filters, hooks and signing programs set in the repository do not run, and 
   const c = await ensureChatWorktree({ home, project: 'alpha', repoPath: dir, chatId: 1, title: 'x', branch: null });
   assert.equal(existsSync(mark), false, existsSync(mark) ? readFileSync(mark, 'utf8') : '');
   assert.equal(readFileSync(join(c.path, 'a.txt'), 'utf8'), 'changed\n');
+});
+
+test('putting a copy back after a review runs no hook of the repository', async () => {
+  const dir = makeRepo();
+  commit(dir, 'a.txt', 'a\n');
+  const [built, main] = [sh(dir, 'rev-parse', 'HEAD'), sh(dir, 'symbolic-ref', '--short', 'HEAD')];
+  // The reviewer left the branch on a commit of its own, stands on another one, and changed a file.
+  sh(dir, 'checkout', '-q', '--detach');
+  commit(dir, 'b.txt', 'b\n');
+  sh(dir, 'branch', '-f', main, sh(dir, 'commit-tree', '-p', built, '-m', 'aside', `${built}^{tree}`));
+  writeFileSync(join(dir, 'a.txt'), 'changed\n');
+  const mark = join(tmp('mark'), 'ran');
+  mkdirSync(join(dir, '.git', 'hooks'), { recursive: true });
+  for (const hook of ['post-checkout', 'post-index-change', 'reference-transaction']) writeFileSync(join(dir, '.git', 'hooks', hook), `#!/bin/sh\necho ${hook} >> ${mark}\n`, { mode: 0o755 });
+
+  assert.equal(await putBack({ worktree: dir, branch: main, commit: built, ref: 'refs/plandesk/review/1-1', safe: await safeGitArgs(dir) }), true);
+  assert.equal(existsSync(mark), false, existsSync(mark) ? readFileSync(mark, 'utf8') : '');
+  rmSync(join(dir, '.git', 'hooks'), { recursive: true });
+  assert.deepEqual([sh(dir, 'rev-parse', main), sh(dir, 'rev-parse', 'HEAD'), readFileSync(join(dir, 'a.txt'), 'utf8')], [built, built, 'a\n']);
 });
 
 test('settings that come into force only in the new copy, and those of a repository inside it, do not run either', async () => {

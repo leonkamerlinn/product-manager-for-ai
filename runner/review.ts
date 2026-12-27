@@ -43,18 +43,20 @@ export function verdictOf(answer: unknown, by: By): HandInResult {
  * there instead is kept under `ref`. False when it was so already. `safe`: see safeGit.ts.
  */
 export async function putBack(o: { worktree: string; branch: string; commit: string; ref: string; safe: string[] }): Promise<boolean> {
-  const { worktree: tree, branch, commit, ref, safe } = o;
+  const { worktree: tree, branch, commit, ref } = o;
+  // Never a hook of the repository's: changing a ref would start one too.
+  const run = (...args: string[]) => git(tree, [...o.safe, ...args]);
   const at = `refs/heads/${branch}`;
-  const on = await git(tree, ['symbolic-ref', '--quiet', 'HEAD']).catch(() => null);
-  const [head, tip] = [await git(tree, ['rev-parse', 'HEAD']), await git(tree, ['rev-parse', at])];
+  const on = await run('symbolic-ref', '--quiet', 'HEAD').catch(() => null);
+  const [head, tip] = [await run('rev-parse', 'HEAD'), await run('rev-parse', at)];
   if (on === at && head === commit && !(await changedPaths(tree)).length) return false;
   await takeSnapshot(tree, ref);
   // The snapshot hangs on what is checked out. The task's branch may have gone another way.
-  if (tip !== commit && tip !== head) await git(tree, ['update-ref', `${ref}-branch`, tip]);
+  if (tip !== commit && tip !== head) await run('update-ref', `${ref}-branch`, tip);
   // A rebase that was left open would be gone on with, on another commit.
-  await git(tree, [...safe, 'rebase', '--quit']).catch(() => {});
-  await git(tree, ['symbolic-ref', '-m', 'Plan desk: after a review', 'HEAD', at]);
-  await git(tree, ['update-ref', '-m', 'Plan desk: after a review', at, commit]);
+  await run('rebase', '--quit').catch(() => {});
+  await run('symbolic-ref', '-m', 'Plan desk: after a review', 'HEAD', at);
+  await run('update-ref', '-m', 'Plan desk: after a review', at, commit);
   await restoreSnapshot(tree, commit);
   return true;
 }
