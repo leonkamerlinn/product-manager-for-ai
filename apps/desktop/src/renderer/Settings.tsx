@@ -1,5 +1,5 @@
 // The runner's settings, and this app's. What is changed here waits for Save, as one change.
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AGENT_MODELS, EFFORT_LEVELS, type AgentModel, type EffortLevel } from '../../../../server/domain/types.ts';
 import type { Settings as Read } from '../shared/bridge.ts';
 import { Head } from './ChatPane.tsx';
@@ -50,18 +50,21 @@ export function Settings() {
   const [removing, setRemoving] = useState<string | null>(null);
   const [restarting, setRestarting] = useState(false);
 
-  const load = useCallback(
-    () =>
-      desk.settings().then(
-        (s) => {
-          setRead(s);
-          setDraft(structuredClone(s.config));
-          setWrong(null);
-        },
-        (e: Error) => setWrong(e.message),
-      ),
-    [],
-  );
+  // An answer that comes after something was typed or saved is older than what is on screen.
+  const typed = useRef(false);
+  const latest = useRef(0);
+  const load = useCallback(() => {
+    const mine = ++latest.current;
+    return desk.settings().then(
+      (s) => {
+        if (mine !== latest.current || typed.current) return;
+        setRead(s);
+        setDraft(structuredClone(s.config));
+        setWrong(null);
+      },
+      (e: Error) => setWrong(e.message),
+    );
+  }, []);
   const extras = useCallback(() => {
     void desk.startsAtLogin().then(setAtLogin, () => {});
     void desk.about().then(setAbout, () => {});
@@ -71,6 +74,7 @@ export function Settings() {
     extras();
   }, [load, extras]);
   const patch = read && draft ? patchOf(read.config, draft) : null;
+  typed.current = patch !== null;
   useDesk((e) => {
     // The menu bar changes some of them too. What is typed here stays.
     if ((e.type === 'state' || e.type === 'link') && !patch && !busy) void load();
@@ -263,7 +267,7 @@ export function Settings() {
               <h2>
                 Antigravity <small>{agy ? (agy.ok ? agy.detail : `Not usable: ${agy.detail}`) : ''}</small>
               </h2>
-              <p className="muted">Google's agent can build what Claude planned, so your Claude accounts last longer. Claude still writes the plans and reads the finished work.</p>
+              <p className="muted">Google's agent can build what Claude planned, so your Claude accounts last longer. Claude still writes the plans and reads the finished work. What it reads of a project goes to Google.</p>
               <label className="opt">
                 <input type="checkbox" checked={draft.antigravity.on} onChange={(e) => antigravity({ on: e.target.checked })} />
                 <span>
@@ -376,8 +380,10 @@ export function Settings() {
                   setBusy(null);
                   if (!saved) return;
                   some.clear();
+                  latest.current++;
                   setRead(saved);
-                  setDraft(structuredClone(saved.config));
+                  // What was typed meanwhile is not saved yet, and stays.
+                  setDraft((now) => (now === draft ? structuredClone(saved.config) : now));
                   lookAtRunner();
                   tell('Saved.');
                 }}

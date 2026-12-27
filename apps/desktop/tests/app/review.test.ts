@@ -118,6 +118,43 @@ test('the list says which part it is, and Settings has the reviewer', async () =
   assert.deepEqual(d.wrong, []);
 });
 
+test('Antigravity is switched on in Settings, and what is changed while an answer is on its way stays', async () => {
+  // The window's answers about the settings come half a second late.
+  await d.app.evaluate(({ ipcMain }) => {
+    type Handler = (event: unknown, name: string, args: unknown[]) => Promise<unknown>;
+    const answer = (ipcMain as unknown as { _invokeHandlers: Map<string, Handler> })._invokeHandlers.get('desk')!;
+    ipcMain.removeHandler('desk');
+    ipcMain.handle('desk', async (event, name: string, args: unknown[]) => {
+      const said = await answer(event, name, args);
+      if (name === 'settings' || name === 'changeSettings') await new Promise((r) => setTimeout(r, 500));
+      return said;
+    });
+  });
+  await d.go('#/settings');
+  const agy = mid().locator('section').filter({ has: d.page.getByRole('heading', { name: /^Antigravity/ }) });
+  const [on, command] = [agy.getByLabel(/^Let Antigravity build/), agy.getByLabel(/^Command/)];
+  const kept = () => JSON.parse(readFileSync(join(desk.home, 'config.json'), 'utf8')).antigravity;
+  const save = mid().getByRole('button', { name: 'Save', exact: true });
+  await on.waitFor();
+  await new Promise((r) => setTimeout(r, 700));
+  // Something changed at the runner: the settings are read again.
+  await d.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('desk', { type: 'state' }));
+  await on.check();
+  await new Promise((r) => setTimeout(r, 700));
+  assert.equal(await on.isChecked(), true);
+  await agy.scrollIntoViewIfNeeded();
+  await looks('settings-antigravity');
+  await save.click();
+  await command.fill('/opt/agy');
+  await until('it is saved', () => kept()?.on === true);
+  await d.page.getByText('Not saved yet').waitFor();
+  assert.equal(await command.inputValue(), '/opt/agy');
+  await save.click();
+  await until('that too', () => kept()?.command === '/opt/agy');
+  assert.equal(kept().on, true);
+  assert.deepEqual(d.wrong, []);
+});
+
 test('the plan suggests Antigravity: why stands above Accept, and it can be changed there and then', async () => {
   await d.go(`#/t/${tasks.suggested}`);
   await d.page.getByText('Antigravity will build this').waitFor();
