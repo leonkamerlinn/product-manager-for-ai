@@ -1,7 +1,9 @@
 import { useEffect, useState, type Ref } from 'react';
 import { api, ApiError, type Preview } from '../api.ts';
 import { href } from '../nav.ts';
+import { suggestion } from '../builders.ts';
 import { pendingCheck } from '../checks.ts';
+import { useProjectInfo } from '../projects.ts';
 import { AutoDoneInfo, CheckDoneInfo, ReplyInfo } from './Explanations.tsx';
 import type { Message, MessageKind, TaskDetail } from '../../../server/domain/types.ts';
 
@@ -187,6 +189,7 @@ interface Props {
 export function ReplyPanel({ detail, testing = false, typed, hidden, reply, next, ref }: Props) {
   const { task } = detail;
   const { kind, preview, notice, error, busy, sent, autoDone, setAutoDone, open, send, markDone } = reply;
+  const builder = suggestion(detail, useProjectInfo(detail.project.name)?.runner);
   // While Claude plans or builds, the reply is a message: it doesn't change the task's status.
   const working = task.status === 'planning' || task.status === 'plan_accepted' || task.status === 'in_progress';
   const canReply = task.status === 'waiting_for_me' || task.status === 'needs_review' || working;
@@ -219,6 +222,13 @@ export function ReplyPanel({ detail, testing = false, typed, hidden, reply, next
       )}
 
       {!canReply && !sent && <p className="muted">Nothing to send right now.</p>}
+
+      {canReply && !preview && builder && (
+        <div className="who-builds small">
+          <strong>{builder.title}</strong>
+          <p className="muted">{builder.why}</p>
+        </div>
+      )}
 
       {canReply && !preview && (
         <div className="reply-actions">

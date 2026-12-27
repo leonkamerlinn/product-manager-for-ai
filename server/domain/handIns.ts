@@ -14,7 +14,7 @@ interface Sql {
 
 /** What became of a hand-in. `given`: the owner has it. The rest ended it, or sent it back. */
 type Outcome = 'sent_back' | 'stuck' | 'refused' | 'conflict' | 'given' | 'message' | 'closed' | 'plan' | 'plan_of_orchestrator' | 'by_hand' | 'again';
-type Row = Omit<HandIn, 'by_orchestrator' | 'rebased' | 'test_steps' | 'review'> & { by_orchestrator: number; rebased: number; test_steps: string; outcome: Outcome | null };
+type Row = Omit<HandIn, 'by_orchestrator' | 'rebased' | 'test_steps' | 'review' | 'conflict'> & { by_orchestrator: number; rebased: number; test_steps: string; outcome: Outcome | null };
 
 /** In a row: refusals before somebody else takes over, and conflicts. */
 const MAX_REFUSALS = 3;
@@ -84,7 +84,7 @@ export function createHandIns({ one, all, run, insert }: Sql, now: () => string)
     const r = one<Omit<Review, 'problems'> & { problems: string }>('SELECT verdict, note, problems, profile, model, effort, created_at FROM reviews WHERE hand_in_id = ?', id);
     return r ? { ...r, problems: JSON.parse(r.problems) as ReviewProblem[] } : null;
   }
-  const read = ({ outcome: _, ...r }: Row): HandIn => ({ ...r, by_orchestrator: !!r.by_orchestrator, rebased: !!r.rebased, test_steps: JSON.parse(r.test_steps) as TestStepInput[], review: reviewOf(r.id) });
+  const read = ({ outcome, ...r }: Row): HandIn => ({ ...r, conflict: outcome === 'conflict', by_orchestrator: !!r.by_orchestrator, rebased: !!r.rebased, test_steps: JSON.parse(r.test_steps) as TestStepInput[], review: reviewOf(r.id) });
 
   const list = (taskId: number): HandIn[] => all<Row>('SELECT * FROM hand_ins WHERE task_id = ? ORDER BY id', taskId).map(read);
   const newest = (taskId: number): Row | undefined => one<Row>('SELECT * FROM hand_ins WHERE task_id = ? ORDER BY id DESC LIMIT 1', taskId);

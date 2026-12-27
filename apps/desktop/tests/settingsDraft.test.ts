@@ -35,6 +35,14 @@ test('a repository added or removed meanwhile is not a change of a setting', () 
   assert.deepEqual(patchOf(config, next), { server: 'https://other.example' });
 });
 
+test('Antigravity: only what was changed of it', () => {
+  const was = { ...config, antigravity: { on: false, command: 'agy' } };
+  const next = structuredClone(was) as any;
+  next.antigravity.on = true;
+  next.antigravity.model = 'gemini-4-neon-low';
+  assert.deepEqual(patchOf(was, next), { antigravity: { on: true, model: 'gemini-4-neon-low' } });
+});
+
 test('the Senior Orchestrator: one field at a time, and the account back to the usual one', () => {
   const was = { ...config, orchestrator: { profile: 'claude2', model: 'opus', effort: 'high', review: true } };
   const next = structuredClone(was) as any;

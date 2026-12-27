@@ -1,7 +1,8 @@
 // What the task page says of the builds an agent handed in: who built, who reviewed, what was sent back.
+import { builderOf, nameOf } from './builders.ts';
 import type { AgentModel, AgentProfile, HandIn, ReviewChoice, ReviewProblem, TaskDetail } from '../../server/domain/types.ts';
 
-type Of = Pick<TaskDetail, 'task' | 'hand_ins' | 'runtime' | 'reviewer'>;
+type Of = Pick<TaskDetail, 'task' | 'hand_ins' | 'runtime' | 'reviewer' | 'builds' | 'execution'>;
 
 export interface Row {
   key: string;
@@ -19,7 +20,7 @@ export interface Row {
   again?: true;
 }
 
-const named = (profile: string | null | undefined, model: AgentModel | null | undefined): string => [profile || 'Claude', model].filter(Boolean).join(', ');
+const named = (profile: string | null | undefined, model: AgentModel | null | undefined): string => [nameOf(profile), model].filter(Boolean).join(', ');
 const count = (n: number) => `${n} ${n === 1 ? 'problem' : 'problems'}`;
 const NO_RUNNER = 'waits for the runner on your Mac';
 const TESTS = { passed: 'tests passed', none: 'no tests to run' };
@@ -49,10 +50,10 @@ export function timelineOf(d: Of, connected = true): Row[] {
       key: `build:${h.id}`,
       what: h.by_orchestrator ? 'Finished by' : sentBack ? 'Fixed by' : 'Built by',
       who: named(h.builder, null),
-      said: refused ? 'sent back by the runner' : h.next === 'verify' ? (connected ? 'being checked' : NO_RUNNER) : h.tests ? TESTS[h.tests] : 'not checked',
-      tone: refused ? 'back' : h.next === 'verify' ? 'now' : 'ok',
+      said: h.stuck !== null ? 'could not finish it' : refused ? 'sent back by the runner' : h.next === 'verify' ? (connected ? 'being checked' : NO_RUNNER) : h.tests ? TESTS[h.tests] : 'not checked',
+      tone: refused || h.stuck !== null ? 'back' : h.next === 'verify' ? 'now' : 'ok',
       at: h.created_at,
-      text: refused ? h.refusal! : '',
+      text: h.stuck ?? (refused ? h.refusal! : ''),
     });
     if (h.review) {
       const ok = h.review.verdict === 'passed';
@@ -77,7 +78,9 @@ export function timelineOf(d: Of, connected = true): Row[] {
         const run = connected && d.runtime?.item_key === `${h.next}:${h.id}` ? d.runtime : null;
         const running = run?.state === 'running';
         const model = h.next === 'fix' ? null : d.reviewer?.model;
-        const profile = running ? run.agent_profile : h.next === 'fix' ? h.builder : d.reviewer?.profile;
+        // It puts right what it built, unless the owner gave it to Claude, or git has to be used for it.
+        const fixer = h.builder !== 'antigravity' ? h.builder : d.builds.by === 'antigravity' && !h.conflict ? h.builder : null;
+        const profile = running ? run.agent_profile : h.next === 'fix' ? fixer : d.reviewer?.profile;
         add({
           key: 'now',
           what: h.next === 'review' ? `Review ${reviews + 1}` : h.next === 'fix' ? 'Being fixed by' : 'Being finished by',
@@ -123,9 +126,10 @@ export function reviewWord(d: Pick<TaskDetail, 'task' | 'hand_ins'>): Word | nul
 }
 
 /** What happens to a finished build that the owner does not have yet. Null while it is being built. */
-export function partText(d: Pick<TaskDetail, 'task' | 'hand_ins'>): string | null {
+export function partText(d: Pick<TaskDetail, 'task' | 'hand_ins' | 'builds' | 'execution'>): string | null {
   const h = d.hand_ins.at(-1);
-  if (d.task.status !== 'in_progress' || !h) return null;
+  if (d.task.status !== 'in_progress') return null;
+  if (!h || h.next === 'over') return builderOf(d) === 'Claude' ? null : `${builderOf(d)} is building the accepted plan.`;
   const by = h.review?.verdict === 'sent_back' ? 'The review' : 'The runner';
   switch (h.next) {
     case 'verify':
@@ -135,11 +139,9 @@ export function partText(d: Pick<TaskDetail, 'task' | 'hand_ins'>): string | nul
     case 'fix':
       return `${by} sent the build back. It is being fixed.`;
     case 'finish':
-      return `${by} sent the build back again. Claude finishes it itself.`;
+      return `${h.stuck === null ? `${by} sent the build back again` : `${nameOf(h.builder)} could not finish it`}. Claude finishes it itself.`;
     case 'deliver':
       return 'The build is finished. The runner puts it on GitHub, then it is yours to test.';
-    case 'over':
-      return null;
   }
 }
 

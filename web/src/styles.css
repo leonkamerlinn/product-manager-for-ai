@@ -1325,7 +1325,25 @@ textarea:focus {
   gap: 8px;
 }
 .run-wait {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
   margin: 0;
+  overflow-wrap: anywhere;
+}
+.run-wait > p {
+  margin: 0;
+  min-width: 0;
+}
+/* Whom the plan suggests to build it: right above the button that accepts it. */
+.who-builds {
+  margin: 0 0 12px;
+  padding-left: 10px;
+  border-left: 2px solid var(--line-strong);
+}
+.who-builds p {
+  margin: 2px 0 0;
   overflow-wrap: anywhere;
 }
 .task-meta .tag-editor:has(.tag-picker) {

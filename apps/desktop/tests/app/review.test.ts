@@ -36,6 +36,7 @@ const open = async (id: number) => {
   await d.go(`#/t/${id}`);
   await mid().getByRole('heading', { name: 'Building and review' }).waitFor();
 };
+const pick = (label: string) => mid().locator('label', { hasText: label }).locator('select');
 const detail = (id: number) => desk.api('GET', `/api/tasks/${id}`);
 /** Pictures to look at, light and dark, wide and narrow; only when they are asked for. */
 async function looks(name: string): Promise<void> {
@@ -115,4 +116,34 @@ test('the list says which part it is, and Settings has the reviewer', async () =
   await until('it is kept', () => kept()?.review === false);
   assert.deepEqual([kept().profile, kept().effort], ['claude', 'xhigh']);
   assert.deepEqual(d.wrong, []);
+});
+
+test('the plan suggests Antigravity: why stands above Accept, and it can be changed there and then', async () => {
+  await d.go(`#/t/${tasks.suggested}`);
+  await d.page.getByText('Antigravity will build this').waitFor();
+  await d.page.getByText('It is one more column in a list that has three').waitFor();
+  await looks('suggested');
+  await pick('Built by').selectOption('claude');
+  await d.page.getByText('Claude will build this. The plan suggests Antigravity').waitFor();
+  await until('the choice to be kept', async () => (await detail(tasks.suggested)).builds.by === 'claude');
+  await pick('Built by').selectOption('antigravity');
+  await pick('Its model').selectOption('gemini-4-neon-low');
+  await until('the model', async () => (await detail(tasks.suggested)).builds.model === 'gemini-4-neon-low');
+});
+
+test('at its limit it waits, and one click gives the work to Claude', async () => {
+  await d.go(`#/t/${tasks.limited}`);
+  await mid().getByText('Antigravity has reached its usage limit').waitFor();
+  await looks('limited');
+  await mid().getByRole('button', { name: 'Let Claude build it' }).click();
+  await until('Claude to have it', async () => (await detail(tasks.limited)).builds.by === 'claude');
+  await mid().getByRole('button', { name: 'Let Claude build it' }).waitFor({ state: 'detached' });
+});
+
+test('what it could not finish, with the reason, and who goes on', async () => {
+  await open(tasks.gaveUp);
+  assert.deepEqual(await lines(), ['Built by', 'Being finished by']);
+  await mid().getByText('could not finish it', { exact: true }).waitFor();
+  await mid().getByText('The names of the countries come from a package').waitFor();
+  await looks('gave-up');
 });

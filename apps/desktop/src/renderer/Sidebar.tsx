@@ -1,4 +1,5 @@
 // Left: what waits for the owner, what is being worked on, and the projects.
+import { nameOf } from '../../../../web/src/builders.ts';
 import { api, useLoad, type ProjectInfo, type TaskSummary } from '../../../../web/src/api.ts';
 import { href } from '../../../../web/src/nav.ts';
 import type { Chat, RunnerView } from '../shared/bridge.ts';
@@ -44,7 +45,7 @@ function foot(view: RunnerView | null): string[] {
   return [
     status.connection === 'sign_in_needed' ? 'The runner needs you to sign in' : status.connection === 'reconnecting' ? 'The runner is reconnecting' : status.paused ? 'The runner is paused' : `Runner connected, ${status.running.length} of ${status.max_active_tasks} working`,
     ...status.profiles.map((p) =>
-      p.limited_until && Date.parse(p.limited_until) > now ? `${p.name} at its limit until ${clock(p.limited_until)}` : p.ok ? `${p.name} ready` : `${p.name} not usable`,
+      p.limited_until && Date.parse(p.limited_until) > now ? `${nameOf(p.name)} at its limit until ${clock(p.limited_until)}` : p.ok ? `${nameOf(p.name)} ready` : `${nameOf(p.name)} not usable`,
     ),
   ];
 }

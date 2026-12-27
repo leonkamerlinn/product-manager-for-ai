@@ -1,4 +1,5 @@
 // The runner's feed as a conversation: messages, what the agent said, and its steps in groups.
+import { nameOf } from '../../../../web/src/builders.ts';
 import type { FeedEntry } from '../shared/bridge.ts';
 import { stepWords } from '../shared/steps.ts';
 
@@ -153,7 +154,7 @@ export function blocksOf(feed: FeedEntry[], root: string | null): Block[] {
         break;
       case 'run':
         for (const id of [...open.keys()]) end(id, 2);
-        if (data.phase === 'start') note(key, `${stepWords(text(data.step))} with ${[data.profile, data.model].map(text).filter(Boolean).join(', ')}`);
+        if (data.phase === 'start') note(key, `${stepWords(text(data.step))} with ${[nameOf(text(data.profile)), text(data.model)].filter(Boolean).join(', ')}`);
         else note(key, text(data.detail) || (data.outcome === 'ok' ? 'Done.' : data.outcome === 'stopped' ? 'Stopped.' : ''), data.outcome === 'failed');
         break;
     }

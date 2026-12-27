@@ -321,6 +321,7 @@ export function createRunner(deps: RunnerDeps): Runner {
         name,
         ...stateOf(name),
         limited_until: (limited[name] ?? 0) > t ? iso(limited[name]) : null,
+        ...(name === ANTIGRAVITY && { models }),
       })),
       config_error: configError,
       last_problem: lastProblem,

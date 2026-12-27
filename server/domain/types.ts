@@ -122,6 +122,8 @@ export interface HandIn {
   tests: 'passed' | 'none' | null;
   /** Why the runner refused it, or could not bring it up to date. */
   refusal: string | null;
+  /** What it was sent back for is a conflict with the default branch. */
+  conflict: boolean;
   /** Why the builder gave up: what it handed over is unfinished. */
   stuck: string | null;
   /** What the reviewer said; null when there was no review. */

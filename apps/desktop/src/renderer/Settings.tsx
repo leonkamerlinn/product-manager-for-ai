@@ -105,6 +105,9 @@ export function Settings() {
   const driver = (name: string, change: Partial<Driver>) => setDraft({ ...draft, drivers: { ...draft.drivers, [name]: { ...draft.drivers[name], ...change } } });
   const repo = (name: string, change: Partial<Repo>) => setDraft({ ...draft, repos: { ...draft.repos, [name]: { ...draft.repos[name], ...change } } });
   const senior = (change: Partial<Config['orchestrator']>) => setDraft({ ...draft, orchestrator: { ...draft.orchestrator, ...change } });
+  const antigravity = (change: Partial<Config['antigravity']>) => setDraft({ ...draft, antigravity: { ...draft.antigravity, ...change } });
+  const agy = view?.status?.profiles.find((p) => p.name === 'antigravity');
+  const agyModels = [...new Set([...(agy?.models ?? []), ...(draft.antigravity?.model ? [draft.antigravity.model] : [])])];
   const counts = [...new Set([1, 2, 3, 4, 5, 6, 7, 8, read.config.max_active_tasks])].sort((a, b) => a - b);
   const can = !!about?.canCommand && !busy;
   const running = view?.status?.running.length ?? 0;
@@ -251,6 +254,32 @@ export function Settings() {
                     <option key={l}>{l}</option>
                   ))}
                 </select>
+              </Field>
+            </section>
+          )}
+
+          {draft.antigravity && (
+            <section>
+              <h2>
+                Antigravity <small>{agy ? (agy.ok ? agy.detail : `Not usable: ${agy.detail}`) : ''}</small>
+              </h2>
+              <p className="muted">Google's agent can build what Claude planned, so your Claude accounts last longer. Claude still writes the plans and reads the finished work.</p>
+              <label className="opt">
+                <input type="checkbox" checked={draft.antigravity.on} onChange={(e) => antigravity({ on: e.target.checked })} />
+                <span>
+                  Let Antigravity build<small>Claude suggests it with a plan where the work is small and follows what is there. You can choose otherwise on the task's page.</small>
+                </span>
+              </label>
+              <Field label="Model" hint={agyModels.length ? 'For tasks where you choose none' : 'To be chosen here once it is on'}>
+                <select value={draft.antigravity.model ?? ''} disabled={!agyModels.length} onChange={(e) => antigravity({ model: e.target.value || undefined })}>
+                  <option value="">The one set in Antigravity</option>
+                  {agyModels.map((m) => (
+                    <option key={m}>{m}</option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Command" hint="Sign in with it once, in a terminal: agy login">
+                <Text mono value={draft.antigravity.command} hint="agy" onChange={(v) => antigravity({ command: v ?? '' })} />
               </Field>
             </section>
           )}

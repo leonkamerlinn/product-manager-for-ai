@@ -4,6 +4,7 @@ import { keepStreamOpen, type LiveStream, type StreamLike } from './liveStream.t
 import type {
   Answer,
   Attachment,
+  BuilderChoice,
   ClaudeView,
   Comment,
   ExecutionConfig,
@@ -12,6 +13,7 @@ import type {
   Kind,
   Message,
   MessageKind,
+  Priority,
   ReplyImage,
   ReviewChoice,
   RunnerInfo,
@@ -22,7 +24,6 @@ import type {
   TaskPage,
   TestOutcome,
   TestResult,
-  Priority,
 } from '../../server/domain/types.ts';
 import type { Preview, ProjectSummary, TaskSummary } from '../../server/domain/tasks.ts';
 import type { Problem, ProblemFilter, ProblemSummary } from '../../server/problems.ts';
@@ -134,6 +135,8 @@ export const api = {
   showNow: (id: number) => call<HandIn>('POST', `/tasks/${id}/show-now`),
   /** What was not pushed, or has no pull request, is tried once more. */
   deliverAgain: (id: number) => call<HandIn>('POST', `/tasks/${id}/deliver-again`),
+  /** Who builds it: Claude, Antigravity, or (null) as the plan says. */
+  setBuilder: (id: number, choice: BuilderChoice) => call<{ builder: BuilderChoice }>('PUT', `/tasks/${id}/builder`, choice),
   setReview: (id: number, review: ReviewChoice) => call<ReviewChoice>('PUT', `/tasks/${id}/review`, review),
   runnerPrompt: (id: number) => call<RunnerPrompt>('GET', `/tasks/${id}/runner-prompt`),
   /** States the task's whole hold; with no day and no tasks it is cleared. */

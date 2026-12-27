@@ -227,8 +227,8 @@ dialog .row select { width: auto; }
 .settings section { display: grid; gap: 12px; }
 .settings h2 { font-size: 17px; }
 .settings .group { display: grid; gap: 10px; padding-top: 14px; border-top: 1px solid var(--line); }
-.settings h3 { display: flex; align-items: baseline; gap: 10px; }
-.settings h3 small { font-weight: 400; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+.settings h3, .settings h2:has(small) { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
+.settings h3 small, .settings h2 small { font-weight: 400; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
 .field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 4px 18px; align-items: start; }
 .field > span { padding-top: 5px; }
 .field small { display: block; color: var(--muted); font-size: 12.5px; line-height: 1.4; }

@@ -1,5 +1,6 @@
 // The middle: a task. Its page is the web app's own, so a plan is read and accepted in one way only.
 import { useContext, useEffect, useState, type ReactNode } from 'react';
+import { nameOf } from '../../../../web/src/builders.ts';
 import { TaskDetailPage } from '../../../../web/src/pages/TaskDetail.tsx';
 import { TaskForm } from '../../../../web/src/pages/TaskForm.tsx';
 import { TaskList } from '../../../../web/src/pages/TaskList.tsx';
@@ -25,7 +26,7 @@ const Web = ({ children }: { children: ReactNode }) => (
 
 const day = (iso: string) => new Date(iso).toLocaleDateString([], { day: 'numeric', month: 'short' });
 const ENDED: Record<string, string> = { ok: 'done', failed: 'failed', stopped: 'stopped', limit: 'usage limit' };
-const label = (r: AgentRun) => `${day(r.started_at)}, ${clock(r.started_at)}: ${stepWords(r.step)} with ${r.profile}, ${r.running ? 'running' : (ENDED[r.outcome ?? ''] ?? 'ended')}`;
+const label = (r: AgentRun) => `${day(r.started_at)}, ${clock(r.started_at)}: ${stepWords(r.step)} with ${nameOf(r.profile)}, ${r.running ? 'running' : (ENDED[r.outcome ?? ''] ?? 'ended')}`;
 
 export function useRuns(task: number | null): AgentRun[] {
   const [runs, setRuns] = useState<AgentRun[]>([]);

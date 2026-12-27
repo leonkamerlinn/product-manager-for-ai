@@ -3,8 +3,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Domain } from '../server/domain/tasks.ts';
 import { statusInfo } from '../web/src/status.ts';
+import { buildChoices, claudeCould, suggestion } from '../web/src/builders.ts';
 import { partText, reviewValue, reviewWord, rounds, timelineOf, toReviewChoice } from '../web/src/handIns.ts';
-import { again, building, handIn, helloOf, note, passes, PROBLEM, REVIEWS, runs, says, sendsBack, setup, SHA, verified } from './support/domain.ts';
+import { accept, again, building, handIn, helloOf, keyOf, note, passes, PROBLEM, REVIEWS, RUNNER, runs, says, sendsBack, setup, SHA, verified } from './support/domain.ts';
 
 const PR = 'https://github.com/o/r/pull/7';
 const delivered = (d: Domain, id: number, n = 1, more: object = {}) => says(d, id, { result: 'delivered', pr_url: PR, commit: SHA(n), rebased: false, tests: 'passed', ...more });
@@ -154,4 +155,109 @@ test('without its runner, a build says that it waits for it, at every step', () 
   assert.equal(said(), WAITS);
   delivered(d, id);
   assert.equal(said(), '', 'over is over');
+});
+
+const AGY = { model: 'gemini-4-neon-low', models: ['gemini-4-neon-low', 'gemini-4-neon-high'] };
+
+/** A task whose plan was accepted, on a runner that lets Antigravity build. `off`: that one does not. */
+function forAntigravity(o: { off?: boolean; plan?: boolean } = {}) {
+  const s = setup();
+  const runner = s.d.runnerHello(helloOf({ ...REVIEWS, antigravity: o.off ? null : AGY }));
+  const task = s.d.createTask({ project: 'demo', kind: 'feature', title: 'Sort by date', body: 'x', released: true });
+  runs(s.d, task.id);
+  s.d.claimTask(task.id);
+  s.d.submitPlan(task.id, { plan: 'the plan', ...(o.plan && { buildWith: 'antigravity', buildWithWhy: 'It is one more column, as there are three already.' }) });
+  return { ...s, id: task.id, runner };
+}
+const step = (d: Domain, id: number) => keyOf(d, id)!;
+const wait = (d: Domain, id: number, detail: string) => runs(d, id, { item_key: step(d, id), state: 'waiting', agent_profile: 'antigravity', session_id: null, attempts: 0, detail });
+
+test('who builds can be chosen only where there is a choice, or one was made', () => {
+  const { d, id, runner } = forAntigravity({ plan: true });
+  assert.deepEqual(buildChoices(d.getTaskDetail(id), null), null, 'no runner');
+  assert.deepEqual(buildChoices(d.getTaskDetail(id), { ...runner, antigravity: null }), null, 'it is off');
+  const of = () => buildChoices(d.getTaskDetail(id), runner)!;
+  assert.deepEqual(of(), {
+    who: [['', 'As the plan says (Antigravity)'], ['claude', 'Claude'], ['antigravity', 'Antigravity']],
+    models: [['', 'Default (gemini-4-neon-low)'], ['gemini-4-neon-low', 'gemini-4-neon-low'], ['gemini-4-neon-high', 'gemini-4-neon-high']],
+  });
+  d.setBuilder(id, { builder: 'claude', model: null });
+  assert.equal(of().models, null, "Claude's model is chosen beside it");
+  d.setBuilder(id, { builder: 'antigravity', model: 'an-older-one' });
+  assert.deepEqual(of().models!.at(-1), ['an-older-one', 'an-older-one'], 'what is set can be seen, also when it is not offered any more');
+  const off = buildChoices(d.getTaskDetail(id), { ...runner, antigravity: null })!;
+  assert.deepEqual([off.who[2], off.models!.map((m) => m[0])], [['antigravity', 'Antigravity (off on your Mac)'], ['', 'an-older-one']]);
+  d.setExecution(id, { agent_profile: 'manual', model: null, effort_level: null });
+  assert.equal(buildChoices(d.getTaskDetail(id), runner), null, 'you do it by hand');
+  const plain = forAntigravity();
+  assert.equal(buildChoices(plain.d.getTaskDetail(plain.id), plain.runner)!.who[0][1], 'As the plan says (Claude)');
+});
+
+test("the plan's suggestion stands above Accept, with its reason and with what you chose instead", () => {
+  const { d, id, runner } = forAntigravity({ plan: true });
+  const why = 'It is one more column, as there are three already.';
+  assert.deepEqual(suggestion(d.getTaskDetail(id), runner), { title: 'Antigravity will build this', why });
+  d.setBuilder(id, { builder: 'claude', model: null });
+  assert.deepEqual(suggestion(d.getTaskDetail(id), runner), { title: 'Claude will build this. The plan suggests Antigravity', why });
+  accept(d, id);
+  assert.equal(suggestion(d.getTaskDetail(id), runner), null, 'only while you decide');
+  const off = forAntigravity({ plan: true, off: true });
+  assert.equal(suggestion(off.d.getTaskDetail(off.id), off.runner), null, 'nobody can choose it');
+  const plain = forAntigravity();
+  assert.equal(suggestion(plain.d.getTaskDetail(plain.id), plain.runner), null);
+});
+
+test('what Antigravity waits for, and that Claude could build it instead', () => {
+  const { d, id } = forAntigravity({ plan: true });
+  assert.equal(claudeCould(d.getTaskDetail(id)), false, 'no plan yet');
+  accept(d, id);
+  assert.equal(claudeCould(d.getTaskDetail(id)), false, 'it is about to start');
+  wait(d, id, 'Antigravity has reached its usage limit.');
+  assert.equal(claudeCould(d.getTaskDetail(id)), true);
+  runs(d, id, { item_key: step(d, id), agent_profile: 'antigravity' });
+  assert.equal(claudeCould(d.getTaskDetail(id)), false, 'it works');
+  wait(d, id, 'Antigravity has reached its usage limit.');
+  d.setBuilder(id, { builder: 'claude', model: null });
+  assert.equal(claudeCould(d.getTaskDetail(id)), false, 'Claude does');
+});
+
+test('built by Antigravity: the page calls it by its name, and says when it could not finish', () => {
+  const { d, id } = forAntigravity({ plan: true });
+  accept(d, id);
+  const begin = () => {
+    const now = d.beginBuild(id, { runner_id: RUNNER, key: step(d, id), branch: `pm/${id}`, worktree_path: '/w/1' }).key;
+    runs(d, id, { item_key: now, agent_profile: 'antigravity', session_id: 'agy-1' });
+    return now;
+  };
+  let now = begin();
+  assert.equal(partText(d.getTaskDetail(id)), 'Antigravity is building the accepted plan.');
+  d.built(id, { runner_id: RUNNER, key: now, session_id: 'agy-1', result: 'done', summary: 'Built.', test_steps: [], branch: `pm/${id}`, commit: SHA(1) });
+  verified(d, id);
+  sendsBack(d, id);
+  assert.deepEqual(lines(d, id), ['Built by | Antigravity | tests passed', 'Review 1 | claude, opus | sent back: 1 problem', 'Being fixed by | Antigravity | waits its turn']);
+  now = begin();
+  d.built(id, { runner_id: RUNNER, key: now, session_id: 'agy-1', result: 'stuck', reason: 'The plan needs a package that is not there.' });
+  const rows = timelineOf(d.getTaskDetail(id));
+  assert.deepEqual(rows.slice(-2).map((r) => [r.what, r.who, r.said, r.text, r.tone]), [
+    ['Fixed by', 'Antigravity', 'could not finish it', 'The plan needs a package that is not there.', 'back'],
+    ['Being finished by', 'Claude, opus', 'waits its turn', '', 'now'],
+  ]);
+  assert.equal(partText(d.getTaskDetail(id)), 'Antigravity could not finish it. Claude finishes it itself.');
+});
+
+test('the owner took it from Antigravity, or it has a conflict: the fix is not called its', () => {
+  for (const how of ['taken', 'conflict'] as const) {
+    const { d, id } = forAntigravity({ plan: true });
+    accept(d, id);
+    const now = d.beginBuild(id, { runner_id: RUNNER, key: step(d, id), branch: `pm/${id}`, worktree_path: '/w/1' }).key;
+    runs(d, id, { item_key: now, agent_profile: 'antigravity', session_id: 'agy-1' });
+    d.built(id, { runner_id: RUNNER, key: now, session_id: 'agy-1', result: 'done', summary: 'Built.', test_steps: [], branch: `pm/${id}`, commit: SHA(1) });
+    if (how === 'conflict') says(d, id, { result: 'conflict', reason: 'src/list.ts was changed there too.' });
+    else {
+      verified(d, id);
+      sendsBack(d, id);
+      d.setBuilder(id, { builder: 'claude', model: null });
+    }
+    assert.equal(lines(d, id).at(-1), 'Being fixed by | Claude | waits its turn', how);
+  }
 });
