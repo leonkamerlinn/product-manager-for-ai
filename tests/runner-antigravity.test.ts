@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AntigravityDriver, antigravityArgs, antigravityReader, BUILD_SCHEMA, closedPaths } from '../runner/antigravity.ts';
+import { AntigravityDriver, antigravityArgs, antigravityReader, BUILD_SCHEMA, closedPaths, NotForAntigravity } from '../runner/antigravity.ts';
 import type { RunSpec } from '../runner/drivers.ts';
 import { entriesOf, type FeedState } from '../runner/feed.ts';
 import { fakeAgyCommand } from './support/runner.ts';
@@ -40,25 +40,45 @@ test('it is always started in its sandbox, for one run, with the ways out closed
   assert.ok(again.includes('--sandbox') && !again.includes('--model'));
 });
 
-test('a link in those folders closes what it leads to in the copy', () => {
-  const copy = realpathSync(tmp('copy'));
-  mkdirSync(join(copy, 'tools', 'agents', 'plugins'), { recursive: true });
-  mkdirSync(join(copy, 'shared', 'skills'), { recursive: true });
-  mkdirSync(join(copy, '.gemini'));
-  symlinkSync('tools/agents', join(copy, '.agents'));
-  symlinkSync('../../../shared', join(copy, 'tools', 'agents', 'plugins', 'shared'));
-  symlinkSync('/usr/share', join(copy, '.gemini', 'far'));
-  symlinkSync('nowhere', join(copy, '.gemini', 'dead'));
-  symlinkSync('..', join(copy, '.gemini', 'loop'));
-  const closed = closedPaths(copy);
-  for (const n of [...NAMES, 'tools/agents', 'shared']) assert.ok(closed.includes(join(copy, n)), n);
-  assert.ok(!closed.some((p) => p.startsWith('/usr')), 'outside of the copy it cannot write anyway');
-  assert.ok(!closed.includes(copy), 'the copy itself stays open');
-  assert.ok(closed.includes(join(copy, '.gemini', 'dead')) || closed.includes(join(copy, '.gemini')));
+test('a copy that is reached through a link is closed under both of its names', () => {
+  const place = realpathSync(tmp('place'));
+  mkdirSync(join(place, 'real', 'copy'), { recursive: true });
+  symlinkSync('real', join(place, 'by-link'));
+  const closed = closedPaths(join(place, 'by-link', 'copy'));
+  for (const n of NAMES) for (const way of ['real', 'by-link']) assert.ok(closed.includes(join(place, way, 'copy', n)), `${way}/${n}`);
+  symlinkSync('../src', (mkdirSync(join(place, 'real', 'copy', '.agents')), join(place, 'real', 'copy', '.agents', 'plugins')));
+  assert.throws(() => closedPaths(join(place, 'by-link', 'copy')), NotForAntigravity);
+  assert.throws(() => closedPaths(join(place, 'nowhere')), /ENOENT/);
+});
+
+test('links in those folders: to each other or out of the copy they are fine, into the open part of it they are not', () => {
+  const make = (links: Record<string, string>) => {
+    const copy = realpathSync(tmp('copy'));
+    for (const folder of ['.agents/skills', '.gemini', 'src/agents', 'a']) mkdirSync(join(copy, folder), { recursive: true });
+    for (const [at, to] of Object.entries(links)) symlinkSync(to, join(copy, at));
+    return () => closedPaths(copy);
+  };
+  const outside = realpathSync(tmp('outside'));
+  for (const fine of [{ '.agent': '.agents' }, { '.gemini/skills': '../.agents/skills' }, { '.agents/far': '/usr/share' }, { '.agents/gone': 'nothing' }, { 'src/x': '../.agents' }] as Record<string, string>[]) assert.doesNotThrow(make(fine), JSON.stringify(fine));
+  symlinkSync(outside, join(outside, 'loop'));
+  const back = make({ 'a/out': outside, '.agents/plugins': '../a/out' });
+  for (const [links, what] of [
+    [{ _agents: 'src/agents' }, 'the folder itself'],
+    [{ '.agents/plugins': '../src/agents' }, 'one in it'],
+    [{ '.agents/skills/deep': '../../later/x' }, 'to what is not there yet'],
+    [{ '.agents/plugins': '..' }, 'to the copy itself'],
+    [{ '.agents/plugins': '../..' }, 'to what the copy is in'],
+    [{ '.agents/plugins': '../.gemini/on', '.gemini/on': '../a/two', 'a/two': '../src/agents' }, 'over several links'],
+    [{ '.agents/round': 'round' }, 'in a circle'],
+  ] as [Record<string, string>, string][]) assert.throws(make(links), (e: Error) => e instanceof NotForAntigravity && /leads? to/.test(e.message), what);
+  // The way out goes over a link that the agent could lead elsewhere.
+  assert.throws(back, NotForAntigravity);
 });
 
 test('a path with a rule\'s own signs in it is not made a rule', () => {
-  assert.throws(() => closedPaths('/code/a)b'), /folder's name/);
+  const odd = join(realpathSync(tmp('odd')), 'a)b');
+  mkdirSync(odd);
+  assert.throws(() => closedPaths(odd), (e: Error) => e instanceof NotForAntigravity && /folder's name/.test(e.message));
 });
 
 test('a run: its session, its answer, and a feed the app can show', async () => {

@@ -7,8 +7,8 @@
 // of it, and the folders from which Antigravity itself starts programs, outside of it too (hooks and
 // tool servers in `.agents` and its other names).
 import { execFile } from 'node:child_process';
-import { readdirSync, readlinkSync, realpathSync } from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
+import { lstatSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, parse, relative, sep } from 'node:path';
 import type { AntigravityConfig } from './config.ts';
 import { launch, versionOf, type AgentDriver, type RunningAgent, type RunSpec, type StreamFacts } from './drivers.ts';
 
@@ -32,56 +32,64 @@ export const CLOSED = ['.agents', '.agent', '_agents', '_agent', '.gemini', '.gi
 /** One rule names one path: these signs mean something else in it. */
 const RULE_SIGNS = /[()*?,[\]{}\n\r]/;
 
-const isInside = (folder: string, path: string) => path.startsWith(folder + sep);
+/** This copy cannot be built in by Antigravity: Claude does it. In words for the task's page. */
+export class NotForAntigravity extends Error {}
 
-const real = (path: string): string | null => {
-  try {
-    return realpathSync(path);
-  } catch {
-    return null;
-  }
-};
+const isInside = (folder: string, path: string) => path.startsWith(folder.endsWith(sep) ? folder : folder + sep);
+const inOrAt = (folder: string, path: string) => path === folder || isInside(folder, path);
 
 /**
- * What a build must not change in its copy: the folders above, and whatever a link in them leads to.
- * A link that leads out of the copy needs no rule: nothing is written there anyway.
+ * Follows a link one step after the other, as the system does, and gives a place on its way that the
+ * agent could write to, or where it ends when files of the copy would be found under it: null when
+ * there is none. `closed`: the folders of the copy that it cannot write to.
  */
-export function closedPaths(copy: string): string[] {
-  const closed = new Set(CLOSED.map((name) => join(copy, name)));
-  const seen = new Set<string>();
-  const add = (path: string) => {
-    if (isInside(copy, path)) closed.add(path);
-  };
-  const look = (path: string) => {
-    if (seen.has(path)) return;
-    seen.add(path);
+function wayThrough(link: string, copy: string, closed: string[]): string | null {
+  let at = dirname(link);
+  const todo = [basename(link)];
+  for (let links = 0; todo.length; ) {
+    const part = todo.shift()!;
+    if (part === '' || part === '.') continue;
+    if (part === '..') {
+      at = dirname(at);
+      continue;
+    }
+    const path = join(at, part);
+    if (isInside(copy, path) && !closed.some((c) => inOrAt(c, path))) return path;
     let target: string | null = null;
     try {
-      target = resolve(real(dirname(path)) ?? dirname(path), readlinkSync(path));
+      target = readlinkSync(path);
     } catch {
-      // no link
+      // no link, or nothing there
     }
-    if (target !== null) {
-      // The place the link names, there or not yet, and where that ends up.
-      add(target);
-      const end = real(target);
-      if (end !== null) add(end);
-      // Only what is closed is looked through: a link to the copy itself closes nothing.
-      if (end !== null && isInside(copy, end)) look(end);
-      return;
+    if (target === null) {
+      at = path;
+      continue;
     }
-    let entries: string[];
-    try {
-      entries = readdirSync(path);
-    } catch {
-      return; // a file, or not there
-    }
-    for (const name of entries) look(join(path, name));
+    if (++links > 40) return path;
+    if (isAbsolute(target)) at = parse(target).root;
+    todo.unshift(...target.split(sep));
+  }
+  // The copy, or a folder it is in: its open part is under that.
+  return inOrAt(at, copy) ? at : null;
+}
+
+/**
+ * What a build must not change in its copy, under each name the copy goes by. Throws when a link in
+ * those folders leads to where the agent can write: what is found there would count as theirs.
+ */
+export function closedPaths(copy: string): string[] {
+  const real = realpathSync(copy);
+  const closed = CLOSED.map((name) => join(real, name));
+  const look = (path: string) => {
+    const kind = lstatSync(path, { throwIfNoEntry: false });
+    if (kind?.isDirectory()) for (const name of readdirSync(path)) look(join(path, name));
+    if (!kind?.isSymbolicLink()) return;
+    const open = wayThrough(path, real, closed);
+    if (open !== null) throw new NotForAntigravity(`In this repository ${relative(real, path)} leads to ${relative(real, open) || 'the whole repository'}. Antigravity starts programs from there, outside of its sandbox, and could change them, so it does not build here.`);
   };
-  for (const name of CLOSED) if (name !== '.git') look(join(copy, name));
-  const paths = [...closed];
-  const wrong = paths.find((p) => RULE_SIGNS.test(p));
-  if (wrong) throw new Error(`Antigravity cannot be kept out of ${wrong}: the folder's name has a sign in it that its rules cannot name.`);
+  for (const path of closed) if (basename(path) !== '.git') look(path);
+  const paths = [...new Set([...closed, ...CLOSED.map((name) => join(copy, name))])];
+  if (paths.some((p) => RULE_SIGNS.test(p))) throw new NotForAntigravity(`Antigravity cannot be kept out of a part of ${copy}: the folder's name has a sign in it that its rules cannot name.`);
   return paths;
 }
 
