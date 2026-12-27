@@ -1,6 +1,6 @@
 // A command line as the shell would take it apart: into the commands in it, each as its words
 // without their quotes. Not a shell: it knows quotes, what ends a command, `$(…)` and here
-// documents, which is enough to tell a command that is run from a text that only names it.
+// documents, `eval` and a shell that is given its commands, which is enough to tell a command that is run from a text that only names it.
 
 /** What stands before a command without being it. */
 const BEFORE = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', '{', '(', 'time', 'command', 'exec', 'nohup', 'sudo', 'env', 'xargs', 'nice', 'timeout']);
@@ -34,8 +34,10 @@ export function commandsIn(line: string): string[][] {
     }
     return line.length;
   };
-  /** The words that end the here documents begun on this line. */
-  let ends: string[] = [];
+  /** The here documents begun on this line: the word that ends each, and whether the shell fills it in first. */
+  let texts: { end: string; filled: boolean; of: number }[] = [];
+  /** By command: the text it is given that way. */
+  const given = new Map<number, string>();
 
   for (let i = 0; i < line.length; i++) {
     const c = line[i];
@@ -51,6 +53,10 @@ export function commandsIn(line: string): string[][] {
           const end = closing(i + 2);
           inner.push(line.slice(i + 2, end));
           i = end;
+        } else if (line[i] === '`') {
+          const end = line.indexOf('`', i + 1);
+          inner.push(line.slice(i + 1, end === -1 ? line.length : end));
+          i = end === -1 ? line.length : end;
         } else word += line[i];
       }
     } else if (c === '\\') {
@@ -69,22 +75,27 @@ export function commandsIn(line: string): string[][] {
     } else if (c === '<' && line[i + 1] === '<' && line[i + 2] !== '<') {
       const here = /^<<-?\s*(?:'([^']*)'|"([^"]*)"|\\?([^\s;&|<>()]+))/.exec(line.slice(i));
       if (here) {
-        ends.push(here[1] ?? here[2] ?? here[3]);
+        texts.push({ end: here[1] ?? here[2] ?? here[3], filled: here[3] !== undefined && !here[0].includes('\\'), of: commands.length });
         i += here[0].length - 1;
       }
       endWord();
     } else if (c === '\n') {
       endCommand();
-      for (const end of ends) {
-        // Its lines are text, not commands.
+      for (const { end, filled, of } of texts) {
+        // Its lines are text, not commands: but for a shell, and for what is filled in.
+        let text = '';
         for (;;) {
           const stop = line.indexOf('\n', i + 1);
-          const text = line.slice(i + 1, stop === -1 ? line.length : stop);
+          const next = line.slice(i + 1, stop === -1 ? line.length : stop);
           i = stop === -1 ? line.length : stop;
-          if (text.trim() === end || stop === -1) break;
+          if (next.trim() === end) break;
+          text += `${next}\n`;
+          if (stop === -1) break;
         }
+        given.set(of, text);
+        if (filled) inner.push(`: "${text.replace(/"/g, '')}"`);
       }
-      ends = [];
+      texts = [];
     } else if (c === ';' || c === '&' || c === '|' || c === '(' || c === ')') endCommand();
     else if (/\s/.test(c)) endWord();
     else if (c === '#' && word === null) {
@@ -94,10 +105,15 @@ export function commandsIn(line: string): string[][] {
   }
   endCommand();
 
-  const all = commands.map(bare).filter((w) => w.length > 0);
+  const all = commands.map(bare);
   // What another shell is given to run, too.
-  for (const w of all) if (SHELLS.test(w[0])) for (const [n, flag] of w.entries()) if (n > 0 && /^-\w*c$/.test(flag) && w[n + 1]) inner.push(w[n + 1]);
-  return [...all, ...inner.flatMap(commandsIn)];
+  for (const [at, w] of all.entries()) {
+    if (w[0] === 'eval') inner.push(w.slice(1).join(' '));
+    if (!w[0] || !SHELLS.test(w[0])) continue;
+    for (const [n, flag] of w.entries()) if (n > 0 && /^-\w*c$/.test(flag) && w[n + 1]) inner.push(w[n + 1]);
+    if (given.has(at)) inner.push(given.get(at)!);
+  }
+  return [...all.filter((w) => w.length > 0), ...inner.flatMap(commandsIn)];
 }
 
 /** Without the settings and words before the command itself. */

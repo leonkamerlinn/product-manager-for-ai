@@ -102,8 +102,8 @@ const SOCKET = `The runner's socket (runner.sock) is for the owner's desktop app
 
 const TO_GITHUB = 'The runner opens the pull request and keeps it up to date, once the work is checked. An agent writes nothing to GitHub: say what it should know in submit_for_review.';
 
-/** What gh may still be asked for, by its groups that can also write. A group that is not here only reads, or is an extension. */
-const GH_READS: Record<string, string[]> = {
+/** What gh may still be asked for, by its groups; null: for all of it. A group that is not here may be an extension, which can do anything. */
+const GH_READS: Record<string, string[] | null> = {
   pr: ['list', 'view', 'status', 'diff', 'checks', 'checkout'],
   issue: ['list', 'view', 'status'],
   release: ['list', 'view', 'download', 'verify', 'verify-asset'],
@@ -122,16 +122,25 @@ const GH_READS: Record<string, string[]> = {
   'gpg-key': ['list'],
   auth: ['status'],
   config: ['get', 'list'],
+  alias: ['list'],
+  org: ['list'],
+  extension: ['list', 'search'],
+  'agent-task': ['list', 'view'],
+  attestation: ['verify', 'download'],
+  search: null,
+  status: null,
+  help: null,
+  version: null,
+  completion: null,
 };
 const WRITING = /^(?:PATCH|POST|PUT|DELETE)$/i;
 
-/** The method a call names: `-X POST`, `-XPOST`, `--method=POST`; null when it names none. */
-function methodOf(words: string[]): string | null {
-  for (const [n, w] of words.entries()) {
+/** The methods a call names: `-X POST`, `-XPOST`, `--method=POST`. Which of several counts is the program's to say. */
+function methodsOf(words: string[]): string[] {
+  return words.flatMap((w, n) => {
     const said = /^(?:-[a-zA-Z]*?X|--method|--request)(?:=?(.+))?$/.exec(w);
-    if (said) return said[1] ?? words[n + 1] ?? null;
-  }
-  return null;
+    return said ? [said[1] ?? words[n + 1] ?? ''] : [];
+  });
 }
 
 /** Does this command change something on GitHub? */
@@ -139,11 +148,11 @@ function writesToGitHub([program, ...rest]: string[]): boolean {
   const name = program.split('/').pop();
   if (name === 'curl') {
     if (!rest.some((w) => /(?:^|[/.@])github\.com\b/i.test(w))) return false;
-    const method = methodOf(rest);
-    if (method) return WRITING.test(method);
+    const methods = methodsOf(rest);
+    if (methods.length) return methods.some((m) => WRITING.test(m));
     return rest.some((w) => /^(?:-[sSfLkvgiIjlNnO#]*[dFT]|--(?:data|json|form|upload-file)\b)/.test(w));
   }
-  if (name !== 'gh' || rest.includes('--help')) return false;
+  if (name !== 'gh') return false;
   // `gh -R owner/name pr --repo … create`: the flags that take a value go with it.
   const plain: string[] = [];
   for (let n = 0; n < rest.length && plain.length < 2; n++) {
@@ -155,11 +164,13 @@ function writesToGitHub([program, ...rest]: string[]): boolean {
   if (group === 'api') {
     const query = rest.some((w) => w === 'graphql');
     if (query) return rest.some((w) => /\bmutation\b/.test(w) || /^(?:-[fF])?query=@/.test(w) || /^--input\b/.test(w));
-    const method = methodOf(rest);
-    if (method) return WRITING.test(method);
+    const methods = methodsOf(rest);
+    if (methods.length) return methods.some((m) => WRITING.test(m));
     return rest.some((w) => /^(?:-[fF]|--(?:raw-)?field\b|--input\b)/.test(w));
   }
-  return !!verb && group in GH_READS && !GH_READS[group].includes(verb);
+  if (!group) return false;
+  if (!Object.hasOwn(GH_READS, group)) return true;
+  return !!verb && GH_READS[group] !== null && !GH_READS[group].includes(verb);
 }
 
 /**
@@ -169,7 +180,7 @@ function writesToGitHub([program, ...rest]: string[]): boolean {
  */
 export function commandVerdict(command: string, o: { runnerPushes?: boolean } = {}): string | null {
   // The guard's own variables only: PLANDESK_HOME and the like are a project's to set (Plan desk's own tests do).
-  if (/\b(?:PLANDESK_TASK_BRANCH|PLANDESK_TASK_ORIGIN|PLANDESK_HOOKS|PLANDESK_RUNNER_PUSHES)=|\bunset\b[^;&|\n]*\b(?:PLANDESK_TASK_BRANCH|PLANDESK_TASK_ORIGIN|PLANDESK_HOOKS|PLANDESK_RUNNER_PUSHES)\b/.test(command)) return GUARDED;
+  if (/\b(?:PLANDESK_TASK_BRANCH|PLANDESK_TASK_ORIGIN|PLANDESK_HOOKS|PLANDESK_RUNNER_PUSHES)=|(?:\bunset\b|\benv\b[^;&|\n]*\s(?:-u|--unset))[^;&|\n]*?(?:PLANDESK_TASK_BRANCH|PLANDESK_TASK_ORIGIN|PLANDESK_HOOKS|PLANDESK_RUNNER_PUSHES)\b/.test(command)) return GUARDED;
   // Without the quotes and backslashes the shell drops, and with the patterns it fills in. The name
   // alone is only a word: it takes the runner's folder, or a program that opens a socket. This
   // stops a mistake, as the rest of the guard does; it is no wall around the agent.
@@ -179,7 +190,7 @@ export function commandVerdict(command: string, o: { runnerPushes?: boolean } = 
   // Over the whole command: a setting exported in one part is in force for a push in the next.
   const pushes = /\bgit\b[^;&|\n]*\bpush\b/.test(command);
   // Git's setting names ignore letter case, and --config-env sets one from the environment.
-  if (pushes && /--no-ver|\bcore\.hookspath\b|--config-env\b|\bGIT_CONFIG_[A-Z0-9_]*=|\bunset\b[^;&|\n]*\bGIT_CONFIG|--git-dir\b|--work-tree\b/i.test(command)) return o.runnerPushes ? RUNNER_PUSHES : SKIPS;
+  if (pushes && /--no-ver|\bcore\.hookspath\b|--config-env\b|\bGIT_CONFIG_[A-Z0-9_]*=|\bunset\b[^;&|\n]*\bGIT_CONFIG|--git-dir\b|--work-tree\b|\benv\b[^;&|\n]*\s(?:-i|--ignore-environment)\b/i.test(command)) return o.runnerPushes ? RUNNER_PUSHES : SKIPS;
   for (const part of command.split(/&&|\|\||[;|\n]/)) {
     // `merge` as gh's subcommand (flags may come between), not the word in a title or a body. Quotes
     // and backslashes go first, as the shell takes them away: gh pr "merge" is gh pr merge.
@@ -284,7 +295,7 @@ export function guardEnv(o: { hooks: string; branch: string; origin: string | nu
     PLANDESK_HOOKS: o.hooks,
     PLANDESK_TASK_BRANCH: o.branch,
     PLANDESK_TASK_ORIGIN: o.origin ?? '',
-    ...(o.runnerPushes ? { PLANDESK_RUNNER_PUSHES: '1' } : {}),
+    PLANDESK_RUNNER_PUSHES: o.runnerPushes ? '1' : '0',
   };
 }
 
@@ -297,7 +308,8 @@ async function readInput(): Promise<string> {
 async function main(): Promise<number> {
   const [what, , remoteUrl] = process.argv.slice(2);
   const input = await readInput();
-  const runnerPushes = !!process.env.PLANDESK_RUNNER_PUSHES;
+  // Without the setting nobody knows who pushes: then the agent does not.
+  const runnerPushes = process.env.PLANDESK_RUNNER_PUSHES !== '0';
   if (what === 'pre-push') {
     const refused = pushVerdict({
       branch: process.env.PLANDESK_TASK_BRANCH ?? '',

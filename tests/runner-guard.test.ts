@@ -296,3 +296,54 @@ test('the hook of a run knows from its environment who pushes', () => {
   assert.equal(ask(settings).status, 2);
   assert.equal(ask(guardEnv({ hooks: '/h', branch: 'b', origin: null })).status, 0);
 });
+
+test('a command inside another is looked at too', () => {
+  for (const c of [
+    'echo "url: `gh pr create --fill`"',
+    'eval "gh pr create --fill"',
+    "eval 'gh pr' create --fill",
+    'bash <<EOF\ngh pr create --fill\nEOF',
+    "sh -s <<'EOF'\ngh pr close 3\nEOF",
+    'cat > notes.md <<EOF\n$(gh pr create --fill)\nEOF',
+    'cat > notes.md <<EOF\nsee `gh pr close 3`\nEOF',
+  ])
+    assert.ok(commandVerdict(c, runnerPushes), c);
+  for (const c of ["cat > notes.md <<'EOF'\nsee `gh pr close 3` and $(gh pr create)\nEOF", 'cat > notes.md <<EOF\ngh pr create --fill\nEOF', "echo 'use `gh pr create`'"]) assert.equal(commandVerdict(c, runnerPushes), null, c);
+});
+
+test('what gh is asked is read as gh reads it, and what is not known is refused', () => {
+  for (const c of [
+    'gh pr create --title x --body --help',
+    'gh api -X GET -X POST repos/acme/shop/issues -f title=x',
+    'gh api --method GET --method=DELETE repos/acme/shop/labels/x',
+    'gh some-extension do it',
+    'gh extension install someone/gh-thing',
+    'gh agent-task create "do it"',
+    'gh auth token',
+  ])
+    assert.ok(commandVerdict(c, runnerPushes), c);
+  for (const c of ['gh --version', 'gh help pr', 'gh search prs --author someone', 'gh status', 'gh extension list', 'gh pr --help', 'gh pr']) assert.equal(commandVerdict(c, runnerPushes), null, c);
+});
+
+test("the guard's settings do not go missing", () => {
+  for (const c of [
+    'env -u PLANDESK_RUNNER_PUSHES git push origin pm/7-fix',
+    'env --unset=PLANDESK_HOOKS git push',
+    'env -uPLANDESK_TASK_ORIGIN git push',
+    'env -i PATH="$PATH" git push origin pm/7-fix',
+    'env --ignore-environment git push',
+  ])
+    assert.ok(commandVerdict(c), c);
+  // Without the setting nobody knows who pushes: then the agent does not.
+  const { PLANDESK_RUNNER_PUSHES: said, ...rest } = guardEnv({ hooks: '/h', branch: 'pm/7-fix', origin: 'git@github.com:acme/shop.git' });
+  assert.equal(said, '0');
+  const guard = join(import.meta.dirname, '..', 'runner', 'guard.ts');
+  const push = (env: Record<string, string>) =>
+    spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', guard, 'pre-push', 'origin', 'git@github.com:acme/shop.git'], {
+      env: { PATH: process.env.PATH, ...env },
+      input: `refs/heads/x ${'a'.repeat(40)} refs/heads/pm/7-fix ${'0'.repeat(40)}\n`,
+      encoding: 'utf8',
+    });
+  assert.equal(push({ ...rest, PLANDESK_RUNNER_PUSHES: '0' }).status, 0);
+  assert.equal(push(rest).status, 1);
+});
