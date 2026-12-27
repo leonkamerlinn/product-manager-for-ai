@@ -157,3 +157,13 @@ test('a stop ends it', { timeout: 20_000 }, async () => {
   const end = await agent.done;
   assert.deepEqual([end.exitCode, end.facts.limitedUntil], [null, null]);
 });
+
+test('a run that ends because it reached for something it may not do says so', () => {
+  const reader = antigravityReader();
+  reader.line(JSON.stringify({ event: 'init', conversation_id: 'c-1', init: {} }));
+  reader.line(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: '', denied_actions: [{ action: 'write_file', display_name: 'Edit' }, { action: 'write_file', display_name: 'Edit' }] } }));
+  assert.match(reader.facts().error!, /may not do \(Edit\).*ends its run/);
+  const fine = antigravityReader();
+  fine.line(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', structured_output: { outcome: 'done' }, denied_actions: [{ action: 'write_file', display_name: 'Edit' }] } }));
+  assert.equal(fine.facts().error, null, 'it got over it');
+});

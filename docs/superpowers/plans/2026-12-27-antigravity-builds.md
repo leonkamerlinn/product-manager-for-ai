@@ -32,7 +32,7 @@
 - The setting is a section of its own, `antigravity: { on, command, model }`, and not one more entry in `drivers`: everything that goes through `drivers` (chats, the default account, the reviewer, who takes over at a limit) means Claude accounts.
 - **Built by** has three choices: as the plan says, Claude (the account under **Run by**), Antigravity with a model.
 - Antigravity takes the steps `start`, `build`, `fix`, and a message that comes while the task is being built. Every run gets the whole brief, also when it goes on in its session.
-- The web is closed to it (`read_url`, `execute_url`, `download_url`).
+- Pages of the web are closed to it (`read_url`, `execute_url`, `download_url`). Its web search has no switch in 1.6.4: a rule `search_web(*)` is taken and does nothing.
 - What the runner gives it lies in `.plandesk-task/` in the copy, which ignores itself for git and is taken away after the run.
 
 ## Review Focus

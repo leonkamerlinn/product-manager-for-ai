@@ -121,7 +121,7 @@ test('the start: Plan desk says what to do, whole, and the task is being built',
   assert.deepEqual(pictures, []);
   assert.equal(d.getTaskDetail(id).task.status, 'in_progress');
   assert.equal(d.getTaskDetail(id).git!.branch, `pm/${id}`);
-  for (const part of [/The body\./, /the plan/, /Which separator\?[\s\S]*Semicolon\./, /Keep the old name too\./, /CLAUDE\.md/, /`outcome`/, /\.plandesk-task/, /Do not commit/]) assert.match(prompt, part);
+  for (const part of [/The body\./, /the plan/, /Which separator\?[\s\S]*Semicolon\./, /Keep the old name too\./, /CLAUDE\.md/, /`outcome`/, /\.plandesk-task/, /Do not commit/, /no network is no reason to stop/, /Write only in this folder/]) assert.match(prompt, part);
   const ours = prompt.replace(/BEGIN MESSAGE FROM USER[\s\S]*?END MESSAGE FROM USER/g, '');
   assert.match(ours, /You have none and need none/);
   assert.doesNotMatch(ours, /get_task|submit_for_review|submit_plan|start_implementation|report_progress/, 'it has none of these');

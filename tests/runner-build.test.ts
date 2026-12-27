@@ -99,6 +99,16 @@ test('done, and nothing changed: not taken for a build', async (t) => {
   assert.deepEqual(d.hand_ins.map((h) => h.mark), ['reviewed']);
 });
 
+test('it leaves a problem as it is because it is none: the reviewer reads why, and decides', async (t) => {
+  const { w } = await start(t, { agy: [builds(), { answer: says('Add the file\n\nThere is no last row, as the plan has only one.') }], reviews: [back('The last row is missing.'), passed] });
+  const id = await toBuild(w);
+  const d = await inReview(w, id);
+  assert.deepEqual([w.agy.starts().length, kinds(w)], [2, ['work', 'review', 'review']]);
+  assert.match(starts(w.record)[2].args[1], /There is no last row, as the plan has only one\./);
+  assert.deepEqual(d.hand_ins.map((h) => [h.builder, h.mark]), [['antigravity', null], ['antigravity', 'reviewed']]);
+  assert.equal(d.hand_ins[1].commit_sha, d.hand_ins[0].commit_sha);
+});
+
 test('what could start a program outside of its sandbox: such a build is not handed on, and Claude takes over', async (t) => {
   const { w } = await start(t, { agy: [builds('mkdir .agents; echo {} > .agents/hooks.json')], reviews: [passed] });
   const id = await toBuild(w);

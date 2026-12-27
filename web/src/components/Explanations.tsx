@@ -100,7 +100,7 @@ export function ExecutionInfo() {
 export function BuilderInfo() {
   return (
     <Info about="Built by">
-      Who writes the code once you accept the plan. Antigravity can only change files in the task's folder: it has no network, no tool servers and
+      Who writes the code once you accept the plan. Antigravity can only change files in the task's folder: its commands have no network, it has no tool servers and
       no Git, and the runner commits its work and runs the tests. Plans, reviews and your messages about a plan stay with Claude. What Antigravity
       cannot finish, Claude finishes. At its usage limit it waits, unless you give the task to Claude.
     </Info>

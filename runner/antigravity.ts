@@ -1,11 +1,13 @@
 // Antigravity's CLI (`agy`), which builds where the owner has it on. It has no tool of Plan desk: it
 // changes files in the task's copy and answers in fixed fields, and the runner does the rest.
 //
-// It always runs in its own sandbox: no network, and nothing written outside of the copy. Its rules are
-// given for one run (`--settings`), so the owner's own settings stay as they are. What the sandbox does
-// not hold is closed by rules: the owner's tool servers and pages of the web, which are reached outside
-// of it, and the folders from which Antigravity itself starts programs, outside of it too (hooks and
-// tool servers in `.agents` and its other names).
+// It always runs in its own sandbox: no network for its commands, and nothing written outside of the
+// copy but in the Mac's folder for temporary files. That holds for the agents it starts, too. Its rules
+// are given for one run (`--settings`), so the owner's own settings stay as they are. What the sandbox
+// does not hold is closed by rules: the owner's tool servers and pages of the web, which are reached
+// outside of it, and the folders from which Antigravity itself starts programs, outside of it too (hooks and
+// tool servers in `.agents` and its other names). Its web search has no switch (1.6.4): what it searches
+// for goes to Google, as its prompts do.
 import { execFile } from 'node:child_process';
 import { lstatSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, parse, relative, sep } from 'node:path';
@@ -197,6 +199,9 @@ export function antigravityReader(onEvent?: (event: Record<string, unknown>) => 
         const r = e.result;
         error = r.status === 'SUCCESS' ? null : str(r.error).trim() || `It ended with ${str(r.status) || 'an error'}.`;
         structured = r.structured_output;
+        // What it would have to ask about ends a run that nobody watches.
+        const denied = Array.isArray(r.denied_actions) ? [...new Set(r.denied_actions.map((a: unknown) => (isObject(a) ? str(a.display_name) || str(a.action) : '')).filter(Boolean))] : [];
+        if (!error && !structured && denied.length) error = `Antigravity tried something that it may not do (${denied.join(', ')}), such as changing a file outside of the task's folder. That ends its run.`;
         if (isObject(structured)) text(str(structured.summary) || str(structured.why));
       }
     },

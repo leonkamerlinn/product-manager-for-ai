@@ -645,8 +645,8 @@ export function renderBuilderPrompt({ detail, accepted, acceptMessage, handIn: h
       '',
       '- Your commands have no network and cannot install anything. What the project needs is installed.',
       '- Do not commit, and do not change the branch: git can be read here and not written. The runner commits what you leave in this folder, runs the tests, and another agent reviews it. So leave nothing there that is not part of the work.',
-      `- \`${TASK_FOLDER}/\` is from the runner and not part of the work. \`${TASK_FOLDER}/tests.txt\` has the command your work is checked with: run it before you say you are done. If the file is not there, the project has none.`,
-      '- `.agents`, `.gemini` and `.git` are closed to you.',
+      `- \`${TASK_FOLDER}/\` is from the runner and not part of the work. \`${TASK_FOLDER}/tests.txt\` has the command your work is checked with: run it before you say you are done. A test that fails only because your commands have no network is no reason to stop: the runner runs all of them again where there is one. If the file is not there, the project has none.`,
+      '- `.agents`, `.gemini`, `.claude`, `.mcp.json` and `.git` are closed to you. Write only in this folder: an attempt to change a file anywhere else with your file tools ends your session at once.',
     ].join('\n'),
   );
   out.push(`## Task description\n\n${task.body.trim() || '(no description)'}`);

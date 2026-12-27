@@ -60,7 +60,7 @@ Codex and Cursor come after part 3 as further builders of the same kind. They ar
 | Does Antigravity (`agy` 1.6.4) build without anybody there? | **Yes.** `-p` with `--output-format stream-json --mode auto --no-server` edited, ran the tests and committed. 20 to 60 seconds for a small change, all tries together about 1% of the weekly limit |
 | Does it answer in fixed fields, and go on in an earlier session? | **Yes, both** (`--json-schema`, `--resume <id>`; the first event has the id, the runner cannot choose it) |
 | Does its own word count? | **No.** A run whose commit failed ended with `SUCCESS`, exit code 0 and an empty answer |
-| What can it reach? | Its shell runs in a sandbox: no network, and the owner's home folder is closed apart from the copy it works in. So its commands cannot push, use `gh` or install packages. In a worktree it can edit and run the tests, but not commit: the repository's `.git` is outside. `--add-dir` would open that |
+| What can it reach? | Its shell runs in a sandbox: no network, and the owner's home folder is closed apart from the copy it works in (the Mac's folder for temporary files is open). So its commands cannot push, use `gh` or install packages. Pages of the web and the owner's tool servers can be closed to it. Its web search cannot (1.6.4 has no setting or rule for it): what it searches for goes to Google, as what it reads does. In a worktree it can edit and run the tests, but not commit: the repository's `.git` is outside. `--add-dir` would open that |
 | Does a stop work? | **Yes**, in a quarter of a second |
 | Can its limits be read? | **Yes**, `agy usage --json`: what is left of the five hours and of the week, for its Gemini models and for the others, each with the time it starts again |
 

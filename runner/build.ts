@@ -108,12 +108,6 @@ export async function commitAll(tree: string, message: string, safe: string[]): 
   return git(tree, ['rev-parse', 'HEAD']);
 }
 
-/** Did anything come of the work? What a run before this one committed, and could not hand in, counts too. */
-async function hasChanged(item: RunnerItem, o: { repo: string; base: string; commit: string; safe: string[] }): Promise<boolean> {
-  const before = item.key.startsWith('fix:') ? (item.hand_in?.commit_sha ?? item.git?.commit_sha ?? null) : null;
-  return before === null ? hasCommits(o) : o.commit !== before;
-}
-
 interface Copy {
   path: string;
   branch: string;
@@ -183,7 +177,8 @@ async function cameOf(raw: unknown, item: RunnerItem, copy: Copy, touched: strin
   if (repositories.length) return { result: 'stuck', reason: `Antigravity left a repository of its own in the project: ${some(repositories)}. What is in it would not come along.` };
   const summary = answer.summary || item.title;
   const head = await commitAll(copy.path, commitText(summary, [copy.path, copy.repo]), safe);
-  if (!(await hasChanged(item, { ...copy, commit: head, safe }))) throw new Error('Antigravity said that it was done, and changed nothing.');
+  // What came back may be no problem: then nothing changes, and the summary says why, for the next review.
+  if (!item.key.startsWith('fix:') && !(await hasCommits({ ...copy, commit: head, safe }))) throw new Error('Antigravity said that it was done, and changed nothing.');
   return { result: 'done', summary, test_steps: answer.steps, branch: copy.branch, commit: head };
 }
 

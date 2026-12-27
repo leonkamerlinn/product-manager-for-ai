@@ -176,6 +176,18 @@ When a build is finished and its tests pass, another Claude reads it before you 
 - A verdict is about one commit. Write to Claude, or commit something to the branch, and the new state is checked and reviewed again.
 - The usual account, `opus` and `high` do it unless you choose otherwise: `orchestrator` in the [settings](#settings), or **Senior Orchestrator** in the desktop app's Settings. It costs one more run for each build.
 
+### Antigravity builds
+
+Google's Antigravity can write the code for a plan that Claude made and you accepted, so your Claude accounts last longer. It is off until you switch it on: **Antigravity** in the desktop app's Settings, or `npm run runner -- set antigravity.on true`. Its command `agy` has to be installed and signed in (`agy login`).
+
+- **It only builds.** Plans, reviews, answers to your messages about a plan, and finishing what went wrong stay with Claude. So another agent than the builder looks at the work, as always.
+- **Who builds what:** with a plan Claude says whom it suggests, and why. You read that above **Accept plan**, and change it there or later with **Built by** on the task page. Antigravity gets bounded work that follows what is there; core rules, security, money, data schemas, new dependencies and difficult bugs stay with Claude.
+- **What it can do:** change files in the task's folder, and run commands there. Its commands have no network, and it has none of your tool servers and no Git. It cannot install anything, so the project's `setup_command` runs before it, once for each copy and again when a lock file changed. The runner commits its work, runs the tests and hands it in. It can still search the web: there is no switch for that, and what it searches for goes to Google, as everything it reads does.
+- **When it cannot finish** (it says so, it fails three times, or the check refuses its work three times), Claude finishes the task from what is there, and the page says why.
+- **At its usage limit it waits**, and the page says until when, with **Let Claude build it** beside it. It never moves to Claude by itself.
+- **Not for Antigravity:** a task that has to change `.agents`, `.gemini`, `.claude` or `.mcp.json`. Agents start programs from there, outside of a sandbox, so those are closed to it, and Claude does such a task.
+- **What the sandbox does not cover:** the project's tests run outside of it, with your rights on this Mac, and Antigravity may have written some of them. That is so for Claude's builds as well.
+
 ### Watching a run
 
 The menu bar app's **Agents** window (**Agents…** in its menu, or a running task in the menu) shows the runner's agents at work, on this Mac: what each one thinks (Claude Code's summaries), says, reads, edits and runs, with whole outputs and diffs, and the task's branch, worktree, commits and changed files.
@@ -200,8 +212,9 @@ A profile is one Claude Code settings folder on the Mac. Two come ready: `claude
 | `paused` | `false` | `true` starts nothing new; what runs goes on |
 | `run_timeout_minutes` | `120` | The longest one run may take |
 | `orchestrator` | on | Who [reviews](#the-review) finished builds: `review` (`true`), `profile` (left out: `default_profile`), `model` (`opus`), `effort` (`high`) |
+| `antigravity` | off | Whether [Antigravity builds](#antigravity-builds): `on` (`false`), `command` (`agy`), `model` (left out: the one set in Antigravity) |
 | `drivers` | `claude`, `claude2` | By profile name: `command` (`claude`), `config_dir` (the profile's settings folder; leave it out for the CLI's own), `permission_mode` (`auto`), `mcp_server` (`pm`, the name of the Plan desk connection in that profile), `mcp_servers` (left out: every tool server the profile has; a list: Plan desk's plus those; `[]`: Plan desk's only), `strict_mcp` (`false`) |
-| `repos` | none | By project name: `path`, `test_command` (for example `"npm test"`), `deliver` (`"pr"` or `"branch"`; left out, the remote decides), and for the desktop app `setup_command` (runs once in each new copy, for example `"npm ci"`), `dev_command` (the preview runs it, for example `"npm run dev"`), `dev_address` (its page, for example `"http://localhost:3000"`; left out, the first address on this Mac that the command prints) and `copy_files` (files git does not have that a new copy gets, for example `".env"`; none unless you name them) |
+| `repos` | none | By project name: `path`, `test_command` (for example `"npm test"`), `deliver` (`"pr"` or `"branch"`; left out, the remote decides), `setup_command` (runs once in each new copy of a chat, and before Antigravity builds, for example `"npm ci"`), and for the desktop app `dev_command` (the preview runs it, for example `"npm run dev"`), `dev_address` (its page, for example `"http://localhost:3000"`; left out, the first address on this Mac that the command prints) and `copy_files` (files git does not have that a new copy gets, for example `".env"`; none unless you name them) |
 
 Change a setting without opening the file:
 
@@ -557,7 +570,7 @@ Layout:
 - `server/publicPost.ts`: the request to a push service: a POST that only ever connects to a public address.
 - `web/src/`: the React UI. The text behind every info icon is in `components/Explanations.tsx`; `components/Info.tsx` is the icon itself.
 - `web/public/`: what makes the UI installable: the service worker (`sw.js`), the manifest and the icons.
-- `runner/`: the [runner](#runner), TypeScript that Node runs directly, with no dependency of its own. `index.ts` has the commands, `settings.ts` what a change to the settings may touch, `loop.ts` the runner itself, `scheduler.ts` decides what to start, `worktree.ts` and `lock.ts` do the git work, `drivers.ts` starts the CLI and reads its output, `checks.ts` what a finished build must hold, `gate.ts` the same as a check on the agent's call, `chores.ts` and `deliver.ts` what the runner does itself (look again, push, pull request), `review.ts` the review, `guard.ts` what an agent may not run, `auth.ts` the sign-in, `launchd.ts` the LaunchAgent, `status.ts` the file the menu bar app reads.
+- `runner/`: the [runner](#runner), TypeScript that Node runs directly, with no dependency of its own. `index.ts` has the commands, `settings.ts` what a change to the settings may touch, `loop.ts` the runner itself, `scheduler.ts` decides what to start, `worktree.ts` and `lock.ts` do the git work, `drivers.ts` starts the CLI and reads its output, `checks.ts` what a finished build must hold, `gate.ts` the same as a check on the agent's call, `chores.ts` and `deliver.ts` what the runner does itself (look again, push, pull request), `review.ts` the review, `antigravity.ts` and `build.ts` a build by Antigravity, `keep.ts` puts back what such a build must not change, `guard.ts` what an agent may not run, `auth.ts` the sign-in, `launchd.ts` the LaunchAgent, `status.ts` the file the menu bar app reads.
 - `runner/local/`: the runner's socket for the desktop app. `runner/chat/`: chats: the CLI's two-way mode, the copies, undo, keep and discard.
 - `apps/desktop/`: the desktop app, on Electron, with its own `package.json`. `src/main` is what has the owner's rights (the sign-in, files, git, terminals, the preview), `src/shared/bridge.ts` every call the page may make, `src/renderer` the page. It shows the web app's own task pages, from `web/src`. `tests/support/desk.ts` starts an example Plan desk with a stand-in for `claude`.
 - `apps/macos/`: the menu bar app, a Swift package. `Sources/PlanDeskCore` reads the status, edits the config and starts the runner's commands, and holds the settings window's model (what it reads, what it sends and when it asks), and is what the tests cover; `Sources/PlanDesk` is the menu, the settings window and its alerts.
