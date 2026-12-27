@@ -12,7 +12,10 @@ import type { AppState, Starts } from '../src/main/preview.ts';
 import { allowedIn, marksOf, previewing, type At } from '../src/main/previewing.ts';
 import type { Place, PreviewState } from '../src/shared/bridge.ts';
 
-const tick = () => new Promise((r) => setTimeout(r, 5));
+/** Long enough for all that follows from one thing here. In turns: on a busy machine one wait can end before what it is for has begun. */
+const tick = async () => {
+  for (let n = 0; n < 6; n++) await new Promise((r) => setTimeout(r, 5));
+};
 const FAR = 'DATABASE_URL=postgres://u:p@db.example.com/x\n';
 const answer = (command: string, more: Partial<PreviewAnswer> = {}): PreviewAnswer => ({ found: true, summary: `Starts ${command}.`, creates: [], command, address: 'http://localhost:4200', reason: '', ...more });
 const nothing = (reason: string): PreviewAnswer => ({ found: false, summary: '', creates: [], command: '', address: '', reason });
