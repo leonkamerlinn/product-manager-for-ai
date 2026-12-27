@@ -1991,12 +1991,15 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     const text = requireText(summary, 'Summary');
     const g = normalizeGit(git);
     const steps = hasSteps(testSteps) ? normalizeSteps(testSteps) : [];
-    const by = deliveringRun(taskId);
+    // One that is open is answered by another, whoever hands it in: nothing gets past the check. "Me by hand" ends them.
+    const before = handIns.open(taskId);
+    const by = deliveringRun(taskId) ?? (before && { runner_id: null, agent_profile: null, session_id: null });
+    const deliver = before?.deliver ?? (by?.runner_id ? deliveryBy(by.runner_id, projectNameOfTask(taskId)!) : null);
     tx(() => {
       saveGit(taskId, g);
       if (by) {
         const accepted = one<{ id: number }>("SELECT id FROM revisions WHERE task_id = ? AND state = 'accepted' ORDER BY number DESC LIMIT 1", taskId);
-        handIns.create({ taskId, revisionId: accepted?.id ?? 0, builder: by.agent_profile, sessionId: by.session_id, branch: gitOf(taskId)?.branch ?? null, summary: text, steps });
+        handIns.create({ taskId, revisionId: accepted?.id ?? 0, deliver, builder: by.agent_profile, sessionId: by.session_id, branch: gitOf(taskId)?.branch ?? null, summary: text, steps });
       } else inOwnersHands(task, text, steps, true);
     });
     emit(task);
@@ -2004,13 +2007,15 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
   }
 
   /** The run that works on the task now, when its runner delivers what is handed in. Also when that runner has gone quiet meanwhile: the work waits for it. */
-  function deliveringRun(taskId: number): { agent_profile: string | null; session_id: string | null } | null {
+  function deliveringRun(taskId: number): { runner_id: string; agent_profile: string | null; session_id: string | null } | null {
     const row = one<{ runner_id: string; agent_profile: string | null; session_id: string | null }>(
       "SELECT runner_id, agent_profile, session_id FROM task_runtime WHERE task_id = ? AND state = 'running'",
       taskId,
     );
     return row && runnerById(row.runner_id)?.can.includes('deliver') ? row : null;
   }
+
+  const deliveryBy = (runnerId: string, project: string): Delivery | null => runnerById(runnerId)?.projects.find((p) => p.name === project)?.deliver ?? null;
 
   /** The build is finished: the owner tests it. `mayFinish`: it is done at once when they allowed that. */
   function inOwnersHands(task: Task, summary: string, steps: TestStepInput[], mayFinish: boolean): void {
@@ -2078,10 +2083,8 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
 
   /** A checked hand-in goes to GitHub, where the project works with pull requests, or to the owner. */
   function moveOn(task: Task, h: HandIn): void {
-    const project = projectNameOfTask(task.id)!;
-    const deliver = runnerOf(project)?.projects.find((p) => p.name === project)?.deliver;
-    if (deliver === 'pr') handIns.set(h.id, { next: 'deliver' });
-    else giveToOwner(task, h);
+    if (h.deliver === 'pr') handIns.set(h.id, { next: 'deliver' });
+    else giveToOwner(task, h, h.deliver === 'branch' ? {} : { undelivered: `The runner does not serve ${projectNameOfTask(task.id)} any more, so it did not push this.` });
   }
 
   /** The owner's "Try again" on work that could not be delivered. */

@@ -395,7 +395,7 @@ test('the queue answers status and pr_url for the worktrees the runner has', () 
   d.runnerHello(HELLO);
   const done = building(d, 'Finished');
   ran(d, done.id);
-  d.submitForReview(done.id, 'ok', { pr_url: 'https://github.com/o/r/pull/7', undelivered: false });
+  d.submitForReview(done.id, 'ok', { pr_url: 'https://github.com/o/r/pull/7' });
   d.markDone(done.id);
   const open = queued(d, 'Still open');
   d.registerProject('other');

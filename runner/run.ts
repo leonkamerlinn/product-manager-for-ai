@@ -111,11 +111,11 @@ export async function runStep(deps: RunDeps, run: StepRun): Promise<RunOutcome> 
     if (tree.setAside) return { ...outcome, fresh: tree.setAside };
     mkdirSync(dirname(settings), { recursive: true });
     gateBase = await baseRef(repoPath);
-    const gate = { home: deps.home, repo: repoPath, worktree: tree.path, branch: tree.branch, base: gateBase, deliver: item.deliver, marker, test: repo.test_command ?? null };
+    const gate = { home: deps.home, repo: repoPath, worktree: tree.path, branch: tree.branch, base: gateBase, deliver: item.deliver, handsIn: item.hands_in ?? 'agent', marker, test: repo.test_command ?? null };
     const account = deps.config.drivers[run.profile];
     writeFileSync(settings, runSettings({ gate, allowedServers: account ? allowedServersOf(account) : null }));
-    // The agent's git pushes only the task's branch to the task's repository (guard.ts).
-    env = guardEnv({ hooks, branch: tree.branch, origin: await originUrl(repoPath) });
+    // What the agent's git pushes to the task's repository: nothing, where the runner does it (guard.ts).
+    env = guardEnv({ hooks, branch: tree.branch, origin: await originUrl(repoPath), runnerPushes: item.hands_in === 'runner' });
   } catch (e) {
     if (e instanceof WorkGone) return { ...outcome, workGone: e.setAside };
     return { ...outcome, failure: `The task's worktree could not be made: ${(e as Error).message}` };

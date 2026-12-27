@@ -337,6 +337,7 @@ CREATE TABLE IF NOT EXISTS hand_ins (
   revision_id INTEGER NOT NULL,
   next TEXT NOT NULL,
   outcome TEXT,
+  deliver TEXT,
   by_orchestrator INTEGER NOT NULL DEFAULT 0,
   builder TEXT,
   session_id TEXT,

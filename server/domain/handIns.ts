@@ -3,7 +3,7 @@
 // has no record here.
 import type { SQLInputValue } from 'node:sqlite';
 import { DomainError } from './errors.ts';
-import type { HandIn, HandInResult, NextStep, TestStepInput } from './types.ts';
+import type { Delivery, HandIn, HandInResult, NextStep, TestStepInput } from './types.ts';
 
 interface Sql {
   one: <T>(sql: string, ...p: SQLInputValue[]) => T | undefined;
@@ -94,17 +94,18 @@ export function createHandIns({ one, all, run, insert }: Sql, now: () => string)
     return h.next === 'finish' || h.outcome === 'plan_of_orchestrator' || (h.by_orchestrator === 1 && (h.outcome === 'message' || h.outcome === 'again'));
   }
 
-  function create(o: { taskId: number; revisionId: number; builder: string | null; sessionId: string | null; branch: string | null; summary: string; steps: TestStepInput[] }): void {
+  function create(o: { taskId: number; revisionId: number; deliver: Delivery | null; builder: string | null; sessionId: string | null; branch: string | null; summary: string; steps: TestStepInput[] }): void {
     const before = newest(o.taskId);
     const byOrchestrator = isFinishing(o.taskId);
     // One that waited for the runner or the reviewer is replaced; one that was sent back is answered.
     if (before && before.next !== 'over') set(before.id, { next: 'over', ended_at: now(), ...(before.outcome === null && { outcome: 'again' }) });
     insert(
-      `INSERT INTO hand_ins (task_id, number, revision_id, next, by_orchestrator, builder, session_id, branch, summary, test_steps, created_at)
-       VALUES (?, ?, ?, 'verify', ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO hand_ins (task_id, number, revision_id, next, deliver, by_orchestrator, builder, session_id, branch, summary, test_steps, created_at)
+       VALUES (?, ?, ?, 'verify', ?, ?, ?, ?, ?, ?, ?, ?)`,
       o.taskId,
       (before?.number ?? 0) + 1,
       o.revisionId,
+      o.deliver,
       byOrchestrator ? 1 : 0,
       o.builder,
       o.sessionId,

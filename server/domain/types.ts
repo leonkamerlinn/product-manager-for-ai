@@ -58,6 +58,8 @@ export interface HandIn {
   /** The accepted plan it was built from. */
   revision_id: number;
   next: NextStep;
+  /** As the runner delivered the project's work when it was handed in; null when it did not serve the project. */
+  deliver: Delivery | null;
   /** The orchestrator finished it, after the builder could not. */
   by_orchestrator: boolean;
   /** The profile that built it, and its session. */

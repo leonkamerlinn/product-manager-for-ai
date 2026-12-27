@@ -204,3 +204,95 @@ test('a pattern that only looks like the socket is let through', () => {
   ])
     assert.equal(commandVerdict(command), null, command);
 });
+
+// ---------- where the runner pushes ----------
+const runnerPushes = { runnerPushes: true };
+
+test('where the runner pushes, the agent pushes nothing to the task\'s repository', () => {
+  const { repo, remote } = makeRepoWithRemote();
+  const tree = join(tmp('trees'), 'task-7');
+  sh(repo, 'worktree', 'add', '-q', '-b', 'pm/7-fix', tree, 'origin/main');
+  const env = { ...process.env, ...guardEnv({ hooks: ensureGuardHooks(tmp('home')), branch: 'pm/7-fix', origin: remote, runnerPushes: true }) };
+  const git = (...args: string[]) => spawnSync('git', args, { cwd: tree, env, encoding: 'utf8' });
+  commit(tree, 'fix.txt', 'fixed\n');
+  for (const args of [['pm/7-fix'], ['HEAD:main'], ['--force-with-lease', 'pm/7-fix']]) {
+    const refused = git('push', ...args.filter((a) => a.startsWith('--')), 'origin', ...args.filter((a) => !a.startsWith('--')));
+    assert.notEqual(refused.status, 0, args.join(' '));
+    assert.match(refused.stderr, /The runner pushes/, args.join(' '));
+    assert.match(refused.stderr, /submit_for_review/);
+  }
+  const scratch = tmp('scratch') + '/other.git';
+  sh(tmp('cwd'), 'init', '-q', '--bare', scratch);
+  assert.equal(git('push', '-q', scratch, 'HEAD:main').status, 0, "a project's own tests may push to a scratch repository");
+});
+
+test('where the runner pushes, the agent writes nothing to GitHub', () => {
+  for (const c of [
+    'gh pr create --fill',
+    'cd web && gh pr create --title "x" --body "y"',
+    'GH_PROMPT_DISABLED=1 gh pr edit 12 --body x',
+    'gh pr --repo acme/shop close 3',
+    'gh -R acme/shop pr comment 3 --body hi',
+    'gh pr review 3 --approve',
+    'gh pr ready 3',
+    'gh "pr" create --fill',
+    'gh issue create --title x',
+    'gh release create v1',
+    'gh repo delete acme/shop --yes',
+    'gh workflow run deploy.yml',
+    'gh run rerun 12',
+    'gh secret set TOKEN < token.txt',
+    'gh api -X POST repos/acme/shop/issues -f title=x',
+    'gh api repos/acme/shop/issues -f title=x',
+    'gh api --method=DELETE repos/acme/shop/git/refs/heads/x',
+    'gh api graphql -f query="mutation { closeIssue(input: {}) { clientMutationId } }"',
+    'curl -X POST https://api.github.com/repos/a/b/issues -d "{}"',
+    'curl -d "{}" https://api.github.com/repos/a/b/issues',
+    `bash -lc 'gh pr create --fill'`,
+    'if true; then gh pr create --fill; fi',
+    'url=$(gh pr create --fill)',
+    'echo 3 | xargs gh pr close',
+    'gh pr merge 3',
+  ])
+    assert.ok(commandVerdict(c, runnerPushes), c);
+  for (const c of [
+    'gh pr view 12 --json state',
+    'gh pr list --search "create close merge"',
+    'gh pr diff 12',
+    'gh pr checks 12',
+    'gh pr checkout 12',
+    'gh run view 12 --log-failed',
+    'gh run list',
+    'gh issue list',
+    'gh issue view 3 --comments',
+    'gh repo view',
+    'gh repo clone a/b',
+    'gh api repos/o/r/pulls/3/comments',
+    'gh api -X GET search/issues -f q=x',
+    `gh api graphql -f query='query { viewer { login } }'`,
+    'gh auth status',
+    'curl https://api.github.com/repos/a/b',
+    'git commit -m "docs: when to use gh pr create"',
+    `git commit -m "first line
+
+gh pr create is the runner's now"`,
+    'grep -rn "gh pr create" docs',
+    `cat > notes.md <<'EOF'
+gh pr create --fill
+EOF`,
+    'npm test',
+  ])
+    assert.equal(commandVerdict(c, runnerPushes), null, c);
+  assert.match(commandVerdict('gh pr create --fill', runnerPushes)!, /The runner opens the pull request/);
+  assert.equal(commandVerdict('gh pr create --fill'), null, 'elsewhere nothing changes');
+  assert.ok(commandVerdict('PLANDESK_RUNNER_PUSHES= git push'), 'and the setting is not the agent\'s to change');
+});
+
+test('the hook of a run knows from its environment who pushes', () => {
+  const settings = guardEnv({ hooks: '/h', branch: 'b', origin: null, runnerPushes: true });
+  const guard = join(import.meta.dirname, '..', 'runner', 'guard.ts');
+  const ask = (env: Record<string, string>) =>
+    spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', guard, 'command'], { env: { ...process.env, ...env }, input: JSON.stringify({ tool_input: { command: 'gh pr create --fill' } }), encoding: 'utf8' });
+  assert.equal(ask(settings).status, 2);
+  assert.equal(ask(guardEnv({ hooks: '/h', branch: 'b', origin: null })).status, 0);
+});

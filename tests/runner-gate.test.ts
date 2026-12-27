@@ -24,12 +24,13 @@ function world() {
   mkdirSync(join(home, 'worktrees', 'work'), { recursive: true });
   sh(repo, 'worktree', 'add', '-q', '--no-track', '-b', BRANCH, worktree, 'origin/main');
   const head = commit(worktree, 'thing.txt', 'the thing\n');
-  const args: GateArgs = { home, repo, worktree, branch: BRANCH, base: 'origin/main', deliver: 'branch', marker: join(home, 'markers', 'run 1.json'), test: null };
+  const args: GateArgs = { home, repo, worktree, branch: BRANCH, base: 'origin/main', deliver: 'branch', handsIn: 'agent', marker: join(home, 'markers', 'run 1.json'), test: null };
   return { repo, remote, home, worktree, head, args };
 }
 
 const flags = (a: GateArgs & { testTimeout?: number }) => [
   '--home', a.home, '--repo', a.repo, '--worktree', a.worktree, '--branch', a.branch, '--base', a.base, '--deliver', a.deliver, '--marker', a.marker,
+  ...(a.handsIn === 'runner' ? ['--hands-in', 'runner'] : []),
   ...(a.test ? ['--test', a.test] : []),
   ...(a.testTimeout !== undefined ? ['--test-timeout', String(a.testTimeout)] : []),
 ];
@@ -259,4 +260,27 @@ test('the gate hook has the matcher, a timeout and onFailure block', async () =>
   const res = await finish(spawn('sh', ['-c', hook.command], { cwd: w.worktree, stdio: ['pipe', 'ignore', 'pipe'] }), hookInput(w.worktree));
   assert.equal(res.code, 0, res.err);
   assert.equal(marker(args.marker).tests, 'passed');
+});
+
+test('where the runner pushes, an unpushed branch passes, and no refusal speaks of pushing', async () => {
+  const w = world();
+  const args: GateArgs = { ...w.args, deliver: 'pr', handsIn: 'runner' };
+  const ok = await gate(args);
+  assert.equal(ok.code, 0, ok.err);
+  assert.equal(marker(args.marker).head, w.head);
+  assert.equal(marker(args.marker).pr_url, null);
+  assert.equal(sh(w.remote, 'for-each-ref', '--format=%(refname)', 'refs/heads/pm'), '', 'the gate pushed nothing either');
+
+  pushFromElsewhere(w.remote, 'main', 'elsewhere.txt');
+  const behind = await gate(args);
+  assert.equal(behind.code, 2);
+  assert.match(behind.err, /git rebase origin\/main/);
+  assert.doesNotMatch(behind.err, /push/);
+});
+
+test('the hook of a run says who pushes', () => {
+  const w = world();
+  const said = (handsIn: GateArgs['handsIn']) => runSettings({ gate: { ...w.args, handsIn }, allowedServers: null });
+  assert.match(said('runner'), /'--hands-in' 'runner'/);
+  assert.match(said('agent'), /'--hands-in' 'agent'/);
 });

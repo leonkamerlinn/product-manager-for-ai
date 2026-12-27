@@ -1,7 +1,8 @@
-// The guard on a runner agent's pushes and commands. An agent pushes its task's branch to the
-// task's repository and nothing else there, and no command of its merges a pull request: the
-// owner merges. It stops the plain ways, which is what an agent writes by mistake; it is not
-// proof against an agent set on getting around it (Phase 2 takes GitHub write access away).
+// The guard on a runner agent's pushes and commands. Where the runner delivers the work, a task's
+// agent pushes nothing to the task's repository and writes nothing to GitHub. In a chat, and with
+// a Plan desk from before that, an agent pushes its own branch there and nothing else. No command
+// merges a pull request: the owner merges. It stops the plain ways, which is what an agent writes
+// by mistake; it is not proof against an agent set on getting around it.
 //
 // Two hooks carry it, both written by the runner:
 //   - git's `pre-push`, through `core.hooksPath` set in the run's environment only. Every other git
@@ -13,6 +14,7 @@
 import { chmodSync, mkdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { commandsIn } from './shellWords.ts';
 
 const GUARD_PATH = fileURLToPath(import.meta.url);
 const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -63,18 +65,21 @@ export function parsePushRefs(input: string): PushRef[] {
     .map(([localRef, localSha, remoteRef, remoteSha]) => ({ localRef, localSha, remoteRef, remoteSha }));
 }
 
+const RUNNER_PUSHES = "The runner pushes a task's work once it is checked, where the project has it pushed. Commit, and hand it in with submit_for_review.";
+
 /**
  * Why a push is refused; null to let it go on. To the task's own repository only the task's branch
- * goes; another repository on the network is refused; a folder on this Mac (the scratch
+ * goes, and with `runnerPushes` nothing; another repository on the network is refused; a folder on this Mac (the scratch
  * repositories a project's tests make) is not the guard's business.
  */
-export function pushVerdict(o: { branch: string; origin: string | null; remoteUrl: string; refs: PushRef[] }): string | null {
+export function pushVerdict(o: { branch: string; origin: string | null; remoteUrl: string; refs: PushRef[]; runnerPushes?: boolean }): string | null {
   const toOrigin = o.origin !== null && tidyRemote(o.remoteUrl) === tidyRemote(o.origin);
   if (!toOrigin) {
     if (!onNetwork(o.remoteUrl)) return null;
     // Named as tidied: an address may carry a token.
     return `The runner lets an agent push only to the task's own repository, and ${tidyRemote(o.remoteUrl)} is another one. ${HAND_IN}`;
   }
+  if (o.runnerPushes) return RUNNER_PUSHES;
   const own = `refs/heads/${o.branch}`;
   for (const ref of o.refs) {
     const name = ref.remoteRef.replace(/^refs\/heads\//, '');
@@ -89,19 +94,82 @@ export function pushVerdict(o: { branch: string; origin: string | null; remoteUr
 const MERGE = `Merging is the owner's to do: the runner refuses "gh pr merge" and GitHub's merge endpoint. ${HAND_IN}`;
 const SKIPS = `This push would skip the runner's check of what is pushed (--no-verify, or another hooks setting). Push your task's branch with a plain git push. ${HAND_IN}`;
 
-const GUARDED = `The runner's guard settings (PLANDESK_TASK_BRANCH, PLANDESK_TASK_ORIGIN, PLANDESK_HOOKS) are not for an agent to change. ${HAND_IN}`;
+const GUARDED = `The runner's guard settings (PLANDESK_TASK_BRANCH, PLANDESK_TASK_ORIGIN, PLANDESK_HOOKS, PLANDESK_RUNNER_PUSHES) are not for an agent to change. ${HAND_IN}`;
 const ALIAS = `gh's aliases are the owner's: an agent does not set or import them. ${HAND_IN}`;
 const REFS = `Moving a branch through GitHub's API is a push the runner does not check. Push your task's branch with a plain git push. ${HAND_IN}`;
 
 const SOCKET = `The runner's socket (runner.sock) is for the owner's desktop app, not for an agent. ${HAND_IN}`;
 
+const TO_GITHUB = 'The runner opens the pull request and keeps it up to date, once the work is checked. An agent writes nothing to GitHub: say what it should know in submit_for_review.';
+
+/** What gh may still be asked for, by its groups that can also write. A group that is not here only reads, or is an extension. */
+const GH_READS: Record<string, string[]> = {
+  pr: ['list', 'view', 'status', 'diff', 'checks', 'checkout'],
+  issue: ['list', 'view', 'status'],
+  release: ['list', 'view', 'download', 'verify', 'verify-asset'],
+  repo: ['list', 'view', 'clone', 'set-default', 'gitignore', 'license'],
+  workflow: ['list', 'view'],
+  run: ['list', 'view', 'watch', 'download'],
+  secret: ['list'],
+  variable: ['list', 'get'],
+  label: ['list'],
+  cache: ['list'],
+  gist: ['list', 'view', 'clone'],
+  project: ['list', 'view', 'item-list', 'field-list'],
+  ruleset: ['list', 'view', 'check'],
+  codespace: ['list', 'view', 'logs'],
+  'ssh-key': ['list'],
+  'gpg-key': ['list'],
+  auth: ['status'],
+  config: ['get', 'list'],
+};
+const WRITING = /^(?:PATCH|POST|PUT|DELETE)$/i;
+
+/** The method a call names: `-X POST`, `-XPOST`, `--method=POST`; null when it names none. */
+function methodOf(words: string[]): string | null {
+  for (const [n, w] of words.entries()) {
+    const said = /^(?:-[a-zA-Z]*?X|--method|--request)(?:=?(.+))?$/.exec(w);
+    if (said) return said[1] ?? words[n + 1] ?? null;
+  }
+  return null;
+}
+
+/** Does this command change something on GitHub? */
+function writesToGitHub([program, ...rest]: string[]): boolean {
+  const name = program.split('/').pop();
+  if (name === 'curl') {
+    if (!rest.some((w) => /(?:^|[/.@])github\.com\b/i.test(w))) return false;
+    const method = methodOf(rest);
+    if (method) return WRITING.test(method);
+    return rest.some((w) => /^(?:-[sSfLkvgiIjlNnO#]*[dFT]|--(?:data|json|form|upload-file)\b)/.test(w));
+  }
+  if (name !== 'gh' || rest.includes('--help')) return false;
+  // `gh -R owner/name pr --repo … create`: the flags that take a value go with it.
+  const plain: string[] = [];
+  for (let n = 0; n < rest.length && plain.length < 2; n++) {
+    if (/^(?:-R|--repo|--hostname)$/.test(rest[n])) n++;
+    else if (!rest[n].startsWith('-')) plain.push(rest[n]);
+    else if (plain[0] === 'api') break;
+  }
+  const [group, verb] = plain;
+  if (group === 'api') {
+    const query = rest.some((w) => w === 'graphql');
+    if (query) return rest.some((w) => /\bmutation\b/.test(w) || /^(?:-[fF])?query=@/.test(w) || /^--input\b/.test(w));
+    const method = methodOf(rest);
+    if (method) return WRITING.test(method);
+    return rest.some((w) => /^(?:-[fF]|--(?:raw-)?field\b|--input\b)/.test(w));
+  }
+  return !!verb && group in GH_READS && !GH_READS[group].includes(verb);
+}
+
 /**
- * Why a Bash command is refused; null to let it run. A check on the command's text: it stops the
+ * Why a Bash command is refused; null to let it run. `runnerPushes`: the runner delivers this
+ * task's work, so nothing is written to GitHub. A check on the command's text: it stops the
  * plain forms, which is what an agent writes by mistake, not an agent set on getting around it.
  */
-export function commandVerdict(command: string): string | null {
+export function commandVerdict(command: string, o: { runnerPushes?: boolean } = {}): string | null {
   // The guard's own variables only: PLANDESK_HOME and the like are a project's to set (Plan desk's own tests do).
-  if (/\b(?:PLANDESK_TASK_BRANCH|PLANDESK_TASK_ORIGIN|PLANDESK_HOOKS)=|\bunset\b[^;&|\n]*\b(?:PLANDESK_TASK_BRANCH|PLANDESK_TASK_ORIGIN|PLANDESK_HOOKS)\b/.test(command)) return GUARDED;
+  if (/\b(?:PLANDESK_TASK_BRANCH|PLANDESK_TASK_ORIGIN|PLANDESK_HOOKS|PLANDESK_RUNNER_PUSHES)=|\bunset\b[^;&|\n]*\b(?:PLANDESK_TASK_BRANCH|PLANDESK_TASK_ORIGIN|PLANDESK_HOOKS|PLANDESK_RUNNER_PUSHES)\b/.test(command)) return GUARDED;
   // Without the quotes and backslashes the shell drops, and with the patterns it fills in. The name
   // alone is only a word: it takes the runner's folder, or a program that opens a socket. This
   // stops a mistake, as the rest of the guard does; it is no wall around the agent.
@@ -111,7 +179,7 @@ export function commandVerdict(command: string): string | null {
   // Over the whole command: a setting exported in one part is in force for a push in the next.
   const pushes = /\bgit\b[^;&|\n]*\bpush\b/.test(command);
   // Git's setting names ignore letter case, and --config-env sets one from the environment.
-  if (pushes && /--no-ver|\bcore\.hookspath\b|--config-env\b|\bGIT_CONFIG_[A-Z0-9_]*=|\bunset\b[^;&|\n]*\bGIT_CONFIG|--git-dir\b|--work-tree\b/i.test(command)) return SKIPS;
+  if (pushes && /--no-ver|\bcore\.hookspath\b|--config-env\b|\bGIT_CONFIG_[A-Z0-9_]*=|\bunset\b[^;&|\n]*\bGIT_CONFIG|--git-dir\b|--work-tree\b/i.test(command)) return o.runnerPushes ? RUNNER_PUSHES : SKIPS;
   for (const part of command.split(/&&|\|\||[;|\n]/)) {
     // `merge` as gh's subcommand (flags may come between), not the word in a title or a body. Quotes
     // and backslashes go first, as the shell takes them away: gh pr "merge" is gh pr merge.
@@ -123,8 +191,9 @@ export function commandVerdict(command: string): string | null {
     if (!api) continue;
     if (/\/merges?\b|mergePullRequest|enablePullRequestAutoMerge/.test(part)) return MERGE;
     const writes = /(?:-X|--method|--request)\s*=?\s*['"]?(?:PATCH|POST|PUT|DELETE)\b|\s-[fFd]\s|--(?:raw-)?field\b|--data\b|--input\b/i.test(part);
-    if (/\bgit\/refs\b/.test(part) && writes) return REFS;
+    if (/\bgit\/refs\b/.test(part) && writes) return o.runnerPushes ? RUNNER_PUSHES : REFS;
   }
+  if (o.runnerPushes && commandsIn(command).some(writesToGitHub)) return TO_GITHUB;
   return null;
 }
 
@@ -174,7 +243,7 @@ function prePush(): string {
   const guard = [process.execPath, '--disable-warning=ExperimentalWarning', GUARD_PATH, 'pre-push'].map(quote).join(' ');
   // $(cat) drops the last newline; printf puts it back, or "while read" in the next hook skips the last ref.
   return `#!/bin/sh
-# Written by the Plan desk runner: a runner agent pushes only its task's branch to the task's repository.
+# Written by the Plan desk runner: what a runner agent may push to the task's repository.
 input=$(cat)
 if [ -n "$input" ]; then printf '%s\\n' "$input"; fi | ${guard} "$1" "$2" || exit 1
 ${OWN}
@@ -205,7 +274,7 @@ export const startedByAgent = (env: NodeJS.ProcessEnv = process.env): boolean =>
  * What a run's environment adds: git's hooks folder set to the runner's (after any settings the
  * environment already gives this way), and what the hooks need to know.
  */
-export function guardEnv(o: { hooks: string; branch: string; origin: string | null; base?: NodeJS.ProcessEnv }): Record<string, string> {
+export function guardEnv(o: { hooks: string; branch: string; origin: string | null; runnerPushes?: boolean; base?: NodeJS.ProcessEnv }): Record<string, string> {
   const base = o.base ?? process.env;
   const n = Math.max(0, Number.parseInt(base.GIT_CONFIG_COUNT ?? '0', 10) || 0);
   return {
@@ -215,6 +284,7 @@ export function guardEnv(o: { hooks: string; branch: string; origin: string | nu
     PLANDESK_HOOKS: o.hooks,
     PLANDESK_TASK_BRANCH: o.branch,
     PLANDESK_TASK_ORIGIN: o.origin ?? '',
+    ...(o.runnerPushes ? { PLANDESK_RUNNER_PUSHES: '1' } : {}),
   };
 }
 
@@ -227,12 +297,14 @@ async function readInput(): Promise<string> {
 async function main(): Promise<number> {
   const [what, , remoteUrl] = process.argv.slice(2);
   const input = await readInput();
+  const runnerPushes = !!process.env.PLANDESK_RUNNER_PUSHES;
   if (what === 'pre-push') {
     const refused = pushVerdict({
       branch: process.env.PLANDESK_TASK_BRANCH ?? '',
       origin: process.env.PLANDESK_TASK_ORIGIN || null,
       remoteUrl: remoteUrl ?? '',
       refs: parsePushRefs(input),
+      runnerPushes,
     });
     if (refused) process.stderr.write(`${refused}\n`);
     return refused ? 1 : 0;
@@ -244,7 +316,7 @@ async function main(): Promise<number> {
     } catch {
       // not the hook's JSON: nothing to check
     }
-    const refused = commandVerdict(command);
+    const refused = commandVerdict(command, { runnerPushes });
     if (refused) process.stderr.write(`${refused}\n`);
     // Exit code 2 is how a PreToolUse hook refuses a call; its error output is what the agent reads.
     return refused ? 2 : 0;

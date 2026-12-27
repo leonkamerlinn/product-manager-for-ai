@@ -338,6 +338,49 @@ test('the queue says of a task it has a worktree for that its work is still to b
   assert.equal(row().undelivered, false);
 });
 
+test('while a hand-in is open, nobody hands the task in past the check', () => {
+  for (const next of ['verify', 'fix', 'deliver']) {
+    const { d } = setup();
+    const id = building(d);
+    d.setAutoDone(id, true);
+    handIn(d, id, 'First.', []);
+    if (next === 'fix') says(d, id, { result: 'refused', reason: 'x' });
+    if (next === 'deliver') verified(d, id);
+    // No run of a runner is on record as going on: a session in a terminal, or a run that was cut.
+    runs(d, id, { state: 'stopped' });
+    const h = handIn(d, id, 'Past it.', []);
+    assert.equal(status(d, id), 'in_progress', next);
+    assert.equal(h.next, 'verify', next);
+    assert.equal(h.number, 2, next);
+  }
+});
+
+test('how the work is delivered is decided at the hand-in, not when it is checked', () => {
+  const { d } = setup();
+  const id = building(d);
+  d.setAutoDone(id, true);
+  const h = handIn(d, id, 'Done.', []);
+  assert.equal(h.deliver, 'pr');
+  // The runner does not serve the project any more, or says something else of it now.
+  d.runnerHello(helloOf({ projects: [{ name: 'other', deliver: 'branch' }] }));
+  verified(d, id);
+  assert.equal(status(d, id), 'in_progress');
+  assert.equal(d.getTaskDetail(id).hand_ins[0].next, 'deliver');
+});
+
+test('a hand-in of which nobody knows how it is delivered is not taken for delivered', () => {
+  const { d } = setup();
+  const id = building(d);
+  d.setAutoDone(id, true);
+  d.runnerHello(helloOf({ projects: [] }));
+  const h = handIn(d, id, 'Done.', []);
+  assert.equal(h.deliver, null);
+  verified(d, id);
+  const t = d.getTaskDetail(id);
+  assert.equal(t.task.status, 'needs_review', 'not done');
+  assert.match(t.hand_ins[0].undelivered!, /does not serve/);
+});
+
 // ---------- what agents are told ----------
 test('an agent of a runner that delivers is told to commit and hand in, and nothing about pushing it', () => {
   for (const deliver of ['pr', 'branch']) {
