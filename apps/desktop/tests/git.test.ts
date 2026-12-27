@@ -454,7 +454,7 @@ test('a tag or a branch that is called like another changes nothing', async () =
   sh(repo, 'push', '-q', 'origin', 'main:idea');
   sh(repo, 'tag', 'main');
   sh(repo, 'tag', 'idea');
-  sh(repo, 'branch', 'origin/idea');
+  sh(repo, 'branch', 'origin/idea', 'refs/heads/main');
   const { folder, git, look } = own(repo);
   assert.equal((await git.where(folder)).branch, 'main');
   assert.equal((await look())!.trees[0].branch, 'main');
