@@ -20,6 +20,8 @@ export type Route =
 export const to = {
   newChat: (project?: string) => (project ? `#/new/${encodeURIComponent(project)}` : '#/new'),
   chat: (id: number) => `#/c/${id}`,
+  task: (id: number) => `#/t/${id}`,
+  project: (project: string) => `#/p/${encodeURIComponent(project)}`,
   settings: '#/settings',
   newProject: '#/new-project',
   fromGitHub: (project?: string) => (project ? `#/new-project/github/${encodeURIComponent(project)}` : '#/new-project/github'),

@@ -1,20 +1,20 @@
 // The right side: what changed, the files, terminals, and the project's app.
 import { useEffect, useState } from 'react';
-import type { Place } from '../shared/bridge.ts';
+import type { Place, Where } from '../shared/bridge.ts';
 import { AwaySmall, useAway } from './Away.tsx';
+import { BranchBar } from './BranchBar.tsx';
 import { ChangesPane, useChanges } from './Changes.tsx';
 import { code, onPlace } from './code.ts';
-import { attempt, desk, keyOf, runner, soon } from './desk.ts';
+import { attempt, desk, isOwn, keyOf, runner, soon, tell } from './desk.ts';
 import { FilesPane } from './FilesPane.tsx';
 import { Empty, Guarded, Icon } from './parts.tsx';
 import { PreviewPane } from './PreviewPane.tsx';
 import { TerminalPane } from './TerminalPane.tsx';
-import { root, searching, tab, turnTo, wide, type Tab } from './view.ts';
+import { branching, lookAt, root, searching, tab, turnTo, wide, type Tab } from './view.ts';
 
-interface Folder {
+interface Folder extends Where {
   place: Place;
   path: string;
-  branch: string | null;
 }
 
 /** Where the code of the page is. Undefined while it is looked up; null when it is not on this Mac. */
@@ -63,6 +63,17 @@ export function RightPane({ asked, beside, onFolder }: { asked: Place | null; be
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   useEffect(() => root.set(folder?.path ?? null), [folder?.path]);
+  // The worktree that was looked at is gone, and this is the owner's own folder instead.
+  const lost = asked?.tree !== undefined && place && isOwn(place) ? asked : null;
+  useEffect(() => {
+    if (!lost) return;
+    lookAt(lost.project, null);
+    const typed = code.unsavedIn(lost);
+    tell(`The worktree ${lost.tree} is not there any more. This is your own folder.${typed.length ? ` What you typed in ${typed.join(', ')} was not saved.` : ''}`, typed.length > 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [keyOf(lost)]);
+  // Without code there is no list to open, now or later.
+  useEffect(() => void ((away || !asked) && branching.set(false)), [away, asked]);
   return (
     <section id="right" aria-label="Code">
       {place && folder ? (
@@ -142,7 +153,7 @@ function Code({ asked, folder }: { asked: Place; folder: Folder }) {
         )}
         {now === 'files' && (
           <Guarded name="Files">
-            <FilesPane place={place} path={folder.path} branch={folder.branch} changes={changes} visible />
+            <FilesPane place={place} path={folder.path} changes={changes} visible />
           </Guarded>
         )}
         <div className="hold" hidden={now !== 'terminal'}>
@@ -156,6 +167,7 @@ function Code({ asked, folder }: { asked: Place; folder: Folder }) {
           </Guarded>
         </div>
       </div>
+      <BranchBar asked={asked} place={place} where={folder} uncommitted={changes.view?.uncommitted ?? 0} />
     </>
   );
 }

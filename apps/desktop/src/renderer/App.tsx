@@ -17,7 +17,7 @@ import { placeOf, to, useRoute, type Route } from './route.ts';
 import { Settings } from './Settings.tsx';
 import { Sidebar } from './Sidebar.tsx';
 import { RunsPane, TaskPane, WebPane } from './TaskPane.tsx';
-import { drawer, elsewhere, LIST, list, look, quickOpen, root, searching, setList, setShare, share, tab, turnTo, wide } from './view.ts';
+import { branching, drawer, elsewhere, LIST, list, look, looking, quickOpen, root, searching, setList, setShare, share, tab, turnTo, wide } from './view.ts';
 
 /** Pages that take the whole room beside the list. */
 const alone = (route: Route) => ['settings', 'runs', 'new-project'].includes(route.page);
@@ -98,6 +98,7 @@ export function App() {
   const part = share.use();
   const left = list.use();
   const quick = quickOpen.use();
+  const looked = looking.use();
   const [signedIn, setSignedIn] = useState(true);
   /** A new one after each sign-in: everything asks again. */
   const [session, setSession] = useState(0);
@@ -128,7 +129,7 @@ export function App() {
   // A chat can only start in one that is here; the page of a project is there for any.
   const named = 'project' in route && !(route.page === 'new' && view && !known.includes(route.project ?? '')) ? route.project : null;
   const usual = named ?? (last && (!view || known.includes(last)) ? last : (known[0] ?? null));
-  const place = placeOf(route, { chats: view?.chats ?? [], task, project: usual });
+  const place = placeOf(route, { chats: view?.chats ?? [], task, project: usual, looking: looked });
   const project = place?.project ?? null;
   useEffect(() => {
     if (!project) return;
@@ -181,9 +182,12 @@ export function App() {
     }
     if (e.type === 'go') window.location.hash = e.to;
     if (e.type !== 'menu') return;
-    const show = (name: 'changes' | 'files' | 'terminal' | 'preview') => {
+    const showCode = () => {
       if (alone(route)) window.location.hash = to.newChat(usual ?? undefined);
       if (matchMedia('(max-width: 1080px)').matches) wide.set(true);
+    };
+    const show = (name: 'changes' | 'files' | 'terminal' | 'preview') => {
+      showCode();
       turnTo(name);
     };
     switch (e.action) {
@@ -208,6 +212,11 @@ export function App() {
       case 'preview':
         if (e.action === 'files') searching.set(false);
         show(e.action);
+        break;
+      case 'branches':
+        if (!place) break;
+        showCode();
+        branching.set((is) => !is);
         break;
       case 'wide':
         if (!alone(route)) wide.set(!wide.get());

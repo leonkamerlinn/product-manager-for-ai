@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Place, PreviewState } from '../shared/bridge.ts';
 import { give } from './Composer.tsx';
-import { attempt, desk, keyOf, soon, tell, useDesk } from './desk.ts';
+import { attempt, desk, isOwn, keyOf, soon, tell, useDesk } from './desk.ts';
 import { Empty, Icon, over } from './parts.tsx';
 import { Changing, Ended, Found, NoCommand, Notes, Reading, SetUp, Start } from './PreviewSetup.tsx';
 import { to } from './route.ts';
@@ -78,7 +78,7 @@ export function PreviewPane({ place, chat, visible }: { place: Place; chat: numb
         {preview.state === 'off' ? (
           <Empty title="The app is not running">
             <p>
-              It starts in {place.chat !== undefined || place.task !== undefined ? "the agent's copy, so you see its changes" : 'your own folder'}. You can change the command in <a href={to.settings}>Settings</a>.
+              It starts in {place.chat !== undefined || place.task !== undefined ? "the agent's copy, so you see its changes" : isOwn(place) ? 'your own folder' : 'this worktree'}. You can change the command in <a href={to.settings}>Settings</a>.
             </p>
             {preview.said && <p className="note wrong">{preview.said}</p>}
             <Notes now={preview} />

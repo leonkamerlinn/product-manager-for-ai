@@ -212,7 +212,7 @@ export function previewing(o: {
   }
 
   const nameOf = (place: Place, project: string) =>
-    place.project !== project ? `The preview of ${place.project}` : place.chat !== undefined ? 'The preview of another chat' : place.task !== undefined ? `The preview of task #${place.task}` : 'The preview of your own folder';
+    place.project !== project ? `The preview of ${place.project}` : place.chat !== undefined ? 'The preview of another chat' : place.task !== undefined ? `The preview of task #${place.task}` : place.tree !== undefined ? 'The preview of another worktree' : 'The preview of your own folder';
 
   /** Another app of ours that has the port. */
   function ours(key: string, port: number): Session | undefined {
