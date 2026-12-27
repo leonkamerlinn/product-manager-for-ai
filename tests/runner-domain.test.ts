@@ -88,6 +88,7 @@ test('hello registers the runner and its projects; it is connected for 90 second
     max_active_tasks: 2,
     running: 0,
     paused: false,
+    can: [],
     last_seen_at: '2026-12-11T10:00:00.000Z',
     connected: true,
   });
@@ -394,7 +395,7 @@ test('the queue answers status and pr_url for the worktrees the runner has', () 
   d.runnerHello(HELLO);
   const done = building(d, 'Finished');
   ran(d, done.id);
-  d.submitForReview(done.id, 'ok', { pr_url: 'https://github.com/o/r/pull/7' });
+  d.submitForReview(done.id, 'ok', { pr_url: 'https://github.com/o/r/pull/7', undelivered: false });
   d.markDone(done.id);
   const open = queued(d, 'Still open');
   d.registerProject('other');
@@ -402,8 +403,8 @@ test('the queue answers status and pr_url for the worktrees the runner has', () 
 
   assert.deepEqual(d.runnerQueue(RUNNER).tasks, [], 'asked about nothing');
   assert.deepEqual(d.runnerQueue(RUNNER, [done.id, open.id, elsewhere.id, 9999]).tasks, [
-    { id: done.id, status: 'done', pr_url: 'https://github.com/o/r/pull/7' },
-    { id: open.id, status: 'draft', pr_url: null },
+    { id: done.id, status: 'done', pr_url: 'https://github.com/o/r/pull/7', undelivered: false },
+    { id: open.id, status: 'draft', pr_url: null, undelivered: false },
   ], 'only tasks of the projects it serves; a task that is gone is left out');
 });
 
@@ -435,7 +436,7 @@ test("the runner's prompt: project, task, next step, and how to hand in", () => 
 
   assert.equal(
     item.prompt,
-    renderRunnerPrompt({ project: 'demo', taskId: t.id, title: 'Add a multiply function', status: 'draft', nextStep: item.next_step, deliver: 'pr' }),
+    renderRunnerPrompt({ project: 'demo', taskId: t.id, title: 'Add a multiply function', status: 'draft', nextStep: item.next_step, deliver: 'pr', handsIn: 'agent', handIn: null }),
   );
   assert.ok(item.prompt.startsWith('The Plan desk runner started this session to do one step of one task.'), item.prompt);
   assert.ok(item.prompt.includes('Project: demo'));

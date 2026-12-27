@@ -464,6 +464,7 @@ export function createMcpServer(domain: Domain, problems?: Problems): McpServer 
       try {
         const task = domain.submitForReview(task_id, summary, gitOf(git), test_steps);
         if (task.status === 'done') return text(`Task #${task_id} is done: the user allowed you to mark it done when you finished. Next: wait_for_activity.`);
+        if (task.status === 'in_progress') return text(`Task #${task_id} is handed in. The runner takes it from here: it checks the work and passes it on. End your reply now.`);
         return text(`Task #${task_id} is ready for the user's review. Next: wait_for_activity.`);
       } catch (e) {
         return fail(e, 'submit_for_review', { task_id });

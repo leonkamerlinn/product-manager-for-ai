@@ -51,6 +51,9 @@ function item(task_id: number, more: Partial<RunnerItem> = {}): RunnerItem {
     deliver: 'branch',
     git: null,
     waits_for_prs: [],
+    undelivered_waits: [],
+    hands_in: 'runner',
+    hand_in: null,
     prompt: `prompt for ${task_id}`,
     ...more,
   };

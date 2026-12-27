@@ -326,6 +326,36 @@ CREATE TABLE IF NOT EXISTS task_runtime (
   updated_at TEXT NOT NULL
 );
 
+-- A build as an agent of a runner handed it in. next is the step it waits for: verify (the runner
+-- checks it), review, fix (its builder), finish (the orchestrator), deliver (the runner pushes it
+-- and opens the pull request), or over. outcome says what became of it, and the newest ones are
+-- counted: how often in a row it was refused, or sent back.
+CREATE TABLE IF NOT EXISTS hand_ins (
+  id INTEGER PRIMARY KEY,
+  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  number INTEGER NOT NULL,
+  revision_id INTEGER NOT NULL,
+  next TEXT NOT NULL,
+  outcome TEXT,
+  by_orchestrator INTEGER NOT NULL DEFAULT 0,
+  builder TEXT,
+  session_id TEXT,
+  summary TEXT NOT NULL,
+  test_steps TEXT NOT NULL DEFAULT '[]',
+  branch TEXT,
+  commit_sha TEXT,
+  tests TEXT,
+  refusal TEXT,
+  mark TEXT,
+  mark_reason TEXT,
+  rebased INTEGER NOT NULL DEFAULT 0,
+  undelivered TEXT,
+  created_at TEXT NOT NULL,
+  verified_at TEXT,
+  ended_at TEXT
+);
+CREATE INDEX IF NOT EXISTS hand_ins_task ON hand_ins (task_id, id);
+
 -- A refresh token that was exchanged stays usable for a short time, in case the answer was lost on
 -- the way: until the time in until, or until one of the tokens issued in its place is used.
 CREATE TABLE IF NOT EXISTS oauth_refresh_grace (

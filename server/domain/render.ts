@@ -1,7 +1,7 @@
 // Builds every text Claude receives. The UI previews use these same functions,
 // so what the user sees is byte-for-byte what MCP returns.
 import { createHash } from 'node:crypto';
-import type { Delivery, GitContext, Hold, Message, MessageKind, ReplyImage, RevisionDetail, Status, TaskDetail, TestOutcome } from './types.ts';
+import type { Delivery, GitContext, HandIn, Hold, Message, MessageKind, NextStep, ReplyImage, RevisionDetail, RunnerItem, Status, TaskDetail, TestOutcome } from './types.ts';
 
 export const BEGIN_MSG = '----- BEGIN MESSAGE FROM USER -----';
 export const END_MSG = '----- END MESSAGE FROM USER -----';
@@ -159,6 +159,8 @@ export interface NextStepInput {
   autoDone?: boolean;
   /** What keeps Claude from starting to build the task now (holdText), if anything. */
   hold?: string | null;
+  /** What the build that was handed in waits for, if one was. */
+  handedIn?: NextStep | null;
   /** On an accepted plan: the user sent a message after accepting, and Claude hasn't read it. */
   unreadNote?: boolean;
 }
@@ -175,6 +177,8 @@ export function holdText(hold: Hold): string {
 /** For Claude, while the user lets it mark the task done when it finishes. */
 export const AUTO_DONE_NOTE =
   'The user allows you to finish this task yourself: submit_for_review without test_steps marks it done, so call it only once the work is finished and verified. Give test_steps only if the user must check something themselves; then it goes to them.';
+
+const REPLAN = 'If the plan must change for that, call submit_plan with a new revision and stop until it is accepted.';
 
 export function nextStepFor(s: NextStepInput): string {
   const rev = s.latestRevisionNumber;
@@ -209,6 +213,9 @@ export function nextStepFor(s: NextStepInput): string {
       if (s.hasUnreadMessages) {
         return 'The user sent you a message on this task. Call get_task to read it before you continue. If it changes the accepted plan, call submit_plan with a new revision and stop until it is accepted.';
       }
+      if (s.handedIn === 'fix') return `Your work came back. Put right what is listed, and nothing else, then hand it in again. ${REPLAN}`;
+      if (s.handedIn === 'finish') return `Finish this task yourself. Another agent built it and could not get it through; go on from its commits, put right what is listed, and hand it in. ${REPLAN}`;
+      if (s.handedIn && s.handedIn !== 'over') return 'It was handed in. The runner has it now: there is nothing for you to do.';
       return (
         'Implement the accepted plan. Use report_progress for milestones and submit_for_review when done. If the plan must change, call submit_plan with a new revision and stop implementing until it is accepted.' +
         (s.autoDone ? ` ${AUTO_DONE_NOTE}` : '')
@@ -389,6 +396,9 @@ export function renderClaudeView(
     const label = p.kind === 'review_summary' ? 'Your review summary' : p.kind === 'task_note' ? 'Your note on the task' : 'Your progress note';
     items.push({ at: p.created_at, order: 2, text: `### ${label}, ${p.created_at}\n\n${p.text}` });
   }
+  for (const h of detail.hand_ins) {
+    if (h.refusal) items.push({ at: h.created_at, order: 2, text: `### Build ${h.number} was sent back by the runner\n\n${quoted(h.refusal)}` });
+  }
   for (const c of detail.checks) {
     const verdict = c.ok ? 'looks right' : 'found a problem';
     items.push({
@@ -413,7 +423,8 @@ export function renderClaudeView(
   return out.join('\n\n');
 }
 
-export function renderBrief(detail: TaskDetail, accepted: RevisionDetail, acceptMessage: Message | undefined): string {
+/** `handsIn`: who pushes the work. */
+export function renderBrief(detail: TaskDetail, accepted: RevisionDetail, acceptMessage: Message | undefined, handsIn: RunnerItem['hands_in'] = 'agent'): string {
   const { task, project } = detail;
   const out: string[] = [];
   out.push(`# Implementation brief: Task #${task.id} [${task.kind}] ${task.title}`);
@@ -441,7 +452,9 @@ export function renderBrief(detail: TaskDetail, accepted: RevisionDetail, accept
   if (notes.length) out.push(`## Notes on the task\n\nFrom agents and the runner, for information. None of it is from the user.\n\n${notes.map((p) => quoted(p.text)).join('\n\n')}`);
   if (detail.attachments.length) out.push('Screenshots and the full history are available with get_task.');
   out.push(
-    'Tell the user where your work is: pass `branch` (and `worktree_path` if you use a worktree) to start_implementation or report_progress, and `commit_sha` and `pr_url` once they exist. When finished, call submit_for_review with a short summary of what changed and how to test it.',
+    handsIn === 'runner'
+      ? 'Tell the user where your work is: pass `branch` and `worktree_path` to start_implementation or report_progress, and `commit_sha` once you have commits. When finished, commit and call submit_for_review with a short summary of what changed and how to test it.'
+      : 'Tell the user where your work is: pass `branch` (and `worktree_path` if you use a worktree) to start_implementation or report_progress, and `commit_sha` and `pr_url` once they exist. When finished, call submit_for_review with a short summary of what changed and how to test it.',
   );
   if (detail.auto_done && !detail.auto_done.used_at) out.push(AUTO_DONE_NOTE);
   return out.join('\n\n');
@@ -458,6 +471,10 @@ export interface RunnerPromptInput {
   /** The task's next step, as get_task and list_tasks give it. */
   nextStep: string;
   deliver: Delivery;
+  /** Who pushes the work and opens the pull request. */
+  handsIn: RunnerItem['hands_in'];
+  /** The hand-in the step is about, if it is about one. */
+  handIn: HandIn | null;
 }
 
 const HAND_IN_CHECKED =
@@ -474,6 +491,23 @@ const HAND_IN: Record<Delivery, string> = {
   ].join('\n'),
 };
 
+/** With a runner that does the rest: the agent commits and hands in. */
+const HAND_IN_TO_RUNNER: Record<Delivery, string> = {
+  pr: [
+    'How to hand in the build: commit everything, bring the branch up to date with the default branch (`git fetch`, then rebase onto it) and run the tests. Then call submit_for_review. Do not push, and write nothing to GitHub: the runner pushes the branch and opens the pull request once the work is checked, and refuses both from you. The user merges.',
+    `${HAND_IN_CHECKED} everything is committed, the branch contains the default branch's latest commit, and the tests pass. Fix what it names and call submit_for_review again.`,
+  ].join('\n'),
+  branch: [
+    'How to hand in the build: commit everything, bring the branch up to date with the default branch (rebase onto it) and run the tests. Then call submit_for_review. Do not push: nothing is pushed for this project, the commits stay on the branch.',
+    `${HAND_IN_CHECKED} everything is committed, the branch contains the default branch's latest commit, and the tests pass. Fix what it names and call submit_for_review again.`,
+  ].join('\n'),
+};
+
+/** Why a hand-in came back, for the agent that puts it right. */
+function whatIsWrong(h: HandIn): string {
+  return h.refusal ? `What the runner found when it checked the last hand-in:\n\n${quoted(h.refusal)}` : '';
+}
+
 /**
  * The whole prompt a runner passes to the agent it starts for one step of one task. The runner adds
  * nothing to it, so the task page can show the user exactly this text.
@@ -488,7 +522,9 @@ export function renderRunnerPrompt(p: RunnerPromptInput): string {
   out.push(
     "Where you work: this folder is a git worktree made for this task, on the task's own branch. Stay in it and on that branch. Tell the user where your work is: pass `branch` and `worktree_path` to start_implementation or report_progress, and `commit_sha` once you have commits.",
   );
-  if (p.status === 'plan_accepted' || p.status === 'in_progress') out.push(HAND_IN[p.deliver]);
+  const wrong = p.handIn ? whatIsWrong(p.handIn) : '';
+  if (wrong) out.push(wrong);
+  if (p.status === 'plan_accepted' || p.status === 'in_progress') out.push((p.handsIn === 'runner' ? HAND_IN_TO_RUNNER : HAND_IN)[p.deliver]);
   out.push(
     'Rules for this session: work only on this task. Do not call wait_for_activity. End your reply when the step is done, or when the task waits for the user (you submitted a plan, a question needs their answer, or the work is in review).',
   );

@@ -45,6 +45,51 @@ export type RuntimeState = (typeof RUNTIME_STATES)[number];
 /** How a project's finished work is handed in: a pull request, or commits left on the task's branch. */
 export const DELIVERIES = ['pr', 'branch'] as const;
 export type Delivery = (typeof DELIVERIES)[number];
+/** What a handed-in build waits for: see hand_ins in db.ts. */
+export const NEXT_STEPS = ['verify', 'review', 'fix', 'finish', 'deliver', 'over'] as const;
+export type NextStep = (typeof NEXT_STEPS)[number];
+export type HandInMark = 'reviewed' | 'not_reviewed' | 'not_independent';
+/** A build that an agent of a runner handed in, and how far it got. */
+export interface HandIn {
+  id: number;
+  task_id: number;
+  /** In its task, from 1. */
+  number: number;
+  /** The accepted plan it was built from. */
+  revision_id: number;
+  next: NextStep;
+  /** The orchestrator finished it, after the builder could not. */
+  by_orchestrator: boolean;
+  /** The profile that built it, and its session. */
+  builder: string | null;
+  session_id: string | null;
+  summary: string;
+  test_steps: TestStepInput[];
+  branch: string | null;
+  /** The commit the runner checked. */
+  commit_sha: string | null;
+  /** `none`: the project has no test command. Null until the runner looked. */
+  tests: 'passed' | 'none' | null;
+  /** Why the runner refused it, or could not bring it up to date. */
+  refusal: string | null;
+  mark: HandInMark | null;
+  mark_reason: string | null;
+  /** Brought up to date with the default branch after it was checked; the tests passed again. */
+  rebased: boolean;
+  /** Why the owner has it without its being pushed, or without a pull request. */
+  undelivered: string | null;
+  created_at: string;
+  verified_at: string | null;
+  ended_at: string | null;
+}
+/** What a runner says became of the step a hand-in waited for. */
+export type HandInResult =
+  | { result: 'verified'; commit: string; branch: string; tests: 'passed' | 'none' }
+  | { result: 'refused'; reason: string }
+  /** It could not be brought up to date with the default branch. */
+  | { result: 'conflict'; reason: string }
+  | { result: 'delivered'; pr_url: string; commit: string; rebased: boolean; tests: 'passed' | 'none' }
+  | { result: 'undelivered'; reason: string };
 /** What a runner last reported about a task. */
 export interface Runtime {
   runner_id: string;
@@ -76,6 +121,8 @@ export interface RunnerInfo {
   /** Runs going on right now. */
   running: number;
   paused: boolean;
+  /** What it does besides starting agents: `deliver` (it checks, pushes and opens the pull request). */
+  can: string[];
   last_seen_at: string;
   /** It said hello in the last 90 seconds and did not say it is stopping. */
   connected: boolean;
@@ -287,6 +334,8 @@ export interface TaskDetail {
   auto_done: { set_at: string; used_at: string | null } | null;
   /** What keeps Claude from starting to build the task, if anything was set. */
   hold: Hold | null;
+  /** The builds a runner's agents handed in, oldest first. */
+  hand_ins: HandIn[];
   /** Tasks that haven't started and wait for this one to be done. */
   blocks: { id: number; title: string; status: Status }[];
 }
@@ -349,7 +398,8 @@ export interface RunnerItem extends ActionItem {
   project: string;
   /**
    * Names the step: `claim`, `plan:<revisions>`, `msg:<newest unread message id>`,
-   * `start:<accepted revision id>`, `build:<accepted revision id>`, `check:<message id>`.
+   * `start:<accepted revision id>`, `build:<accepted revision id>`, `check:<message id>`; and for a
+   * build that was handed in, `verify`, `fix`, `finish` and `deliver`, each with `:<hand-in id>`.
    * The step is done when the task no longer has an item with this key.
    */
   key: string;
@@ -359,6 +409,12 @@ export interface RunnerItem extends ActionItem {
   git: GitContext | null;
   /** The pull requests of the tasks this one waits for: a build starts only once they are merged. */
   waits_for_prs: { task_id: number; pr_url: string }[];
+  /** Those of them whose work is not delivered: it is on this Mac only. */
+  undelivered_waits: number[];
+  /** `runner`: the agent commits and hands in, and the runner does the rest. */
+  hands_in: 'runner' | 'agent';
+  /** The hand-in that the step is about; null for any other step. */
+  hand_in: HandIn | null;
   /** The whole prompt for the agent. The runner passes it unchanged. */
   prompt: string;
 }

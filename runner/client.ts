@@ -1,8 +1,8 @@
-// The runner's six calls to Plan desk. In local mode there is no token; in hosted mode `token`
+// The runner's calls to Plan desk. In local mode there is no token; in hosted mode `token`
 // gives the one to send (and renews it when needed).
-import type { Delivery, RunnerInfo, RunnerItem, Runtime, RuntimeState, Status } from '../server/domain/types.ts';
+import type { Delivery, HandIn, HandInResult, RunnerInfo, RunnerItem, Runtime, RuntimeState, Status } from '../server/domain/types.ts';
 
-export type { Delivery, RunnerInfo, RunnerItem, Runtime, RuntimeState };
+export type { Delivery, HandIn, HandInResult, RunnerInfo, RunnerItem, Runtime, RuntimeState };
 
 /** Plan desk answered, and refused. `message` is what it said. */
 export class ServerError extends Error {
@@ -25,6 +25,8 @@ export interface HelloBody {
   max_active_tasks: number;
   running: number;
   paused: boolean;
+  /** `deliver`: it checks what is handed in, pushes it and opens the pull request. An older Plan desk takes no notice. */
+  can?: string[];
   /** The runner is going away on purpose: it counts as not connected at once. */
   stopping?: boolean;
   /** The runner's process has just started: what Plan desk still has as running under its id is not. */
@@ -53,7 +55,7 @@ export interface ProblemBody {
 export interface Queue {
   items: RunnerItem[];
   /** Where the tasks the runner has worktrees for stand. */
-  tasks: { id: number; status: Status; pr_url: string | null }[];
+  tasks: { id: number; status: Status; pr_url: string | null; undelivered?: boolean }[];
 }
 
 export interface RunnerClient {
@@ -64,6 +66,8 @@ export interface RunnerClient {
   queue(runnerId: string, have: number[]): Promise<Queue>;
   hello(body: HelloBody): Promise<RunnerInfo>;
   setRuntime(taskId: number, body: RuntimeBody): Promise<Runtime>;
+  /** What became of a build that was handed in. */
+  handInResult(taskId: number, handInId: number, body: HandInResult & { runner_id: string }): Promise<HandIn>;
   /** On the task's page, and in what its next agent reads. */
   addNote(taskId: number, text: string): Promise<void>;
   reportProblem(body: ProblemBody): Promise<void>;
@@ -125,6 +129,7 @@ export function createClient(opts: { server: string; token?: () => Promise<strin
     queue: (runnerId, have) => call<Queue>('GET', `/runner/queue?runner=${encodeURIComponent(runnerId)}${have.length ? `&have=${have.join(',')}` : ''}`),
     hello: async (body) => (await call<{ runner: RunnerInfo }>('PUT', '/runner/hello', body)).runner,
     setRuntime: async (taskId, body) => (await call<{ runtime: Runtime }>('PUT', `/runner/tasks/${taskId}/runtime`, body)).runtime,
+    handInResult: async (taskId, handInId, body) => (await call<{ hand_in: HandIn }>('POST', `/runner/tasks/${taskId}/hand-ins/${handInId}`, body)).hand_in,
     addNote: async (taskId, text) => {
       await call<unknown>('POST', `/runner/tasks/${taskId}/notes`, { text });
     },

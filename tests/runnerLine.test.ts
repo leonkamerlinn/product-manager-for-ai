@@ -15,6 +15,7 @@ const runner = (more: Partial<RunnerInfo> = {}): RunnerInfo => ({
   max_active_tasks: 2,
   running: 1,
   paused: false,
+  can: ['deliver'],
   last_seen_at: minAgo(0),
   connected: true,
   ...more,

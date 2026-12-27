@@ -43,6 +43,11 @@ export function runnerRouter(domain: Domain, problems: Problems): Router {
     res.json({ runtime: domain.setRuntime(id(req), req.body) });
   });
 
+  /** What became of a build that an agent of the runner handed in. 409: it no longer waits for that. */
+  r.post('/tasks/:id/hand-ins/:handIn', (req, res) => {
+    res.json({ hand_in: domain.handInResult(id(req), Number(req.params.handIn), req.body) });
+  });
+
   /** What the owner and the task's next agent must know: where the files of an old copy are. */
   r.post('/tasks/:id/notes', (req, res) => {
     res.status(201).json({ note: domain.claudeAddNote(id(req), req.body?.text) });
