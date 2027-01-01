@@ -2,7 +2,7 @@
 import { nameOf } from '../../../../web/src/builders.ts';
 import type { FeedEntry } from '../shared/bridge.ts';
 import { stepWords } from '../shared/steps.ts';
-import type { Suggested } from './suggested.ts';
+import type { ClosedTask } from './closed.ts';
 
 export type StepIcon = 'thought' | 'read' | 'find' | 'run' | 'edit' | 'web' | 'ask' | 'tool';
 
@@ -31,13 +31,20 @@ export type Block =
   | { kind: 'text'; key: number; text: string }
   | { kind: 'steps'; key: number; steps: Step[] }
   | { kind: 'note'; key: number; text: string; wrong: boolean; /** What an undo itself can be undone to. */ n: number | null; /** What the owner can run, after the text. */ command?: string }
-  /** Tasks that look done. `marked`: those the owner marked done since. Only the newest card can be pressed. */
-  | { kind: 'suggest'; key: number; tasks: Suggested[]; marked: number[]; newest: boolean };
+  /** What the agent closed. `reopened`: those the owner took back since. */
+  | { kind: 'closed'; key: number; tasks: ClosedTask[]; reopened: number[] };
 
 const text = (v: unknown) => (typeof v === 'string' ? v : '');
 const number = (v: unknown) => (typeof v === 'number' ? v : undefined);
 const numbers = (v: unknown) => (Array.isArray(v) ? v.filter((n): n is number => typeof n === 'number') : []);
-const suggested = (v: unknown) => (Array.isArray(v) ? (v as Partial<Suggested>[]).flatMap((t) => (typeof t?.id === 'number' ? [{ id: t.id, why: text(t.why) }] : [])) : []);
+const closed = (v: unknown): ClosedTask[] =>
+  Array.isArray(v)
+    ? (v as Partial<ClosedTask>[]).flatMap((t) =>
+        typeof t?.id === 'number'
+          ? [{ id: t.id, title: text(t.title), project: text(t.project), why: text(t.why), status: t.status === 'done' || t.status === 'closed' ? t.status : null, refused: text(t.refused) || null, waiting: numbers(t.waiting) }]
+          : [],
+      )
+    : [];
 
 /** What a step is called while it goes on, when it is done, and when it was cut short. */
 type Words = [doing: string, done: string, begun: string];
@@ -60,6 +67,8 @@ const EDIT = of('edit', 'Editing', 'Edited');
 const SILENT: Record<string, Words> = {
   TodoWrite: of('update its list of steps', 'Updating its list of steps', 'Updated its list of steps'),
   AskUserQuestion: ['Asking you', 'Asked you', 'Asked you'],
+  // The card after it says which.
+  'mcp__plandesk-chat__close_tasks': of('close tasks', 'Closing tasks', 'Closed tasks'),
   ToolSearch: of('look for a tool', 'Looking for a tool', 'Looked for a tool'),
 };
 
@@ -148,16 +157,14 @@ export function blocksOf(feed: FeedEntry[], root: string | null): Block[] {
       }
       case 'note': {
         const [said, command] = [text(data.text), text(data.command)];
-        for (const card of blocks) if (card.kind === 'suggest') card.marked.push(...numbers(data.done));
+        for (const card of blocks) if (card.kind === 'closed') card.reopened.push(...numbers(data.reopened));
         if (command && said.endsWith(command)) blocks.push({ kind: 'note', key, text: said.slice(0, -command.length).trim(), wrong: false, n: null, command });
         else note(key, said, false, number(data.n) ?? null);
         break;
       }
-      case 'suggest': {
-        const tasks = suggested(data.tasks);
-        if (!tasks.length) break;
-        for (const card of blocks) if (card.kind === 'suggest') card.newest = false;
-        blocks.push({ kind: 'suggest', key, tasks, marked: [], newest: true });
+      case 'closed': {
+        const tasks = closed(data.tasks);
+        if (tasks.length) blocks.push({ kind: 'closed', key, tasks, reopened: [] });
         break;
       }
       case 'turn':

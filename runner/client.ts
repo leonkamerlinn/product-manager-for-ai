@@ -1,6 +1,6 @@
 // The runner's calls to Plan desk. In local mode there is no token; in hosted mode `token`
 // gives the one to send (and renews it when needed).
-import type { Delivery, HandIn, HandInResult, Reviewer, RunnerInfo, RunnerItem, Runtime, RuntimeState, Status, TestStepInput } from '../server/domain/types.ts';
+import type { ClosedTask, Delivery, HandIn, HandInResult, Reviewer, RunnerInfo, RunnerItem, Runtime, RuntimeState, Status, TestStepInput, ToClose } from '../server/domain/types.ts';
 
 export type { Delivery, HandIn, HandInResult, RunnerInfo, RunnerItem, Runtime, RuntimeState };
 
@@ -85,6 +85,8 @@ export interface RunnerClient {
   built(taskId: number, body: Built & { runner_id: string; key: string; session_id: string | null }): Promise<HandIn>;
   /** On the task's page, and in what its next agent reads. */
   addNote(taskId: number, text: string): Promise<void>;
+  /** The owner asked for it in a chat. */
+  closeTasks(tasks: ToClose[]): Promise<ClosedTask[]>;
   reportProblem(body: ProblemBody): Promise<void>;
 }
 
@@ -155,6 +157,7 @@ export function createClient(opts: { server: string; token?: () => Promise<strin
     addNote: async (taskId, text) => {
       await call<unknown>('POST', `/runner/tasks/${taskId}/notes`, { text });
     },
+    closeTasks: async (tasks) => (await call<{ tasks: ClosedTask[] }>('POST', '/runner/close-tasks', { tasks })).tasks,
     reportProblem: async (body) => {
       await call<null>('POST', '/runner/problems', body);
     },

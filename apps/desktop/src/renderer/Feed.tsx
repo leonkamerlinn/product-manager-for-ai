@@ -6,7 +6,7 @@ import { attempt, desk, onDesk } from './desk.ts';
 import { blocksOf, type Block, type Step } from './feed.ts';
 import { colour } from './monaco.ts';
 import { Icon, Pencil } from './parts.tsx';
-import { SuggestCard } from './SuggestCard.tsx';
+import { ClosedCard } from './ClosedCard.tsx';
 
 /** The feed of a chat with what comes in added to it. */
 export interface FeedActions {
@@ -122,8 +122,8 @@ const BlockView = memo(function BlockView({ block, live, actions }: { block: Blo
           {undo(block.n, 'Undo this')}
         </div>
       );
-    case 'suggest':
-      return actions.chat ? <SuggestCard chat={actions.chat} card={block.key} tasks={block.tasks} marked={block.marked} newest={block.newest} /> : null;
+    case 'closed':
+      return actions.chat ? <ClosedCard chat={actions.chat} tasks={block.tasks} reopened={block.reopened} /> : null;
   }
 });
 

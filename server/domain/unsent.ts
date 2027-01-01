@@ -1,6 +1,6 @@
 // What the owner wrote on a task and never sent: Claude never sees it once the task is done, so
-// marking it done asks first (the task's page), or leaves it unticked (the card in a chat).
-import type { TaskDetail } from '../../server/domain/types.ts';
+// marking it done asks first (the task's page), and an agent in a chat leaves such a task alone.
+import type { TaskDetail } from './types.ts';
 
 /** How much there is, and that in words; null when there is nothing. */
 export function unsentOf(d: Pick<TaskDetail, 'task' | 'tests' | 'comments' | 'reply_images'>): { count: number; words: string } | null {

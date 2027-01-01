@@ -1,7 +1,7 @@
 // What the owner wrote on a task and never sent: Claude does not see it once the task is done.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { unsentOf } from '../web/src/unsent.ts';
+import { unsentOf } from '../server/domain/unsent.ts';
 
 type Detail = Parameters<typeof unsentOf>[0];
 const step = (id: number, round: number, result: { outcome: string | null; note: string } | null, sent: number | null = null) => ({ id, round, sent_message_id: sent, result }) as unknown as Detail['tests'][number];

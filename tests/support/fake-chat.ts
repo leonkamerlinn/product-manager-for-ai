@@ -4,7 +4,7 @@
 //   say <text> | write <file> <text> | remove <file> | run <command> (asks first) | choose | hang
 //   both <command> | <command> (asks for the two at once)
 //   recall (says every message of the session) | limit | auth | die
-//   suggest <id> <why> (names a task that looks done; more of them after a |)
+//   close <id> done|drop <why> (with the chat's own tool, as it was given; more of them after a |)
 // FAKE_CHAT is a JSON object: `dir` (its sessions and a line for each start), `mute` (answers no
 // initialize), `deaf` (takes no notice of an interrupt), `resetsAt`, `old` (knows no mcp_status),
 // `lingers` (ends that many milliseconds after it is told to).
@@ -15,6 +15,8 @@ import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const args = process.argv.slice(2);
 if (args[0] === '--version') {
@@ -143,10 +145,15 @@ async function turn(message: Message): Promise<void> {
       if (said === 'stopped') break;
       answer(id, 'Answered.');
       text(`You chose ${(said.updatedInput?.answers as Record<string, string>)?.['Tea or coffee?']}`);
-    } else if (word === 'suggest') {
-      const tasks = rest.split(' | ').map((t) => ({ id: Number(t.split(' ')[0]), why: t.split(' ').slice(1).join(' ') }));
-      assistant([{ type: 'tool_use', id, name: 'mcp__plandesk-chat__suggest_done', input: { tasks } }]);
-      answer(id, 'The owner sees the card now.');
+    } else if (word === 'close') {
+      const tasks = rest.split(' | ').map((t) => t.split(' ')).map(([n, how, ...why]) => ({ id: Number(n), finished: how === 'done', why: why.join(' ') }));
+      assistant([{ type: 'tool_use', id, name: 'mcp__plandesk-chat__close_tasks', input: { tasks } }]);
+      const { command, args } = JSON.parse(flag('--mcp-config')!).mcpServers['plandesk-chat'];
+      const client = new Client({ name: 'fake', version: '1' });
+      await client.connect(new StdioClientTransport({ command, args }));
+      const said = (await client.callTool({ name: 'close_tasks', arguments: { tasks } })) as { isError?: boolean; content: { text: string }[] };
+      await client.close();
+      answer(id, said.content[0].text, said.isError === true);
     } else if (word === 'hang') {
       // Works until it is stopped, or until another message corrects it.
       while (!over && !queue.length) await Promise.race([stopped, new Promise((r) => setTimeout(r, 10))]);

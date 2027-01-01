@@ -2,13 +2,15 @@
 // the Mac user it belongs to can open the socket, and no web page can reach one.
 //
 // Agents run as the same user. So nothing here accepts a plan, pushes, opens a pull request or
-// merges: those are buttons of the app, which do not come through here.
+// merges: those are buttons of the app, which do not come through here. Tasks are closed only while
+// the agent of a chat is at work, and the owner can undo it.
 import { chmodSync, mkdirSync, rmSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { ChatEvent, Chats } from '../chat/chats.ts';
+import { closeInput } from '../chat/close.ts';
 import { configPath, loadConfig, saveConfig } from '../config.ts';
 import type { Runner } from '../loop.ts';
 import { change, shownSettings } from '../settings.ts';
@@ -43,7 +45,8 @@ const shapes = {
   undo: z.object({ n: z.number().int() }),
   keep: z.object({ paths, message: z.string().nullable().default(null) }),
   discard: z.object({ paths }),
-  done: z.object({ tasks: z.array(z.number().int().positive()).min(1) }),
+  close: z.object(closeInput),
+  reopened: z.object({ tasks: z.array(z.number().int().positive()).min(1) }),
 };
 
 async function bodyOf(req: IncomingMessage): Promise<unknown> {
@@ -165,9 +168,12 @@ export async function startLocalApi(o: {
       case 'discard':
         await chats.discard(chat, (await read(shapes.discard)).paths);
         return json(there());
-      // The app marked them done, with the owner's sign-in. Here it is only written down.
-      case 'done':
-        chats.markedDone(chat, (await read(shapes.done)).tasks);
+      // The chat's own tool, for its agent.
+      case 'close-tasks':
+        return json({ tasks: await chats.closeTasks(chat, (await read(shapes.close)).tasks) });
+      // The app reopened them, with the owner's sign-in. Here it is only written down.
+      case 'reopened':
+        chats.reopened(chat, (await read(shapes.reopened)).tasks);
         return json(there());
       case 'close':
         await chats.close(chat);

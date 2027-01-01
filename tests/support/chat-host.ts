@@ -3,6 +3,6 @@
 import { createChats } from '../../runner/chat/chats.ts';
 
 const o = JSON.parse(process.argv[2]);
-const chats = createChats({ home: o.home, config: () => o.config, limits: { until: () => 0, note: () => {} }, onEvent: () => {}, env: o.env });
+const chats = createChats({ home: o.home, config: () => o.config, limits: { until: () => 0, note: () => {} }, closeTasks: async () => [], socket: `${o.home}/runner.sock`, onEvent: () => {}, env: o.env });
 chats.create({ project: 'alpha', text: o.text });
 setInterval(() => {}, 1000);

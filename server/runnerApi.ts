@@ -1,6 +1,6 @@
 // What a runner calls: a program on the user's machine that starts agents for tasks. It reads its
-// work and reports how each run is going. It cannot answer questions, accept plans or mark tasks
-// done: those stay with the user (the UI) and with the agent (MCP).
+// work and reports how each run is going, and closes the tasks that the user asks for in a chat. It
+// cannot answer questions or accept plans: those stay with the user (the UI).
 import { Router } from 'express';
 import { DomainError, type Domain } from './domain/tasks.ts';
 import { errorHandler, id } from './api.ts';
@@ -68,6 +68,11 @@ export function runnerRouter(domain: Domain, problems: Problems): Router {
   /** What the owner and the task's next agent must know: where the files of an old copy are. */
   r.post('/tasks/:id/notes', (req, res) => {
     res.status(201).json({ note: domain.claudeAddNote(id(req), req.body?.text) });
+  });
+
+  /** The user asked an agent in a chat to close these. What became of each. */
+  r.post('/close-tasks', (req, res) => {
+    res.json({ tasks: domain.closeAsked(req.body?.tasks) });
   });
 
   r.post('/problems', (req, res) => {

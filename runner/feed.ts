@@ -2,11 +2,10 @@
 // agent thought (Claude Code's summaries), said, and each tool call with its whole answer. Each text
 // is bounded (ENTRY_MAX) so one runaway output cannot fill the disk; what a secret file holds is
 // never written. Nothing here leaves the Mac.
-import { suggestionOf } from './chat/suggest.ts';
 import { mentionsSecretFile, namesSecretFile } from './secretFiles.ts';
 
 /** The last five are a chat's: the owner's message, their answer to a question, what Plan desk says, a turn's end, and tasks the agent thinks are done. */
-export type FeedKind = 'run' | 'thinking' | 'text' | 'tool' | 'edit' | 'result' | 'gate' | 'you' | 'ask' | 'note' | 'turn' | 'suggest';
+export type FeedKind = 'run' | 'thinking' | 'text' | 'tool' | 'edit' | 'result' | 'gate' | 'you' | 'ask' | 'note' | 'turn' | 'closed';
 
 /** One line of a feed file. `seq` counts from 1 within a run. */
 export interface FeedEntry {
@@ -122,11 +121,6 @@ export function entriesOf(event: Record<string, unknown>, state: FeedState): Ent
         const name = str(block.name);
         const input = (typeof block.input === 'object' && block.input !== null ? block.input : {}) as Record<string, unknown>;
         state.tools.set(id, name);
-        const suggested = suggestionOf(name, input);
-        if (suggested) {
-          out.push({ kind: 'suggest', data: { id, tasks: suggested } });
-          continue;
-        }
         const { summary, secret } = shownSummary(name, input);
         if (secret) (state.secret ??= new Set()).add(id);
         out.push(EDITS.has(name) ? editOf(id, name, input) : { kind: 'tool', data: bounded({ id, name }, 'summary', summary) });

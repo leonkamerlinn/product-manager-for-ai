@@ -181,7 +181,7 @@ async function run(): Promise<number> {
     let api: LocalApi | null = null;
     const desks = createDesks({ home, config: () => runner.config(), onChange: () => api?.publish({ type: 'state' }), log });
     const runner = createRunner({ home, config: serving, client, runnerId: runnerId(home), host: host(), version: version(), log, onServerChange: changed, desks, onStatus: () => api?.publish({ type: 'state' }) });
-    const chats = createChats({ home, config: runner.config, limits: runner.limits, desks, onEvent: (e) => api?.publish(e), log });
+    const chats = createChats({ home, config: runner.config, limits: runner.limits, desks, closeTasks: client.closeTasks, socket: socketPath(home), onEvent: (e) => api?.publish(e), log });
     await chats.start().catch((e: Error) => log(`The chats could not be taken up again: ${e.message}`));
     // The tasks run without it too.
     api = await startLocalApi({ home, runner, chats, log }).catch((e: Error) => {

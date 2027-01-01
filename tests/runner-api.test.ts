@@ -155,6 +155,15 @@ describe('local mode', () => {
     assert.equal((await api('POST', '/runner/tasks/99999/notes', { text: 'x' })).status, 404);
   });
 
+  test('a runner closes the tasks that the owner asked for in a chat', async () => {
+    const t = await newTask('alpha', 'An old idea');
+    const said = await api('POST', '/runner/close-tasks', { tasks: [{ id: t.id, finished: false, why: 'It is gone.' }, { id: 99999, finished: true, why: 'x' }] });
+    assert.equal(said.status, 200, JSON.stringify(said.data));
+    assert.deepEqual(said.data.tasks.map((x: any) => [x.id, x.status, !!x.refused]), [[t.id, 'closed', false], [99999, null, true]]);
+    assert.equal((await api('GET', `/api/tasks/${t.id}`)).data.task.status, 'closed');
+    assert.equal((await api('POST', '/runner/close-tasks', {})).status, 400);
+  });
+
   test('a runner problem is recorded with source runner and limited per minute', async () => {
     const sent = await api('POST', '/runner/problems', {
       level: 'error',
@@ -431,7 +440,7 @@ describe('public mode', () => {
     const asRunner = (await consent(clientId, challenge, 'runner')).html;
     assert.match(
       asRunner,
-      /Plan desk runner \(mac-mini\)<\/strong> wants to run agents for your tasks\. It can read the work queue and report run status\. It cannot answer questions, accept plans or mark tasks done\./,
+      /Plan desk runner \(mac-mini\)<\/strong> wants to run agents for your tasks\. It can read the work queue, report run status, and close tasks when you ask for that in a chat\. It cannot answer questions or accept plans\./,
     );
     assert.doesNotMatch(asRunner, /wants to read and plan your tasks/);
     const asSession = (await consent(clientId, challenge)).html;
