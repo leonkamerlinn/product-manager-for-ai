@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "apps/desktop/src/renderer/styles.css"
+        ],
+        "createdAt": "2027-01-01T18:51:10.886Z",
+        "reason": "Claude: line 159 is .words blockquote, a neutral rule beside quoted text in an agent's answer, not a card accent"
+      }
+    ]
+  }
+}
