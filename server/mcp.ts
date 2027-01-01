@@ -553,17 +553,18 @@ export function createMcpServer(domain: Domain, problems?: Problems): McpServer 
  * What a JSON-RPC request asks for: the tool name for tools/call, else the method. Most tools name
  * the project; register_project calls it `name`; the rest carry only a task id.
  */
-function callOf(body: unknown): { what: string; project: string | null; taskId: number | null } {
+function callOf(body: unknown): { tool: boolean; what: string; project: string | null; taskId: number | null } {
   const msg = (Array.isArray(body) ? body[0] : body) as
     | { method?: unknown; params?: { name?: unknown; arguments?: { project?: unknown; name?: unknown; task_id?: unknown } } }
     | undefined;
   const method = typeof msg?.method === 'string' ? msg.method : 'request';
-  if (method !== 'tools/call') return { what: method, project: null, taskId: null };
+  if (method !== 'tools/call') return { tool: false, what: method, project: null, taskId: null };
   const name = typeof msg?.params?.name === 'string' ? msg.params.name : 'tools/call';
   const args = msg?.params?.arguments;
   const project = name === 'register_project' ? args?.name : args?.project;
   const taskId = args?.task_id;
   return {
+    tool: true,
     what: name,
     project: typeof project === 'string' ? project : null,
     taskId: typeof taskId === 'number' && Number.isInteger(taskId) ? taskId : null,
@@ -585,7 +586,8 @@ function projectOf(call: { project: string | null; taskId: number | null }, doma
 export function mcpHandler(domain: Domain, problems?: Problems) {
   return async (req: Request, res: Response) => {
     const call = callOf(req.body);
-    problems?.noteClaudeCall(call.what, projectOf(call, domain));
+    // Connecting is none: the runner has each account do that every few minutes, to see whether it can.
+    if (call.tool) problems?.noteClaudeCall(call.what, projectOf(call, domain));
     try {
       const server = createMcpServer(domain, problems);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
