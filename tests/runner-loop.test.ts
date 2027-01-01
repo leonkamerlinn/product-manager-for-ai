@@ -67,6 +67,13 @@ test('a queued draft is planned with no session open', async (t) => {
   ]);
 });
 
+test('the status says of an account whether it reaches Plan desk, once that is known', async (t) => {
+  const w = await world(t);
+  const runner = w.make({ desks: { of: (name) => (name === 'claude' ? 'signed-out' : undefined) } });
+  await runner.start();
+  assert.deepEqual(runner.status().profiles.map((p) => [p.name, p.desk, 'desk' in p]), [['claude', 'signed-out', true], ['claude2', undefined, false]]);
+});
+
 test("an accepted plan is built in the task's worktree", async (t) => {
   const w = await world(t);
   await w.make().start();

@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { createChats, type Chats, type ChatEvent, type Limits } from '../runner/chat/chats.ts';
 import { defaultConfig, type RepoConfig, type RunnerConfig } from '../runner/config.ts';
 import type { FeedEntry } from '../runner/feed.ts';
+import type { DeskState } from '../runner/desks.ts';
 import { withRepoLock } from '../runner/lock.ts';
 import { isolateGit, makeRepoWithRemote, sh, tmp } from './support/git.ts';
 import { alive, fakeClaudeCommand, until } from './support/runner.ts';
@@ -38,10 +39,11 @@ function desk(t: TestContext, o: { repo?: Partial<RepoConfig>; fake?: object; qu
   };
   const events: ChatEvent[] = [];
   const limited = new Map<string, number>();
+  const found: [string, DeskState][] = [];
   const limits: Limits = { until: (p) => limited.get(p) ?? 0, note: (p, until) => void limited.set(p, until) };
   const all: Chats[] = [];
   const make = () => {
-    const chats = createChats({ home, config: () => config, limits, onEvent: (e) => events.push(e), env: { FAKE_CHAT: JSON.stringify({ dir, ...o.fake }) }, quietMs: o.quietMs ?? 60_000, interruptMs: o.interruptMs ?? 5000, startMs: o.startMs ?? 10_000 });
+    const chats = createChats({ home, config: () => config, limits, desks: { told: (...said) => void found.push(said) }, onEvent: (e) => events.push(e), env: { FAKE_CHAT: JSON.stringify({ dir, ...o.fake }) }, quietMs: o.quietMs ?? 60_000, interruptMs: o.interruptMs ?? 5000, startMs: o.startMs ?? 10_000 });
     all.push(chats);
     return chats;
   };
@@ -64,7 +66,7 @@ function desk(t: TestContext, o: { repo?: Partial<RepoConfig>; fake?: object; qu
     const chat = chats.create({ project: 'alpha', text });
     return state(chat.id, 'idle');
   };
-  return { repo, remote, home, dir, config, events, limited, make, chats, starts, state, say, begin };
+  return { repo, remote, home, dir, config, events, limited, found, make, chats, starts, state, say, begin };
 }
 const kinds = (feed: FeedEntry[]) => feed.map((e) => e.kind);
 const texts = (feed: FeedEntry[], kind: string) => feed.filter((e) => e.kind === kind).map((e) => String(e.data.text));
@@ -607,6 +609,7 @@ test('an account that is not signed in to Plan desk: the chat says so first, and
   assert.deepEqual(notes(d, id).slice(1), ['The claude2 account is connected to Plan desk now.']);
   assert.equal(d.chats.view(id).chat.desk, 'connected');
   assert.equal(d.starts().length, 1, 'in the same process: what the agent left running there goes on');
+  assert.deepEqual(d.found, [['claude2', 'signed-out'], ['claude2', 'signed-out'], ['claude2', 'connected']], 'each look is told on, for what the app says of the account');
 });
 
 test('an account that does not know Plan desk, and a Plan desk that does not answer, have words of their own', async (t) => {

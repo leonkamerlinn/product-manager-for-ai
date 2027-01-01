@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { setUp } from '../setup.ts';
 import { CHAT_CHILDREN, signal, startOf, stopLeftovers, writeChildren, type Child } from '../children.ts';
 import { expandHome, inTerminal, type DriverConfig, type RunnerConfig } from '../config.ts';
+import { deskStateOf, type Desks, type DeskState } from '../desks.ts';
 import { ClaudeDriver } from '../drivers.ts';
 import { entriesOf, shownSummary, type FeedEntry, type FeedKind, type FeedState } from '../feed.ts';
 import { ensureGuardHooks, guardEnv } from '../guard.ts';
@@ -24,9 +25,6 @@ import { CHAT_SERVER, SUGGEST } from './suggest.ts';
 
 /** The first three are the agent's; in the others it waits for the owner's next message. */
 export type ChatState = 'starting' | 'working' | 'asking' | 'idle' | 'stopped' | 'failed' | 'limit';
-
-/** Whether the agent has Plan desk's tools: `signed-out`: its account is not signed in there. `missing`: the account does not know the server. `failed`: it did not answer. */
-export type DeskState = 'connected' | 'signed-out' | 'missing' | 'failed';
 
 /** A message the agent has not read yet. */
 export interface Queued {
@@ -129,6 +127,8 @@ export interface ChatsDeps {
   home: string;
   config: () => RunnerConfig;
   limits: Limits;
+  /** What a chat finds out of its account's connection to Plan desk. */
+  desks?: Pick<Desks, 'told'>;
   onEvent: (e: ChatEvent) => void;
   /** Added to the CLI's environment (the tests' stand-in is told what to do this way). */
   env?: Record<string, string>;
@@ -168,14 +168,6 @@ function firstLine(text: string, max: number): string {
 const naming = (paths: string[]) => (paths.length <= 4 ? paths.join(', ') : `${paths.slice(0, 3).join(', ')} and ${paths.length - 3} more files`);
 const numbered = (tasks: number[]) => tasks.map((t) => `#${t}`).join(', ').replace(/, ([^,]*)$/, ' and $1');
 const indented = (text: string) => text.trim().replace(/\n/g, '\n  ');
-
-function deskStateOf(servers: Servers, name: string): DeskState | null {
-  const status = servers[name];
-  if (status === 'connected') return 'connected';
-  // It is not known yet.
-  if (status === 'pending') return null;
-  return status === undefined ? 'missing' : status === 'needs-auth' ? 'signed-out' : 'failed';
-}
 
 /** What the owner is told of an account whose agents have no tools of Plan desk, and the command that helps. */
 function withoutDesk(state: Exclude<DeskState, 'connected'>, account: string, driver: DriverConfig, server: string): { text: string; command: string } {
@@ -404,7 +396,11 @@ export function createChats(deps: ChatsDeps): Chats {
     while (l.cli === cli && !l.halted) {
       const servers = await asked(serversLine);
       if (!servers || l.cli !== cli || l.halted) return;
-      if (deskIs(l, servers, Date.now() + SERVERS_EVERY_MS > end)) return;
+      if (deskIs(l, servers, Date.now() + SERVERS_EVERY_MS > end)) {
+        // Not what a turn says: that is how it was when the process connected.
+        if (l.chat.desk) deps.desks?.told(l.chat.account, l.chat.desk);
+        return;
+      }
       await new Promise((r) => setTimeout(r, SERVERS_EVERY_MS));
     }
   }

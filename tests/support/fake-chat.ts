@@ -26,7 +26,8 @@ const flag = (name: string) => (args.includes(name) ? (args[args.indexOf(name) +
 const resumed = flag('--resume');
 const session = resumed ?? flag('--session-id') ?? 'none';
 const store = join(spec.dir, `session-${(process.env.CLAUDE_CONFIG_DIR ?? 'default').replace(/\W/g, '_')}-${session}`);
-appendFileSync(join(spec.dir, 'starts.jsonl'), `${JSON.stringify({ args, cwd: process.cwd(), pid: process.pid, session, resumed: resumed !== null, configDir: process.env.CLAUDE_CONFIG_DIR ?? null, branch: process.env.PLANDESK_TASK_BRANCH ?? null })}\n`);
+// A look at how its tool servers are (runner/desks.ts) is no chat.
+appendFileSync(join(spec.dir, args.includes('--no-session-persistence') ? 'looks.jsonl' : 'starts.jsonl'), `${JSON.stringify({ args, cwd: process.cwd(), pid: process.pid, session, resumed: resumed !== null, configDir: process.env.CLAUDE_CONFIG_DIR ?? null, branch: process.env.PLANDESK_TASK_BRANCH ?? null })}\n`);
 
 if (spec.lingers) process.on('SIGTERM', () => setTimeout(() => process.exit(143), spec.lingers));
 

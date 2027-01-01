@@ -1,5 +1,6 @@
 // Small parts used all over the window.
 import { Component, useEffect, useRef, type ReactNode } from 'react';
+import type { DeskState } from '../../../../runner/desks.ts';
 import type { StepIcon } from './feed.ts';
 import { store } from './desk.ts';
 
@@ -107,4 +108,25 @@ export function ago(iso: string, now = Date.now()): string {
   if (minutes < 48 * 60) return `${Math.floor(minutes / 60)} h`;
   return `${Math.floor(minutes / 1440)} days`;
 }
+/** Whether an account's agents reach the owner's tasks. */
+export const REACH: Record<DeskState, string> = {
+  connected: 'connected to Plan desk',
+  'signed-out': 'not signed in to Plan desk',
+  missing: 'not connected to Plan desk',
+  failed: 'no answer from Plan desk',
+};
+
+/** In a narrow box it leaves out of what. */
+export function Reach({ state }: { state: DeskState }) {
+  const [words, rest] = REACH[state].split(/ (?=(?:to|from) Plan desk$)/);
+  return (
+    <span className="reach" data-ok={state === 'connected'} title={state === 'connected' ? 'The agent can see your tasks.' : 'The agent cannot see your tasks. When you send a message, the chat says what helps.'}>
+      <span>
+        {words[0].toUpperCase() + words.slice(1)}
+        <span className="desk"> {rest}</span>
+      </span>
+    </span>
+  );
+}
+
 export const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });

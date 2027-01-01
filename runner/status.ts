@@ -2,6 +2,7 @@
 // every 30 seconds; a file older than 90 seconds means the runner is not running.
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { DeskState } from './desks.ts';
 
 export const STATUS_FRESH_MS = 90_000;
 
@@ -37,7 +38,7 @@ export interface RunnerStatus {
   /** Why each of those did not start. */
   skipped: { task_id: number; reason: string }[];
   /** Also Antigravity, while it is on; it alone has `models`. */
-  profiles: { name: string; ok: boolean; detail: string; limited_until: string | null; models?: string[] }[];
+  profiles: { name: string; ok: boolean; detail: string; limited_until: string | null; models?: string[]; /** Whether its agents reach the owner's tasks; absent while that is not known. */ desk?: DeskState }[];
   /** What is wrong with the config file, when the runner goes on with the last good one. */
   config_error: string | null;
   last_problem: { at: string; message: string } | null;

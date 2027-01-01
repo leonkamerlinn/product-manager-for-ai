@@ -47,6 +47,16 @@ async function looks(name: string): Promise<void> {
   await d.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1440, 1000));
 }
 
+const flag = (words: string) => mid().locator('.reach', { hasText: new RegExp(`^${words}$`) });
+const foot = () => d.page.locator('.foot');
+
+test('before any message the app says whether the account is connected to Plan desk', async () => {
+  await d.go('#/new/shop');
+  await flag('Connected to Plan desk').waitFor();
+  await foot().getByText('claude2 ready, connected to Plan desk', { exact: true }).waitFor();
+  await looks('connected');
+});
+
 test('a chat whose account is not signed in to Plan desk says so, with the command that helps', async () => {
   desk.chatServers({ pm: 'needs-auth', 'plandesk-chat': 'connected' });
   await d.go('#/new/shop');
@@ -55,11 +65,15 @@ test('a chat whose account is not signed in to Plan desk says so, with the comma
   await note.waitFor();
   assert.match(await note.locator('code').innerText(), /^CLAUDE_CONFIG_DIR=\S+ \S+ mcp login pm$/);
   await answered('I cannot see your tasks from here.');
+  await flag('Not signed in to Plan desk').waitFor();
+  await foot().getByText('claude2 ready, not signed in to Plan desk', { exact: true }).waitFor();
+  await foot().getByText('claude ready, connected to Plan desk', { exact: true }).waitFor();
   await looks('not-connected');
 
   desk.chatServers({ pm: 'connected', 'plandesk-chat': 'connected' });
   await say('say Now I can.');
   await mid().getByText('The claude2 account is connected to Plan desk now.').waitFor();
+  await flag('Connected to Plan desk').waitFor();
 });
 
 test('the card says how each task is, and marks done what is ticked', async () => {
