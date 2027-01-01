@@ -43,6 +43,7 @@ const shapes = {
   undo: z.object({ n: z.number().int() }),
   keep: z.object({ paths, message: z.string().nullable().default(null) }),
   discard: z.object({ paths }),
+  done: z.object({ tasks: z.array(z.number().int().positive()).min(1) }),
 };
 
 async function bodyOf(req: IncomingMessage): Promise<unknown> {
@@ -163,6 +164,10 @@ export async function startLocalApi(o: {
       }
       case 'discard':
         await chats.discard(chat, (await read(shapes.discard)).paths);
+        return json(there());
+      // The app marked them done, with the owner's sign-in. Here it is only written down.
+      case 'done':
+        chats.markedDone(chat, (await read(shapes.done)).tasks);
         return json(there());
       case 'close':
         await chats.close(chat);

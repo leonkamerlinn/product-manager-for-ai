@@ -104,6 +104,8 @@ export interface Desk {
   env: Record<string, string>;
   /** What Claude answers when it is asked how a project starts, from now on (tests/support/fake-claude.ts). */
   claudeSays(answers: object[]): void;
+  /** How the tool servers of a chat's agent are from now on, by name (tests/support/fake-chat.ts). */
+  chatServers(said: Record<string, string>): void;
   /** What it was asked since. */
   asked(): { prompt: string; cwd: string }[];
   api(method: string, path: string, body?: unknown): Promise<any>;
@@ -265,6 +267,7 @@ export async function startDesk(o: { port?: number; runner?: boolean; password?:
       writeFileSync(join(preview, 'answers.json'), JSON.stringify(answers));
       writeFileSync(join(preview, 'asked.jsonl'), '');
     },
+    chatServers: (said) => writeFileSync(join(bin, 'servers.json'), JSON.stringify(said)),
     asked: () => readFileSync(join(preview, 'asked.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)),
     tasks: { plan, review, draft },
     api,

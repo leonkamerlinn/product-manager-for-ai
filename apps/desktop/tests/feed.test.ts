@@ -89,3 +89,20 @@ test('an input of one text is that text, not the braces around it', () => {
   const [steps] = blocksOf([e('tool', { id: 'a', name: 'Skill', summary: '{"skill":"tdd"}' }), e('tool', { id: 'b', name: 'mcp__pm__x', summary: '{"a":"b","c":1}' })], null);
   assert.deepEqual(steps.kind === 'steps' && steps.steps.map((s) => [s.words, s.subject]), [['Reading the skill', 'tdd'], ['Using pm x', '{"a":"b","c":1}']]);
 });
+
+test('tasks that look done are a card; what the owner marked stays on it, and only the newest can be pressed', () => {
+  const card = (id: string, ...tasks: number[]) => e('suggest', { id, tasks: tasks.map((n) => ({ id: n, why: `Why ${n}` })) });
+  const blocks = blocksOf([card('a', 26, 22), e('result', { id: 'a', ok: true, text: 'The owner sees it.' }), e('note', { text: 'You marked #26 done.', done: [26] }), e('text', { text: 'One more.' }), card('b', 22)], null);
+  assert.deepEqual(blocks.map((b) => b.kind), ['suggest', 'note', 'text', 'suggest'], 'the answer to the tool says nothing to the owner');
+  assert.deepEqual(
+    blocks.flatMap((b) => (b.kind === 'suggest' ? [[b.tasks.map((x) => x.id), b.marked, b.newest]] : [])),
+    [[[26, 22], [26], false], [[22], [], true]],
+  );
+  assert.deepEqual(blocksOf([e('suggest', { id: 'a', tasks: 'all' })], null), [], 'nothing to show');
+});
+
+test('a note with a command says which part of it that is', () => {
+  const [b] = blocksOf([e('note', { text: 'Sign it in: claude mcp login pm', command: 'claude mcp login pm' })], null);
+  assert.ok(b.kind === 'note');
+  assert.deepEqual([b.text, b.command], ['Sign it in:', 'claude mcp login pm']);
+});

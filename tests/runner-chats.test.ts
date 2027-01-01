@@ -101,7 +101,7 @@ test('a chat edits its own copy right away, and a second message goes on in the 
   assert.equal(start.args[start.args.indexOf('--model') + 1], 'opus');
   assert.equal(start.args[start.args.indexOf('--append-system-prompt') + 1], view.told);
   const settings = JSON.parse(readFileSync(start.args[start.args.indexOf('--settings') + 1], 'utf8'));
-  assert.deepEqual(settings.allowedMcpServers, [{ serverName: 'pm' }], 'no other tool server unless the account lists it');
+  assert.deepEqual(settings.allowedMcpServers, [{ serverName: 'pm' }, { serverName: 'plandesk-chat' }], "no other tool server unless the account lists it, and the chat's own");
   assert.equal(settings.hooks.PreToolUse.length, 1, 'the guard, and no hand-in gate');
 
   // What a window that is open gets, as it comes.
@@ -574,4 +574,104 @@ test('a chat of a folder that was cloned again can be closed; one whose folder i
   await d.chats.close(id);
   assert.deepEqual(d.chats.list().map((c) => c.id), [other.id]);
   assert.equal(existsSync(worktree!), false);
+});
+
+/** How the account's tool servers are, from now on. */
+const servers = (d: ReturnType<typeof desk>, said: object) => writeFileSync(join(d.dir, 'servers.json'), JSON.stringify(said));
+const notes = (d: ReturnType<typeof desk>, id: number) => d.chats.view(id).feed.filter((e) => e.kind === 'note').map((e) => String(e.data.text));
+/** What the agent was given last, with what Plan desk told it along. */
+async function heard(d: ReturnType<typeof desk>, id: number): Promise<string> {
+  await d.say(id, 'recall');
+  return last(texts(d.chats.view(id).feed, 'text'));
+}
+
+test('an account that is not signed in to Plan desk: the chat says so first, and the agent knows before it reads', async (t) => {
+  const d = desk(t);
+  servers(d, { pm: 'needs-auth', 'plandesk-chat': 'connected' });
+  const { id } = await d.begin('recall');
+  const { feed, chat } = d.chats.view(id);
+  assert.deepEqual(kinds(feed).slice(0, 2), ['note', 'you'], 'before the message, not after the answer');
+  const command = `CLAUDE_CONFIG_DIR=${join(d.home, 'two')} ${d.config.drivers.claude2.command} mcp login pm`;
+  assert.equal(feed[0].data.command, command);
+  assert.ok(String(feed[0].data.text).includes('claude2 account is not signed in to Plan desk') && String(feed[0].data.text).endsWith(command), String(feed[0].data.text));
+  assert.equal(chat.desk, 'signed-out');
+  const first = last(texts(feed, 'text'));
+  assert.match(first, /^\[From Plan desk: You cannot see or change Plan desk's tasks in this chat[^\]]*\]\n\nrecall$/);
+
+  // Said once. The next message asks again, in a process that looks at the sign-in anew.
+  await d.say(id, 'say Hello.');
+  assert.equal(notes(d, id).length, 1);
+  assert.equal(d.starts().length, 2);
+  assert.equal(d.starts()[1].resumed, true);
+
+  servers(d, { pm: 'connected', 'plandesk-chat': 'connected' });
+  assert.match(await heard(d, id), /\[From Plan desk: You have Plan desk's tools now[^\]]*\]\n\nrecall$/);
+  assert.deepEqual(notes(d, id).slice(1), ['The claude2 account is connected to Plan desk now.']);
+  assert.equal(d.chats.view(id).chat.desk, 'connected');
+  const count = d.starts().length;
+  await d.say(id, 'say Again.');
+  assert.equal(d.starts().length, count, 'connected: the process stays');
+});
+
+test('an account that does not know Plan desk, and a Plan desk that does not answer, have words of their own', async (t) => {
+  const d = desk(t);
+  d.config.server = 'https://desk.example/';
+  servers(d, { 'plandesk-chat': 'connected' });
+  const a = await d.begin('say Hi.');
+  assert.equal(a.desk, 'missing');
+  assert.match(notes(d, a.id)[0], /does not know Plan desk yet.* mcp add --transport http --scope user pm https:\/\/desk\.example\/mcp && .* mcp login pm$/);
+  servers(d, { pm: 'failed', 'plandesk-chat': 'connected' });
+  await d.say(a.id, 'say Hi again.');
+  assert.equal(notes(d, a.id).length, 2, 'it is another reason now');
+  assert.match(notes(d, a.id)[1], /could not reach Plan desk.* mcp list$/);
+});
+
+test('a server that is still connecting is waited for; a CLI that cannot say it holds nothing up', async (t) => {
+  const d = desk(t);
+  servers(d, [{ pm: 'pending' }, { pm: 'pending' }, { pm: 'connected' }]);
+  const a = await d.begin('recall');
+  assert.deepEqual([a.desk, notes(d, a.id)], ['connected', []]);
+
+  const old = desk(t, { fake: { old: true } });
+  servers(old, { pm: 'needs-auth' });
+  const b = await old.begin('recall');
+  assert.equal(last(texts(old.chats.view(b.id).feed, 'text')), 'recall', 'it was not known before the message');
+  assert.equal(notes(old, b.id).length, 1, 'the turn itself said it');
+  assert.match(await heard(old, b.id), /You cannot see or change Plan desk's tasks/);
+});
+
+test('an agent at work is not ended to look at the sign-in again', async (t) => {
+  const d = desk(t);
+  servers(d, { pm: 'needs-auth' });
+  const { id } = d.chats.create({ project: 'alpha', text: 'hang' });
+  await until(() => d.chats.view(id).feed.some((e) => e.kind === 'you'), 'the agent to read it');
+  d.chats.send(id, { text: 'say Corrected.' });
+  await d.state(id, 'idle');
+  assert.deepEqual(texts(d.chats.view(id).feed, 'text'), ['Corrected.']);
+  assert.equal(d.starts().length, 1);
+});
+
+test('another account is looked at for itself', async (t) => {
+  const d = desk(t);
+  servers(d, { pm: 'needs-auth' });
+  const { id } = await d.begin('say Hi.');
+  d.chats.send(id, { text: 'say Hi.', account: 'claude' });
+  await d.state(id, 'idle');
+  assert.deepEqual(notes(d, id).map((n) => n.split(' ')[1]), ['claude2', 'claude']);
+  assert.match(notes(d, id)[1], / env -u CLAUDE_CONFIG_DIR .* mcp login pm$/);
+});
+
+test('tasks that look done are an entry of their own, and the agent hears what the owner marked', async (t) => {
+  const d = desk(t);
+  const { id } = await d.begin('suggest 26 It is merged. | 22 Cleaned up.\nsay On the card.');
+  const { feed, told } = d.chats.view(id);
+  assert.deepEqual(kinds(feed), ['you', 'suggest', 'result', 'text', 'turn']);
+  assert.deepEqual(feed[1].data.tasks, [{ id: 26, why: 'It is merged.' }, { id: 22, why: 'Cleaned up.' }]);
+  assert.match(told, /mcp__plandesk-chat__suggest_done/);
+
+  d.chats.markedDone(id, [26]);
+  assert.deepEqual(d.chats.view(id).feed.at(-1)!.data, { text: 'You marked #26 done.', done: [26] });
+  assert.match(await heard(d, id), /\[From Plan desk: The owner marked task #26 done\.\]/);
+  d.chats.markedDone(id, [22, 24, 25]);
+  assert.equal(last(notes(d, id)), 'You marked #22, #24 and #25 done.');
 });

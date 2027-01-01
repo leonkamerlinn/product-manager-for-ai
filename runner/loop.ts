@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import type { Limits } from './chat/chats.ts';
 import { notTaken, ServerError, type Delivery, type HelloBody, type Queue, type RunnerClient, type RunnerItem, type Runtime, type RuntimeBody } from './client.ts';
 import { startOf, stopLeftovers, writeChildren, type Child } from './children.ts';
-import { expandHome, watchConfig, type RunnerConfig } from './config.ts';
+import { expandHome, inTerminal, watchConfig, type RunnerConfig } from './config.ts';
 import { ClaudeDriver, sessionGone, type AgentDriver, type RunningAgent, type StreamFacts } from './drivers.ts';
 import { followEvents, type Down } from './events.ts';
 import { hasWork, noRun, runStep, type RunDeps, type RunOutcome } from './run.ts';
@@ -451,8 +451,7 @@ export function createRunner(deps: RunnerDeps): Runner {
   function troubleOf(profile: string, facts: StreamFacts): string | null {
     if (profile === ANTIGRAVITY) return facts.signedOut ? `Antigravity is signed out. Run ${config.antigravity.command} login in a terminal; its steps go on by themselves after that.` : null;
     const d = config.drivers[profile];
-    // The folder is named either way: the user's own terminal may have another one set.
-    const cli = d?.config_dir ? `CLAUDE_CONFIG_DIR=${d.config_dir} ${d.command}` : `env -u CLAUDE_CONFIG_DIR ${d?.command ?? 'claude'}`;
+    const cli = inTerminal(d);
     const then = 'its steps go on by themselves after that.';
     if (facts.signedOut) return `The ${profile} profile is signed out of Claude. Sign it in on this Mac (${cli} auth login); ${then}`;
     if (facts.init && facts.mcpConnected === false) {

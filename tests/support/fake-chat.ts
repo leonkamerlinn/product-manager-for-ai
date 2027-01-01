@@ -4,8 +4,11 @@
 //   say <text> | write <file> <text> | remove <file> | run <command> (asks first) | choose | hang
 //   both <command> | <command> (asks for the two at once)
 //   recall (says every message of the session) | limit | auth | die
+//   suggest <id> <why> (names a task that looks done; more of them after a |)
 // FAKE_CHAT is a JSON object: `dir` (its sessions and a line for each start), `mute` (answers no
-// initialize), `deaf` (takes no notice of an interrupt), `resetsAt`.
+// initialize), `deaf` (takes no notice of an interrupt), `resetsAt`, `old` (knows no mcp_status).
+// How its tool servers are is in <dir>/servers.json, by name: {"pm": "needs-auth"}. Of a list, each
+// question takes the next, and the last one stays. Without the file all is connected.
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -16,12 +19,20 @@ if (args[0] === '--version') {
   console.log('9.9.9 (fake Claude Code)');
   process.exit(0);
 }
-const spec = JSON.parse(process.env.FAKE_CHAT || '{}') as { dir: string; mute?: boolean; deaf?: boolean; resetsAt?: number };
+const spec = JSON.parse(process.env.FAKE_CHAT || '{}') as { dir: string; mute?: boolean; deaf?: boolean; resetsAt?: number; old?: boolean };
 const flag = (name: string) => (args.includes(name) ? (args[args.indexOf(name) + 1] ?? null) : null);
 const resumed = flag('--resume');
 const session = resumed ?? flag('--session-id') ?? 'none';
 const store = join(spec.dir, `session-${(process.env.CLAUDE_CONFIG_DIR ?? 'default').replace(/\W/g, '_')}-${session}`);
 appendFileSync(join(spec.dir, 'starts.jsonl'), `${JSON.stringify({ args, cwd: process.cwd(), pid: process.pid, session, resumed: resumed !== null, configDir: process.env.CLAUDE_CONFIG_DIR ?? null, branch: process.env.PLANDESK_TASK_BRANCH ?? null })}\n`);
+
+let asked = 0;
+function servers(): { name: string; status: string }[] {
+  const file = join(spec.dir, 'servers.json');
+  const said = existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Record<string, string> | Record<string, string>[]) : { pm: 'connected' };
+  const now = Array.isArray(said) ? said[Math.min(asked++, said.length - 1)] : said;
+  return Object.entries(now).map(([name, status]) => ({ name, status }));
+}
 
 let n = 0;
 let cost = 0;
@@ -67,7 +78,7 @@ function refusedByHook(command: string): string | null {
 
 async function turn(message: Message): Promise<void> {
   busy = true;
-  say({ type: 'system', subtype: 'init', cwd: process.cwd(), mcp_servers: [{ name: 'pm', status: 'connected' }], model: flag('--model') ?? 'default' });
+  say({ type: 'system', subtype: 'init', cwd: process.cwd(), mcp_servers: servers(), model: flag('--model') ?? 'default' });
   let over = false;
   const stopped = new Promise<'stopped'>((done) => (interrupted = () => ((over = true), done('stopped'))));
   const read = (m: Message) => {
@@ -123,6 +134,10 @@ async function turn(message: Message): Promise<void> {
       if (said === 'stopped') break;
       answer(id, 'Answered.');
       text(`You chose ${(said.updatedInput?.answers as Record<string, string>)?.['Tea or coffee?']}`);
+    } else if (word === 'suggest') {
+      const tasks = rest.split(' | ').map((t) => ({ id: Number(t.split(' ')[0]), why: t.split(' ').slice(1).join(' ') }));
+      assistant([{ type: 'tool_use', id, name: 'mcp__plandesk-chat__suggest_done', input: { tasks } }]);
+      answer(id, 'The owner sees the card now.');
     } else if (word === 'hang') {
       // Works until it is stopped, or until another message corrects it.
       while (!over && !queue.length) await Promise.race([stopped, new Promise((r) => setTimeout(r, 10))]);
@@ -169,6 +184,9 @@ input.on('line', (line) => {
   const m = JSON.parse(line);
   if (m.type === 'control_request' && m.request.subtype === 'initialize') {
     if (!spec.mute) say({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { commands: [] } } });
+  } else if (m.type === 'control_request' && m.request.subtype === 'mcp_status') {
+    const response = spec.old ? { subtype: 'error', request_id: m.request_id, error: 'Unknown request' } : { subtype: 'success', request_id: m.request_id, response: { mcpServers: servers() } };
+    say({ type: 'control_response', response });
   } else if (m.type === 'control_request' && m.request.subtype === 'interrupt') {
     if (spec.deaf) return;
     say({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { still_queued: queue.map((q) => q.uuid) } } });
