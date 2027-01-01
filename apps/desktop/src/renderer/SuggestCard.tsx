@@ -3,29 +3,56 @@ import { useState } from 'react';
 import { api, ApiError, useLoad } from '../../../../web/src/api.ts';
 import { href } from '../../../../web/src/nav.ts';
 import { attempt, desk, tell, useSettled } from './desk.ts';
-import { rowsOf, type Suggested } from './suggested.ts';
+import { changedOf, rowsOf, type Suggested } from './suggested.ts';
 
-/** Null for a task that is not there. */
-const look = (id: number) =>
-  api.task(id).catch((e: Error) => {
-    if (e instanceof ApiError && e.status === 404) return null;
-    throw e;
-  });
+/** As Plan desk has them now; null for one that is not there. */
+const look = async (ids: number[]) =>
+  Object.fromEntries(
+    await Promise.all(
+      ids.map(async (id) => {
+        const task = await api.task(id).catch((e: Error) => {
+          if (e instanceof ApiError && e.status === 404) return null;
+          throw e;
+        });
+        return [id, task] as const;
+      }),
+    ),
+  );
 
-export function SuggestCard({ chat, tasks, marked, newest }: { chat: { id: number; project: string }; tasks: Suggested[]; marked: number[]; newest: boolean }) {
+/** What the owner ticked or unticked by hand, by card. It outlives the card: they may open a task from it and come back. */
+const byHand = new Map<string, Record<number, boolean>>();
+
+export function SuggestCard({ chat, card, tasks, marked, newest }: { chat: { id: number; project: string }; card: number; tasks: Suggested[]; marked: number[]; newest: boolean }) {
   const ids = tasks.map((t) => t.id);
-  const { data, error, reload } = useLoad(async () => Object.fromEntries(await Promise.all(ids.map(async (id) => [id, await look(id)] as const))), [ids.join()], 'tasks', `desk-suggested:${ids.join()}`);
-  /** What the owner ticked or unticked by hand. */
-  const [by, setBy] = useState<Record<number, boolean>>({});
+  const { data, error, reload } = useLoad(() => look(ids), [ids.join()], 'tasks', `desk-suggested:${ids.join()}`);
+  const key = `${chat.id}/${card}`;
+  const [by, setBy] = useState(byHand.get(key) ?? {});
   const [busy, setBusy] = useState(false);
   const rows = rowsOf({ tasks, marked, known: data ?? {}, project: chat.project });
   const open = newest ? rows.filter((r) => r.can) : [];
   const chosen = open.filter((r) => by[r.id] ?? r.ticked);
-  // A press meant for what was there before hits nothing.
-  const ready = useSettled(`${chat.id}/${open.map((r) => r.id).join()}`);
+  // A press meant for what was there before hits nothing. Their own ticks need no such pause.
+  const ready = useSettled(`${key}/${open.map((r) => `${r.id}${r.ticked ? '+' : ''}`).join()}`);
+
+  function tick(id: number, on: boolean) {
+    const now = { ...by, [id]: on };
+    byHand.set(key, now);
+    setBy(now);
+  }
 
   async function mark() {
     setBusy(true);
+    await markChosen();
+    await reload();
+    setBusy(false);
+  }
+
+  async function markChosen() {
+    // What is on the card may be older than what the owner wrote on a task since.
+    const now = await attempt(() => look(chosen.map((r) => r.id)));
+    if (!now) return;
+    const changed = changedOf(chosen, rowsOf({ tasks: chosen, marked, known: now, project: chat.project }));
+    if (changed.length) return tell(`Nothing was marked done: ${changed.map((id) => `#${id}`).join(', ')} changed meanwhile. Look at the card again.`, true);
     const done: number[] = [];
     const wrong: string[] = [];
     for (const { id } of chosen) {
@@ -38,8 +65,6 @@ export function SuggestCard({ chat, tasks, marked, newest }: { chat: { id: numbe
     }
     if (done.length) await attempt(() => desk.tasksMarkedDone(chat.id, done));
     if (wrong.length) tell(wrong.join(' '), true);
-    await reload();
-    setBusy(false);
   }
 
   return (
@@ -59,7 +84,7 @@ export function SuggestCard({ chat, tasks, marked, newest }: { chat: { id: numbe
           const link = r.title && <a href={href.task(r.id)}>Open</a>;
           return open.includes(r) ? (
             <label key={r.id} className="opt">
-              <input type="checkbox" disabled={busy} checked={chosen.includes(r)} onChange={(e) => setBy({ ...by, [r.id]: e.target.checked })} />
+              <input type="checkbox" disabled={busy} checked={chosen.includes(r)} onChange={(e) => tick(r.id, e.target.checked)} />
               {words}
               {link}
             </label>

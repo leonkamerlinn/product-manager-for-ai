@@ -6,7 +6,8 @@
 //   recall (says every message of the session) | limit | auth | die
 //   suggest <id> <why> (names a task that looks done; more of them after a |)
 // FAKE_CHAT is a JSON object: `dir` (its sessions and a line for each start), `mute` (answers no
-// initialize), `deaf` (takes no notice of an interrupt), `resetsAt`, `old` (knows no mcp_status).
+// initialize), `deaf` (takes no notice of an interrupt), `resetsAt`, `old` (knows no mcp_status),
+// `lingers` (ends that many milliseconds after it is told to).
 // How its tool servers are is in <dir>/servers.json, by name: {"pm": "needs-auth"}. Like the real one it
 // keeps what it began with until it is asked to connect again. Of a list, each question takes the
 // next, and the last one stays. Without the file all is connected.
@@ -20,12 +21,14 @@ if (args[0] === '--version') {
   console.log('9.9.9 (fake Claude Code)');
   process.exit(0);
 }
-const spec = JSON.parse(process.env.FAKE_CHAT || '{}') as { dir: string; mute?: boolean; deaf?: boolean; resetsAt?: number; old?: boolean };
+const spec = JSON.parse(process.env.FAKE_CHAT || '{}') as { dir: string; mute?: boolean; deaf?: boolean; resetsAt?: number; old?: boolean; lingers?: number };
 const flag = (name: string) => (args.includes(name) ? (args[args.indexOf(name) + 1] ?? null) : null);
 const resumed = flag('--resume');
 const session = resumed ?? flag('--session-id') ?? 'none';
 const store = join(spec.dir, `session-${(process.env.CLAUDE_CONFIG_DIR ?? 'default').replace(/\W/g, '_')}-${session}`);
 appendFileSync(join(spec.dir, 'starts.jsonl'), `${JSON.stringify({ args, cwd: process.cwd(), pid: process.pid, session, resumed: resumed !== null, configDir: process.env.CLAUDE_CONFIG_DIR ?? null, branch: process.env.PLANDESK_TASK_BRANCH ?? null })}\n`);
+
+if (spec.lingers) process.on('SIGTERM', () => setTimeout(() => process.exit(143), spec.lingers));
 
 type Said = Record<string, string>;
 const look = (): Said | Said[] => {

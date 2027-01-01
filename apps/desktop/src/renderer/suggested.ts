@@ -1,5 +1,6 @@
 // Tasks that an agent thinks are done: what each is by Plan desk's own word, and whether it can be
 // marked. Only the reason is the agent's.
+import { pendingCheck } from '../../../../web/src/checks.ts';
 import { statusInfo } from '../../../../web/src/status.ts';
 import { unseen, unsentOf } from '../../../../web/src/unsent.ts';
 import type { TaskDetail } from '../../../../server/domain/types.ts';
@@ -31,6 +32,11 @@ export function rowsOf(o: { tasks: Suggested[]; marked: number[]; known: Record<
     if (o.marked.includes(asked.id)) return { ...row, says: 'You marked it done here.' };
     if (status !== 'needs_review') return { ...row, says: `${statusInfo(status, !!released).label}: only a task that waits for your review can be marked done.` };
     const unsent = unsentOf(d);
-    return { ...row, can: true, ticked: !unsent, says: unsent ? `${unsent.words}: ${unseen(unsent.count)}.` : '' };
+    const says = [unsent ? `${unsent.words}: ${unseen(unsent.count)}.` : '', pendingCheck(d) ? "Claude hasn't answered your last check yet." : ''].filter(Boolean).join(' ');
+    return { ...row, can: true, ticked: !says, says };
   });
 }
+
+/** Of the tasks the owner is about to mark, those that are not any more what the card says of them. */
+export const changedOf = (chosen: Row[], now: Row[]): number[] =>
+  chosen.filter((r) => !now.some((n) => n.id === r.id && n.can && n.says === r.says)).map((r) => r.id);

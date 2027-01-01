@@ -191,6 +191,13 @@ function withoutDesk(state: Exclude<DeskState, 'connected'>, account: string, dr
 const NO_TOOLS = "You cannot see or change Plan desk's tasks in this chat: your account has no connection to it, and a note in the chat tells the owner how to connect it. When a message is about those tasks, say that first, in a sentence. Do not work out from notes, files or git history which tasks there are or which are done, unless the owner asks for just that.";
 const TOOLS_NOW = "You have Plan desk's tools now: your account is connected to it.";
 
+/** Takes back what the agent was to hear of its tools: it is about to be another way. A message it has not read may carry it already. */
+function untell(chat: Chat): void {
+  const others = (told: string[]) => told.filter((t) => t !== NO_TOOLS && t !== TOOLS_NOW);
+  chat.tell = others(chat.tell);
+  for (const q of chat.queued) q.told = others(q.told);
+}
+
 /** What an agent in a chat is told besides the owner's messages. */
 export function toldText(chat: Pick<Chat, 'branch' | 'project'>, repo: { test_command?: string; dev_command?: string } | undefined): string {
   return [
@@ -393,18 +400,20 @@ export function createChats(deps: ChatsDeps): Chats {
       return servers;
     };
     if (again) await asked((id) => reconnectLine(id, accountOf(l.chat.account).mcp_server));
-    while (l.cli === cli) {
+    // Stopped meanwhile, the next message may be for another account.
+    while (l.cli === cli && !l.halted) {
       const servers = await asked(serversLine);
-      if (!servers || l.cli !== cli || deskIs(l, servers) || Date.now() > end) return;
+      if (!servers || l.cli !== cli || l.halted) return;
+      if (deskIs(l, servers, Date.now() + SERVERS_EVERY_MS > end)) return;
       await new Promise((r) => setTimeout(r, SERVERS_EVERY_MS));
     }
   }
 
-  /** What the CLI said of its tool servers. A change is told, to the owner now and to the agent with the next message. False while it is not known. */
-  function deskIs(l: Live, servers: Servers): boolean {
+  /** What the CLI said of its tool servers. A change is told, to the owner now and to the agent with the next message. False while it is not known; `late`: it was waited for long enough, and counts as not answering. */
+  function deskIs(l: Live, servers: Servers, late = false): boolean {
     const { chat } = l;
     const driver = accountOf(chat.account);
-    const state = deskStateOf(servers, driver.mcp_server);
+    const state = deskStateOf(servers, driver.mcp_server) ?? (late ? 'failed' : null);
     if (!state) return false;
     const was = chat.desk;
     if (state === was) return true;
@@ -414,7 +423,7 @@ export function createChats(deps: ChatsDeps): Chats {
       if (was === undefined || was === 'connected') chat.tell.push(NO_TOOLS);
     } else if (was !== undefined) {
       add(l, 'note', { text: `The ${chat.account} account is connected to Plan desk now.` });
-      chat.tell = chat.tell.filter((t) => t !== NO_TOOLS);
+      untell(chat);
       chat.tell.push(TOOLS_NOW);
     }
     changed(l);
@@ -894,7 +903,7 @@ export function createChats(deps: ChatsDeps): Chats {
         chat.account = account;
         // It has a sign-in of its own, which was not looked at.
         delete chat.desk;
-        chat.tell = chat.tell.filter((t) => t !== NO_TOOLS && t !== TOOLS_NOW);
+        untell(chat);
         newSession(l);
       }
       chat.model = model;
@@ -918,7 +927,10 @@ export function createChats(deps: ChatsDeps): Chats {
         // Not begun: the copy is being made, or the CLI started.
         l.halted = true;
         l.abortSetup?.();
-        l.cli?.kill();
+        // Let go at once: a message sent right after this must not meet a process that is ending.
+        const { cli } = l;
+        leave(l);
+        cli?.kill();
         become(l, 'stopped');
       } else {
         for (const q of given) {

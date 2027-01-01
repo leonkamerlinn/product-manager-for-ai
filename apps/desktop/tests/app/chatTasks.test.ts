@@ -27,6 +27,11 @@ const say = async (text: string) => {
   await d.page.getByLabel('Message', { exact: true }).fill(text);
   await d.page.getByRole('button', { name: 'Send', exact: true }).click();
 };
+/** The agent's own words, and its turn is over: the message that asked for them holds them too. */
+const answered = async (text: string) => {
+  await mid().getByText(text, { exact: true }).waitFor();
+  await mid().getByRole('button', { name: 'Stop', exact: true }).waitFor({ state: 'detached' });
+};
 const cards = () => mid().getByRole('region', { name: 'Tasks that look done' });
 const row = (id: number, card = cards().last()) => card.locator('.opt', { hasText: `#${id} ` });
 const status = async (id: number) => (await desk.api('GET', `/api/tasks/${id}`)).task.status;
@@ -49,7 +54,7 @@ test('a chat whose account is not signed in to Plan desk says so, with the comma
   const note = mid().locator('.note', { hasText: 'account is not signed in to Plan desk' });
   await note.waitFor();
   assert.match(await note.locator('code').innerText(), /^CLAUDE_CONFIG_DIR=\S+ \S+ mcp login pm$/);
-  await mid().getByText('I cannot see your tasks from here.').first().waitFor();
+  await answered('I cannot see your tasks from here.');
   await looks('not-connected');
 
   desk.chatServers({ pm: 'connected', 'plandesk-chat': 'connected' });
@@ -71,6 +76,14 @@ test('the card says how each task is, and marks done what is ticked', async () =
   await row(review).getByRole('checkbox').uncheck();
   assert.equal(await button.isDisabled(), true, 'nothing is ticked');
   assert.equal(await status(review), 'needs_review');
+
+  // The owner reads the task before they decide: what they unticked stays so.
+  const chat = await d.page.evaluate(() => location.hash);
+  await row(review).getByRole('link', { name: 'Open' }).click();
+  await mid().getByRole('heading', { name: 'Show the delivery date in the cart' }).first().waitFor();
+  await d.go(chat);
+  await row(review).getByRole('checkbox').waitFor();
+  assert.equal(await row(review).getByRole('checkbox').isChecked(), false);
 
   // Something the owner wrote there and did not send: the card says so, and it is theirs to tick.
   const { id: comment } = await desk.api('POST', `/api/tasks/${review}/comments`, { body: 'The font is small.' });

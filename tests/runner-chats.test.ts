@@ -649,19 +649,68 @@ test('an agent at work is not kept waiting for it: the message after that looks 
   assert.equal(d.chats.view(id).chat.desk, 'connected');
 });
 
-test('a stop while it is looked at whether the tasks are there: the message comes back at once', async (t) => {
+for (const lingers of [0, 900]) {
+  test(`a stop while it is looked at whether the tasks are there, and a message right after it; the process ends ${lingers ? 'slowly' : 'at once'}`, async (t) => {
+    const d = desk(t, { fake: { lingers } });
+    servers(d, { pm: 'pending' });
+    const { id } = d.chats.create({ project: 'alpha', text: 'say Hi.' });
+    await until(() => d.starts().length === 1, 'the process to start');
+    await new Promise((r) => setTimeout(r, 300));
+    const at = Date.now();
+    assert.equal((await d.chats.halt(id))?.text, 'say Hi.');
+    servers(d, { pm: 'connected' });
+    d.chats.send(id, { text: 'say Hello.' });
+    await d.state(id, 'idle');
+    assert.ok(Date.now() - at < 4000, 'it did not wait for the end of the look');
+    const { feed } = d.chats.view(id);
+    assert.deepEqual([texts(feed, 'text'), feed.filter((e) => e.kind === 'turn').map((e) => e.data.outcome)], [['Hello.'], ['ok']], 'nothing failed, and nothing was lost');
+    assert.equal(d.starts().length, 2);
+  });
+}
+
+test('what was still looked up for one account is not said of the next', async (t) => {
+  const d = desk(t);
+  servers(d, { pm: 'needs-auth' });
+  const { id } = await d.begin('say Hi.');
+  servers(d, [{ pm: 'pending' }, { pm: 'pending' }, { pm: 'pending' }, { pm: 'pending' }, { pm: 'needs-auth' }]);
+  d.chats.send(id, { text: 'say Two.' });
+  await new Promise((r) => setTimeout(r, 300));
+  await d.chats.halt(id);
+  servers(d, { pm: 'connected' });
+  d.chats.send(id, { text: 'recall', account: 'claude' });
+  await d.state(id, 'idle');
+  assert.equal(notes(d, id).length, 1, notes(d, id).join('\n'));
+  assert.equal(d.chats.view(id).chat.desk, 'connected');
+  assert.doesNotMatch(last(texts(d.chats.view(id).feed, 'text')), /You cannot see or change/);
+});
+
+test('a message that waited goes to another account without what was true of the first', async (t) => {
+  const d = desk(t);
+  // The sign-in runs out between two turns.
+  servers(d, [{ pm: 'connected' }, { pm: 'connected' }, { pm: 'needs-auth' }]);
+  const { id } = await d.begin('say Hi.');
+  d.chats.send(id, { text: 'run true' });
+  await d.state(id, 'asking');
+  d.chats.send(id, { text: 'recall' });
+  await until(() => d.chats.view(id).chat.queued.some((q) => q.told.length), 'the correction to be given to the process');
+  process.kill(d.starts()[0].pid, 'SIGKILL');
+  await d.state(id, 'failed');
+  servers(d, { pm: 'connected' });
+  d.chats.send(id, { text: '', account: 'claude' });
+  await d.state(id, 'idle');
+  const read = last(texts(d.chats.view(id).feed, 'text'));
+  assert.match(read, /recall/);
+  assert.doesNotMatch(read, /You cannot see or change/);
+});
+
+test('a Plan desk that leaves the question open for five seconds counts as one that does not answer', async (t) => {
   const d = desk(t);
   servers(d, { pm: 'pending' });
-  const { id } = d.chats.create({ project: 'alpha', text: 'say Hi.' });
-  await until(() => d.starts().length === 1, 'the process to start');
-  await new Promise((r) => setTimeout(r, 300));
-  const at = Date.now();
-  assert.equal((await d.chats.halt(id))?.text, 'say Hi.');
-  await d.state(id, 'stopped');
-  servers(d, { pm: 'connected' });
-  await d.say(id, 'say Hello.');
-  assert.ok(Date.now() - at < 4000, 'it did not wait for the end of the look');
-  assert.deepEqual(texts(d.chats.view(id).feed, 'text'), ['Hello.']);
+  const { id } = d.chats.create({ project: 'alpha', text: 'recall' });
+  await until(() => d.chats.view(id).chat.state === 'idle', 'its answer', 15_000);
+  assert.equal(d.chats.view(id).chat.desk, 'failed');
+  assert.match(notes(d, id)[0], /could not reach Plan desk/);
+  assert.match(last(texts(d.chats.view(id).feed, 'text')), /You cannot see or change/);
 });
 
 test('another account is looked at for itself', async (t) => {

@@ -36,13 +36,14 @@ The agent thinks these are done. Untick what is not.
 ```
 
 - Title and state come from Plan desk, with the owner's sign-in, never from the agent. Only the reason is the agent's.
-- Ticked from the start: what can be marked done and has nothing unsent.
+- Ticked from the start: what can be marked done, has nothing unsent and waits for no check of Claude's.
+- What the owner ticked or unticked stays so when they open a task from the card and come back. The press looks at the tasks once more: if one is not any more what the card says, nothing is marked and the card shows it as it is now.
 - After the press the card shows what is done, the chat says "You marked #26 done.", and the agent hears of it with the next message.
 - Only the newest card of a chat can be pressed.
 
 ## Approach
 
-- **Is it connected?** The CLI answers `mcp_status` on its two-way line before the first message (seen with 2.1.358: `connected`, `needs-auth`, `pending`, `failed`). `pending` is asked again for five seconds at most. Each turn's `init` line says it too. A CLI without `mcp_status` changes nothing: the chat goes on, and the `init` line tells.
+- **Is it connected?** The CLI answers `mcp_status` on its two-way line before the first message (seen with 2.1.358: `connected`, `needs-auth`, `pending`, `failed`). `pending` is asked again for five seconds at most; after that Plan desk counts as not answering. Each turn's `init` line says it too. A CLI without `mcp_status` changes nothing: the chat goes on, and the `init` line tells.
 - **Signed in meanwhile:** while an account is not connected, its CLI is asked to connect again (`mcp_reconnect`) before each message, unless the agent is at work. It finds a sign-in made in another terminal, and a server added there, within 50 ms (tried with 2.1.358). Starting the CLI again would find them too, but ends what the agent left running, such as a dev server.
 - **No button that signs in:** `claude mcp login` refuses to run without a terminal.
 - **The card's tool** is the chat's own, `suggest_done` of the server `plandesk-chat`: a small program of the runner that each chat's CLI starts (`runner/chat/tools.ts`). Plan desk's own `pm` server is not it, as every other Claude session would see a tool there whose card is only in this app. The tool changes nothing and knows nothing; the runner writes the call into the chat's feed as a `suggest` entry, and the page makes the card of that.
@@ -51,4 +52,4 @@ The agent thinks these are done. Untick what is not.
 
 ## Not in it
 
-Closing a task as "won't do", and marking a task done that does not wait for a review: both stay on the task's page. The account picker does not say which accounts are connected.
+Closing a task as "won't do", and marking a task done that does not wait for a review: both stay on the task's page. The account picker does not say which accounts are connected. For an account with `strict_mcp`, which gets its tool servers from the runner only, the note's `mcp login` needs the server added to the account first.

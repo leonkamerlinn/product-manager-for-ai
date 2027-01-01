@@ -123,7 +123,7 @@ const BlockView = memo(function BlockView({ block, live, actions }: { block: Blo
         </div>
       );
     case 'suggest':
-      return actions.chat ? <SuggestCard chat={actions.chat} tasks={block.tasks} marked={block.marked} newest={block.newest} /> : null;
+      return actions.chat ? <SuggestCard chat={actions.chat} card={block.key} tasks={block.tasks} marked={block.marked} newest={block.newest} /> : null;
   }
 });
 
