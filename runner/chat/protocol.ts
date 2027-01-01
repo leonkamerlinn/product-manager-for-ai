@@ -7,7 +7,12 @@
 //   - An interrupt ends the turn with a `result` that says it is an error. A message that still
 //     waits then starts the next turn by itself; `cancel_async_message` takes it back before that.
 //   - A `system/init` line comes before every turn, not only the first.
+//   - `mcp_status` says how its tool servers are before any message: `connected`, `pending`,
+//     `needs-auth`, `failed`. Those that the settings do not allow are not in the list.
+//   - It keeps the connections it began with. `mcp_reconnect` has it look again: a sign-in made in
+//     another terminal meanwhile, or a server added there, is found without a new process.
 import type { DriverConfig } from '../config.ts';
+import { CHAT_SERVER, chatTools } from './suggest.ts';
 
 export interface Image {
   media_type: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
@@ -41,12 +46,14 @@ export function chatArgs(o: {
   args.push(o.resume ? '--resume' : '--session-id', o.session);
   if (o.model) args.push('--model', o.model);
   if (o.effort) args.push('--effort', o.effort);
-  args.push('--permission-mode', driver.permission_mode, '--permission-prompt-tool', 'stdio', '--allowedTools', `mcp__${driver.mcp_server}`);
+  args.push('--permission-mode', driver.permission_mode, '--permission-prompt-tool', 'stdio', '--allowedTools', `mcp__${driver.mcp_server},mcp__${CHAT_SERVER}`);
   args.push('--settings', o.settings, '--append-system-prompt', o.told);
+  const servers: Record<string, object> = { [CHAT_SERVER]: { type: 'stdio', ...chatTools() } };
   if (driver.strict_mcp) {
-    const url = `${o.serverUrl.replace(/\/+$/, '')}/mcp`;
-    args.push('--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers: { [driver.mcp_server]: { type: 'http', url } } }));
+    args.push('--strict-mcp-config');
+    servers[driver.mcp_server] = { type: 'http', url: `${o.serverUrl.replace(/\/+$/, '')}/mcp` };
   }
+  args.push('--mcp-config', JSON.stringify({ mcpServers: servers }));
   return args;
 }
 
@@ -55,6 +62,10 @@ const request = (request_id: string, body: object) => line({ type: 'control_requ
 
 /** The first line to write: the CLI answers it once it is ready. */
 export const initializeLine = (id: string) => request(id, { subtype: 'initialize' });
+/** Asks how the tool servers are; it answers before the first message too. */
+export const serversLine = (id: string) => request(id, { subtype: 'mcp_status' });
+/** Has it connect to a tool server again. */
+export const reconnectLine = (id: string, server: string) => request(id, { subtype: 'mcp_reconnect', serverName: server });
 export const interruptLine = (id: string) => request(id, { subtype: 'interrupt' });
 /** Takes back a message that was not read yet. The answer says whether it was in time. */
 export const cancelLine = (id: string, uuid: string) => request(id, { subtype: 'cancel_async_message', message_uuid: uuid });
@@ -75,12 +86,15 @@ export function answerLine(question: ChatQuestion, o: { allow: boolean; message?
 /** To a request of the CLI that the runner has no answer for: without one, it would wait for ever. */
 export const refuseLine = (id: string) => line({ type: 'control_response', response: { subtype: 'error', request_id: id, error: 'Plan desk does not support this request.' } });
 
+/** The tool servers by name, each with the CLI's word for how it is. */
+export type Servers = Record<string, string>;
+
 /** What one line of the CLI means to a chat. */
 export type ChatLine =
   /** A request of ours was answered. */
-  | { is: 'answered'; id: string; ok: boolean }
+  | { is: 'answered'; id: string; ok: boolean; servers?: Servers }
   /** A turn begins. */
-  | { is: 'turn' }
+  | { is: 'turn'; servers?: Servers }
   /** The agent has read that message. */
   | { is: 'read'; uuid: string }
   /** A piece of the text it is writing. */
@@ -98,6 +112,9 @@ export type ChatLine =
 
 const obj = (v: unknown): Record<string, any> => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, any>) : {});
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
+/** Nothing when the line has no such list. */
+const serversIn = (list: unknown): { servers?: Servers } =>
+  Array.isArray(list) ? { servers: Object.fromEntries(list.map(obj).filter((s) => str(s.name)).map((s) => [s.name, str(s.status)])) } : {};
 
 /** null for a line that means nothing to a chat, and for one that is not JSON. */
 export function readLine(raw: string, now: () => number = Date.now): ChatLine | null {
@@ -112,7 +129,7 @@ export function readLine(raw: string, now: () => number = Date.now): ChatLine | 
   switch (e.type) {
     case 'control_response': {
       const r = obj(e.response);
-      return { is: 'answered', id: str(r.request_id), ok: r.subtype === 'success' && obj(r.response).cancelled !== false };
+      return { is: 'answered', id: str(r.request_id), ok: r.subtype === 'success' && obj(r.response).cancelled !== false, ...serversIn(obj(r.response).mcpServers) };
     }
     case 'control_request': {
       const r = obj(e.request);
@@ -122,7 +139,7 @@ export function readLine(raw: string, now: () => number = Date.now): ChatLine | 
     case 'control_cancel_request':
       return { is: 'question-gone', id: str(e.request_id) };
     case 'system':
-      return e.subtype === 'init' ? { is: 'turn' } : null;
+      return e.subtype === 'init' ? { is: 'turn', ...serversIn(e.mcp_servers) } : null;
     case 'stream_event': {
       // With a parent, it is a helper agent's text, not the answer.
       if (e.parent_tool_use_id) return null;

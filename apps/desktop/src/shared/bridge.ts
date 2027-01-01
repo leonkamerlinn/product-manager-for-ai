@@ -249,6 +249,8 @@ export interface DeskCalls {
   drafts(ids: number[]): Record<number, number>;
   keepChanges(id: number, paths: string[] | null): void;
   discardChanges(id: number, paths: string[] | null): void;
+  /** Writes down in the chat that the owner marked these tasks done on its card. Plan desk knows it already. */
+  tasksMarkedDone(id: number, tasks: number[]): void;
   closeChat(id: number): void;
   /** A picture in a chat, as a data address. */
   chatImage(id: number, name: string): string;
@@ -341,7 +343,7 @@ export interface DeskCalls {
 export const CALLS = [
   ...(['about', 'openLink', 'signIn', 'signOut', 'badge', 'closeWindow', 'unsaved', 'freeSpace'] as const),
   ...(['runner', 'sync', 'stopRun', 'startRun', 'runs', 'runFeed'] as const),
-  ...(['chat', 'createChat', 'sendMessage', 'haltChat', 'answerChat', 'undoChat', 'drafts', 'keepChanges', 'discardChanges', 'closeChat', 'chatImage'] as const),
+  ...(['chat', 'createChat', 'sendMessage', 'haltChat', 'answerChat', 'undoChat', 'drafts', 'keepChanges', 'discardChanges', 'tasksMarkedDone', 'closeChat', 'chatImage'] as const),
   ...(['settings', 'changeSettings', 'startsAtLogin', 'setStartsAtLogin', 'signInRunner', 'addRepository', 'removeRepository', 'projectsFolder', 'chooseFolder', 'suggestNames', 'newProject'] as const),
   ...(['away', 'gitHub', 'cloneProject', 'cancelClone', 'locateProject', 'deletion', 'deleteProject', 'publishLook', 'publish'] as const),
   ...(['folder', 'branches', 'switchBranch', 'watch', 'list', 'read', 'write', 'rename', 'trash', 'showInFinder', 'allFiles', 'search'] as const),

@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setUp } from '../setup.ts';
 import { CHAT_CHILDREN, signal, startOf, stopLeftovers, writeChildren, type Child } from '../children.ts';
-import { expandHome, type RunnerConfig } from '../config.ts';
+import { expandHome, inTerminal, type DriverConfig, type RunnerConfig } from '../config.ts';
 import { ClaudeDriver } from '../drivers.ts';
 import { entriesOf, shownSummary, type FeedEntry, type FeedKind, type FeedState } from '../feed.ts';
 import { ensureGuardHooks, guardEnv } from '../guard.ts';
@@ -17,12 +17,16 @@ import { allowedServersOf, runSettings } from '../runSettings.ts';
 import { copyState, repairCopies } from '../oldCopies.ts';
 import { awayReason, copyInto, ensureChatWorktree, git, notIgnored, originUrl, removeChatWorktree, repoIsThere } from '../worktree.ts';
 import { startCli, type Cli, type CliEnd } from './cli.ts';
-import { answerLine, cancelLine, chatArgs, initializeLine, interruptLine, readLine, refuseLine, userLine, type ChatQuestion, type Image } from './protocol.ts';
+import { answerLine, cancelLine, chatArgs, initializeLine, interruptLine, readLine, reconnectLine, refuseLine, serversLine, userLine, type ChatQuestion, type Image, type Servers } from './protocol.ts';
 import { allOf, changedPaths, discardFiles, dropSnapshots, keepFiles, restoreSnapshot, takeSnapshot } from './snapshot.ts';
 import { chatStore } from './store.ts';
+import { CHAT_SERVER, SUGGEST } from './suggest.ts';
 
 /** The first three are the agent's; in the others it waits for the owner's next message. */
 export type ChatState = 'starting' | 'working' | 'asking' | 'idle' | 'stopped' | 'failed' | 'limit';
+
+/** Whether the agent has Plan desk's tools: `signed-out`: its account is not signed in there. `missing`: the account does not know the server. `failed`: it did not answer. */
+export type DeskState = 'connected' | 'signed-out' | 'missing' | 'failed';
 
 /** A message the agent has not read yet. */
 export interface Queued {
@@ -47,6 +51,8 @@ export interface Chat {
   /** In words, what it is doing or what went wrong; '' when the state says it all. */
   detail: string;
   limited_until: string | null;
+  /** As it was when it was last looked at; absent until then. */
+  desk?: DeskState;
   worktree: string | null;
   branch: string | null;
   /** What the branch was cut from. */
@@ -113,6 +119,8 @@ export interface Chats {
   /** `paths`: null for every changed file. `message`: null for the owner's last message. */
   keep(id: number, paths: string[] | null, message: string | null): Promise<void>;
   discard(id: number, paths: string[] | null): Promise<void>;
+  /** The owner marked these tasks done, on a card of this chat: it is written down, and the agent hears of it. */
+  markedDone(id: number, tasks: number[]): void;
   /** Removes the chat and its copy, with what was not kept. The branch stays. */
   close(id: number): Promise<void>;
 }
@@ -135,6 +143,9 @@ export interface ChatsDeps {
 }
 
 const SETUP_MS = 15 * 60_000;
+/** A tool server that is still connecting is waited for this long, and asked about this often. */
+const SERVERS_MS = 5000;
+const SERVERS_EVERY_MS = 200;
 const TEXT_MAX = 400_000;
 const IMAGES_MAX = 10;
 /** 5 MB, as base64. */
@@ -155,13 +166,44 @@ function firstLine(text: string, max: number): string {
 }
 
 const naming = (paths: string[]) => (paths.length <= 4 ? paths.join(', ') : `${paths.slice(0, 3).join(', ')} and ${paths.length - 3} more files`);
+const numbered = (tasks: number[]) => tasks.map((t) => `#${t}`).join(', ').replace(/, ([^,]*)$/, ' and $1');
 const indented = (text: string) => text.trim().replace(/\n/g, '\n  ');
+
+function deskStateOf(servers: Servers, name: string): DeskState | null {
+  const status = servers[name];
+  if (status === 'connected') return 'connected';
+  // It is not known yet.
+  if (status === 'pending') return null;
+  return status === undefined ? 'missing' : status === 'needs-auth' ? 'signed-out' : 'failed';
+}
+
+/** What the owner is told of an account whose agents have no tools of Plan desk, and the command that helps. */
+function withoutDesk(state: Exclude<DeskState, 'connected'>, account: string, driver: DriverConfig, server: string): { text: string; command: string } {
+  const cli = inTerminal(driver);
+  const signIn = `${cli} mcp login ${driver.mcp_server}`;
+  const [what, command] = {
+    'signed-out': [`The ${account} account is not signed in to Plan desk, so this agent cannot see your tasks. Sign it in once in a terminal, then send your next message:`, signIn],
+    missing: [`The ${account} account does not know Plan desk yet, so this agent cannot see your tasks. Add it once in a terminal, then send your next message:`, `${cli} mcp add --transport http --scope user ${driver.mcp_server} ${server.replace(/\/+$/, '')}/mcp && ${signIn}`],
+    failed: [`The ${account} account could not reach Plan desk, so this agent cannot see your tasks. Your next message tries again. To see what is wrong, in a terminal:`, `${cli} mcp list`],
+  }[state];
+  return { text: `${what} ${command}`, command };
+}
+const NO_TOOLS = "You cannot see or change Plan desk's tasks in this chat: your account has no connection to it, and a note in the chat tells the owner how to connect it. When a message is about those tasks, say that first, in a sentence. Do not work out from notes, files or git history which tasks there are or which are done, unless the owner asks for just that.";
+const TOOLS_NOW = "You have Plan desk's tools now: your account is connected to it.";
+
+/** Takes back what the agent was to hear of its tools: it is about to be another way. A message it has not read may carry it already. */
+function untell(chat: Chat): void {
+  const others = (told: string[]) => told.filter((t) => t !== NO_TOOLS && t !== TOOLS_NOW);
+  chat.tell = others(chat.tell);
+  for (const q of chat.queued) q.told = others(q.told);
+}
 
 /** What an agent in a chat is told besides the owner's messages. */
 export function toldText(chat: Pick<Chat, 'branch' | 'project'>, repo: { test_command?: string; dev_command?: string } | undefined): string {
   return [
     `You are in a chat with the owner of the project "${chat.project}", who reads along in Plan desk and answers you there.`,
     `This is not a Plan desk task: do what the owner's messages ask, without a plan to hand in first. Do not claim, plan or change Plan desk tasks unless the owner asks for it.`,
+    `Only the owner marks a task done. When they ask you to close tasks or mark them done, look at the tasks as they are now (peek_tasks), then call ${SUGGEST} with those that are done and wait for their review, each with your reason. The owner sees them on a card in this chat and marks them done with one press. Say in a sentence what is missing for the others.`,
     `You work in a copy of the repository made for this chat${chat.branch ? `, on the branch ${chat.branch}` : ''}. When a message asks for a change, edit the files right away. The owner sees every change and keeps or discards it, file by file, and can take the files back to before any message.`,
     `Do not commit, push, open a pull request, merge, or change branches: the owner does that with buttons.`,
     ...(repo?.test_command ? [`The project's tests run with: ${repo.test_command}`] : []),
@@ -181,7 +223,7 @@ interface Live {
   /** The messages the process was given. */
   sent: Set<string>;
   /** Our requests the process has not answered. */
-  waiting: Map<string, (ok: boolean) => void>;
+  waiting: Map<string, (ok: boolean, servers?: Servers) => void>;
   /** The last one still ending. */
   leaving: Promise<unknown>;
   questions: ChatQuestion[];
@@ -340,6 +382,54 @@ export function createChats(deps: ChatsDeps): Chats {
     });
   }
 
+  /** Looks whether the agent has Plan desk's tools before it gets a message, so that it need not find out by itself. `again`: the process is asked to connect first. */
+  async function lookForDesk(l: Live, cli: Cli, again = false): Promise<void> {
+    const end = Date.now() + SERVERS_MS;
+    /** null when it does not say it: an older CLI, one that is gone, or no answer in time. */
+    const asked = async (lineOf: (id: string) => string): Promise<Servers | null> => {
+      const id = randomUUID();
+      let late: ReturnType<typeof setTimeout> | undefined;
+      const answer = new Promise<Servers | null>((done) => {
+        l.waiting.set(id, (_ok, servers) => done(servers ?? null));
+        late = setTimeout(() => done(null), Math.max(0, end - Date.now()));
+      });
+      cli.write(lineOf(id));
+      const servers = await Promise.race([answer, cli.done.then(() => null)]);
+      clearTimeout(late);
+      l.waiting.delete(id);
+      return servers;
+    };
+    if (again) await asked((id) => reconnectLine(id, accountOf(l.chat.account).mcp_server));
+    // Stopped meanwhile, the next message may be for another account.
+    while (l.cli === cli && !l.halted) {
+      const servers = await asked(serversLine);
+      if (!servers || l.cli !== cli || l.halted) return;
+      if (deskIs(l, servers, Date.now() + SERVERS_EVERY_MS > end)) return;
+      await new Promise((r) => setTimeout(r, SERVERS_EVERY_MS));
+    }
+  }
+
+  /** What the CLI said of its tool servers. A change is told, to the owner now and to the agent with the next message. False while it is not known; `late`: it was waited for long enough, and counts as not answering. */
+  function deskIs(l: Live, servers: Servers, late = false): boolean {
+    const { chat } = l;
+    const driver = accountOf(chat.account);
+    const state = deskStateOf(servers, driver.mcp_server) ?? (late ? 'failed' : null);
+    if (!state) return false;
+    const was = chat.desk;
+    if (state === was) return true;
+    chat.desk = state;
+    if (state !== 'connected') {
+      add(l, 'note', withoutDesk(state, chat.account, driver, deps.config().server));
+      if (was === undefined || was === 'connected') chat.tell.push(NO_TOOLS);
+    } else if (was !== undefined) {
+      add(l, 'note', { text: `The ${chat.account} account is connected to Plan desk now.` });
+      untell(chat);
+      chat.tell.push(TOOLS_NOW);
+    }
+    changed(l);
+    return true;
+  }
+
   function interrupt(l: Live, why: 'stop' | 'now'): void {
     const { cli } = l;
     if (!cli) return;
@@ -416,6 +506,7 @@ export function createChats(deps: ChatsDeps): Chats {
       .filter((e) => e.kind === 'you')
       .map((e) => `- ${indented(String(e.data.text)).slice(0, 2000)}`)
       .slice(-20);
+    if (chat.desk && chat.desk !== 'connected' && !chat.tell.includes(NO_TOOLS)) chat.tell.push(NO_TOOLS);
     if (before.length) chat.tell.push(`This chat began in a session you cannot see. The files hold the work so far. What the owner wrote before, oldest first:\n${before.join('\n')}`);
   }
 
@@ -427,7 +518,13 @@ export function createChats(deps: ChatsDeps): Chats {
     if (l.cli && chat.worktree && existsSync(chat.worktree)) {
       const ours = l.inTurn || (await copyState(repoOf(chat.project).path, chat.worktree)) === 'ours';
       // It is there. Nothing of the repository is changed, which a task may hold for as long as a fetch takes.
-      if (ours && l.startedWith === wanted(chat)) return;
+      if (ours && l.startedWith === wanted(chat)) {
+        // The owner may have signed the account in since. An agent at work is not kept waiting for that.
+        const idle = !l.inTurn && !chat.queued.some((q) => l.sent.has(q.uuid));
+        if (l.cli && idle && chat.desk && chat.desk !== 'connected') await lookForDesk(l, l.cli, true);
+        if (l.halted) throw new Halted();
+        return;
+      }
       if (!ours) {
         // Before the copy is moved from under it.
         leave(l);
@@ -444,7 +541,7 @@ export function createChats(deps: ChatsDeps): Chats {
     const driver = accountOf(chat.account);
     const settings = join(store.folder(chat.id), 'settings.json');
     mkdirSync(store.folder(chat.id), { recursive: true });
-    writeFileSync(settings, runSettings({ gate: null, allowedServers: allowedServersOf(driver) ?? [driver.mcp_server] }));
+    writeFileSync(settings, runSettings({ gate: null, allowedServers: [...(allowedServersOf(driver) ?? [driver.mcp_server]), CHAT_SERVER] }));
     const serverUrl = deps.config().server;
     const guard = guardEnv({ hooks: ensureGuardHooks(home), branch: chat.branch!, origin: await originUrl(repoPath) });
     if (l.halted) throw new Halted();
@@ -478,6 +575,8 @@ export function createChats(deps: ChatsDeps): Chats {
     ready = answer === 'ready';
     if (ready) {
       void cli.done.then((end) => l.cli === cli && ended(l, end));
+      await lookForDesk(l, cli);
+      if (l.halted) throw new Halted();
       return;
     }
     const { said } = l;
@@ -543,7 +642,7 @@ export function createChats(deps: ChatsDeps): Chats {
     if (!line) return;
     switch (line.is) {
       case 'answered':
-        l.waiting.get(line.id)?.(line.ok);
+        l.waiting.get(line.id)?.(line.ok, line.servers);
         l.waiting.delete(line.id);
         return;
       case 'turn':
@@ -555,6 +654,7 @@ export function createChats(deps: ChatsDeps): Chats {
           chat.session_started = true;
           changed(l);
         }
+        if (line.servers) deskIs(l, line.servers);
         return;
       case 'read': {
         const at = chat.queued.findIndex((q) => q.uuid === line.uuid);
@@ -801,6 +901,9 @@ export function createChats(deps: ChatsDeps): Chats {
       if (!busy) checkAccount(account);
       if (account !== chat.account) {
         chat.account = account;
+        // It has a sign-in of its own, which was not looked at.
+        delete chat.desk;
+        untell(chat);
         newSession(l);
       }
       chat.model = model;
@@ -824,7 +927,10 @@ export function createChats(deps: ChatsDeps): Chats {
         // Not begun: the copy is being made, or the CLI started.
         l.halted = true;
         l.abortSetup?.();
-        l.cli?.kill();
+        // Let go at once: a message sent right after this must not meet a process that is ending.
+        const { cli } = l;
+        leave(l);
+        cli?.kill();
         become(l, 'stopped');
       } else {
         for (const q of given) {
@@ -902,6 +1008,14 @@ export function createChats(deps: ChatsDeps): Chats {
         add(l, 'note', { text: `You discarded the changes to ${naming(chosen)}.${left}`, n: mine });
         changed(l);
       }),
+
+    markedDone(id, tasks) {
+      const l = live(id);
+      if (!tasks.length) return;
+      l.chat.tell.push(`The owner marked task${tasks.length > 1 ? 's' : ''} ${numbered(tasks)} done.`);
+      add(l, 'note', { text: `You marked ${numbered(tasks)} done.`, done: tasks });
+      changed(l);
+    },
 
     async close(id) {
       const l = live(id);

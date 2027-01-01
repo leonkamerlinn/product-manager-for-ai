@@ -78,6 +78,7 @@ export function ChatPane({ id }: { id: number }) {
 
   const image = useCallback((name: string) => desk.chatImage(id, name), [id]);
   const checkpoints = view?.chat.checkpoints;
+  const project = view?.chat.project ?? '';
   const still = !!view && ['idle', 'stopped', 'failed', 'limit'].includes(view.chat.state);
   const actions = useMemo(
     (): FeedActions => ({
@@ -85,8 +86,9 @@ export function ChatPane({ id }: { id: number }) {
       onUndo: (n) => void attempt(() => desk.undoChat(id, n)),
       undoable: still ? new Set(checkpoints?.map((c) => c.n)) : new Set(),
       picture: image,
+      chat: { id, project },
     }),
-    [id, checkpoints, still, image],
+    [id, project, checkpoints, still, image],
   );
 
   if (!view)

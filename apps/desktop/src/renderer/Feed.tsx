@@ -6,6 +6,7 @@ import { attempt, desk, onDesk } from './desk.ts';
 import { blocksOf, type Block, type Step } from './feed.ts';
 import { colour } from './monaco.ts';
 import { Icon, Pencil } from './parts.tsx';
+import { SuggestCard } from './SuggestCard.tsx';
 
 /** The feed of a chat with what comes in added to it. */
 export interface FeedActions {
@@ -14,6 +15,8 @@ export interface FeedActions {
   onUndo?: (n: number) => void;
   undoable?: Set<number>;
   picture?: (name: string) => Promise<string>;
+  /** The chat it is, for what the owner does on a card. */
+  chat?: { id: number; project: string };
 }
 
 /** The agent's words, with its code in colour. */
@@ -115,9 +118,12 @@ const BlockView = memo(function BlockView({ block, live, actions }: { block: Blo
     case 'note':
       return (
         <div className={block.wrong ? 'note wrong' : 'note'}>
-          {block.text} {undo(block.n, 'Undo this')}
+          {block.text} {block.command && <code>{block.command}</code>}
+          {undo(block.n, 'Undo this')}
         </div>
       );
+    case 'suggest':
+      return actions.chat ? <SuggestCard chat={actions.chat} card={block.key} tasks={block.tasks} marked={block.marked} newest={block.newest} /> : null;
   }
 });
 

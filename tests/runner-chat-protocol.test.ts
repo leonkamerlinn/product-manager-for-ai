@@ -2,7 +2,7 @@
 // here are as Claude Code 2.1.358 printed them, shortened.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { answerLine, cancelLine, chatArgs, initializeLine, interruptLine, readLine, userLine } from '../runner/chat/protocol.ts';
+import { answerLine, cancelLine, chatArgs, initializeLine, interruptLine, readLine, reconnectLine, serversLine, userLine } from '../runner/chat/protocol.ts';
 
 const driver = { command: 'claude', permission_mode: 'auto', mcp_server: 'pm', strict_mcp: false } as const;
 
@@ -21,11 +21,20 @@ test('the arguments: two-way, questions to the runner, its own settings and what
   assert.equal(of('--settings'), '/s.json');
   assert.equal(of('--append-system-prompt'), 'You are in a chat.');
   assert.equal(args.includes('--strict-mcp-config'), false);
+  // Plan desk's tools and the chat's own are used without a question.
+  assert.equal(of('--allowedTools'), 'mcp__pm,mcp__plandesk-chat');
+  const own = JSON.parse(of('--mcp-config')).mcpServers;
+  assert.deepEqual(Object.keys(own), ['plandesk-chat'], "the account's own servers stay as they are");
+  assert.equal(own['plandesk-chat'].command, process.execPath);
+  assert.match(own['plandesk-chat'].args.at(-1), /runner\/chat\/tools\.ts$/);
 
   const again = chatArgs({ driver: { ...driver, strict_mcp: true }, session: 'abc', resume: true, model: null, effort: null, settings: '/s.json', told: 'x', serverUrl: 'https://desk.example/' });
   assert.equal(again[again.indexOf('--resume') + 1], 'abc');
   assert.equal(again.includes('--session-id') || again.includes('--model') || again.includes('--effort'), false);
-  assert.deepEqual(JSON.parse(again[again.indexOf('--mcp-config') + 1]), { mcpServers: { pm: { type: 'http', url: 'https://desk.example/mcp' } } });
+  assert.ok(again.includes('--strict-mcp-config'));
+  const only = JSON.parse(again[again.indexOf('--mcp-config') + 1]).mcpServers;
+  assert.deepEqual(only.pm, { type: 'http', url: 'https://desk.example/mcp' });
+  assert.deepEqual(Object.keys(only).sort(), ['plandesk-chat', 'pm']);
 });
 
 test('what is written to it: one JSON line each', () => {
@@ -34,6 +43,8 @@ test('what is written to it: one JSON line each', () => {
     return JSON.parse(line);
   };
   assert.deepEqual(parse(initializeLine('i1')), { type: 'control_request', request_id: 'i1', request: { subtype: 'initialize' } });
+  assert.deepEqual(parse(serversLine('m1')), { type: 'control_request', request_id: 'm1', request: { subtype: 'mcp_status' } });
+  assert.deepEqual(JSON.parse(reconnectLine('m2', 'pm')), { type: 'control_request', request_id: 'm2', request: { subtype: 'mcp_reconnect', serverName: 'pm' } });
   assert.deepEqual(parse(interruptLine('x1')), { type: 'control_request', request_id: 'x1', request: { subtype: 'interrupt' } });
   assert.deepEqual(parse(cancelLine('c1', 'u1')), { type: 'control_request', request_id: 'c1', request: { subtype: 'cancel_async_message', message_uuid: 'u1' } });
   assert.deepEqual(parse(userLine('u1', 'two\nlines', [{ media_type: 'image/png', data: 'AAAA' }])), {
@@ -58,7 +69,10 @@ test('what its lines mean', () => {
   const cancelled = (yes: boolean) => line({ type: 'control_response', response: { subtype: 'success', request_id: 'c1', response: { cancelled: yes, message_uuid: 'u1' } } });
   assert.deepEqual(cancelled(true), { is: 'answered', id: 'c1', ok: true });
   assert.deepEqual(cancelled(false), { is: 'answered', id: 'c1', ok: false }, 'it was read already');
-  assert.deepEqual(line({ type: 'system', subtype: 'init', mcp_servers: [] }), { is: 'turn' });
+  const status = (mcpServers: unknown) => line({ type: 'control_response', response: { subtype: 'success', request_id: 'm1', response: { mcpServers } } });
+  assert.deepEqual(status([{ name: 'pm', status: 'needs-auth', scope: 'user' }, { name: 'plandesk-chat', status: 'connected' }, { status: 'connected' }]), { is: 'answered', id: 'm1', ok: true, servers: { pm: 'needs-auth', 'plandesk-chat': 'connected' } });
+  assert.deepEqual(line({ type: 'system', subtype: 'init', mcp_servers: [{ name: 'pm', status: 'pending', source: 'user' }] }), { is: 'turn', servers: { pm: 'pending' } });
+  assert.deepEqual(line({ type: 'system', subtype: 'init' }), { is: 'turn' }, 'a CLI that says nothing of its servers');
   assert.deepEqual(line({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1798657200 } }), { is: 'limit', until: 1798657200000 });
   assert.equal(line({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', resetsAt: 1798657200, overageStatus: 'rejected' } }), null);
   assert.deepEqual(line({ type: 'user', uuid: 'u1', isReplay: true, message: { role: 'user', content: [{ type: 'text', text: 'hi' }] } }), { is: 'read', uuid: 'u1' });

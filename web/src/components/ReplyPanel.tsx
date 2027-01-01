@@ -4,6 +4,7 @@ import { href } from '../nav.ts';
 import { suggestion } from '../builders.ts';
 import { pendingCheck } from '../checks.ts';
 import { useProjectInfo } from '../projects.ts';
+import { unseen, unsentOf } from '../unsent.ts';
 import { AutoDoneInfo, CheckDoneInfo, ReplyInfo } from './Explanations.tsx';
 import type { Message, MessageKind, TaskDetail } from '../../../server/domain/types.ts';
 
@@ -43,7 +44,7 @@ export interface Reply {
  * and the server refuses the send if that text changed after you saw it.
  * `flush` saves any answer, result or comment still being typed, so the preview includes it.
  */
-export function useReply(detail: TaskDetail, { testing, flush }: { testing: boolean; flush: () => Promise<void> }): Reply {
+export function useReply(detail: TaskDetail, { flush }: { flush: () => Promise<void> }): Reply {
   const { task } = detail;
   const [kind, setKind] = useState<MessageKind | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -128,30 +129,8 @@ export function useReply(detail: TaskDetail, { testing, flush }: { testing: bool
       // Results and comments still unsent never reach Claude once the task is done, so ask first.
       await flush();
       const fresh = await api.task(task.id);
-      const latest = Math.max(0, ...fresh.tests.map((s) => s.round));
-      // Failures, skips, notes and screenshots Claude would never see.
-      const unseen = testing
-        ? fresh.tests.filter(
-            (s) =>
-              s.round === latest &&
-              !s.sent_message_id &&
-              (s.result?.outcome === 'fail' ||
-                s.result?.outcome === 'skip' ||
-                !!s.result?.note.trim() ||
-                fresh.reply_images.some((i) => i.step_id === s.id)),
-          ).length
-        : 0;
-      const comments = fresh.comments.filter((c) => !c.sent_message_id).length;
-      const unsent = [
-        unseen ? `${unseen} step${unseen === 1 ? ' has' : 's have'} results you haven't sent (failures, skips, notes or screenshots)` : '',
-        comments ? `${unseen ? 'you have ' : 'You have '}${comments} comment${comments === 1 ? '' : 's'} you haven't sent` : '',
-      ].filter(Boolean);
-      if (
-        unsent.length &&
-        !window.confirm(`${unsent.join(', and ')}. Mark it done anyway? Claude won't see ${unseen + comments === 1 ? 'it' : 'them'}.`)
-      ) {
-        return;
-      }
+      const unsent = unsentOf(fresh);
+      if (unsent && !window.confirm(`${unsent.words}. Mark it done anyway? ${unseen(unsent.count)}.`)) return;
       await api.done(task.id);
       setSent('Marked done.');
     } catch (e) {

@@ -170,6 +170,10 @@ export function expandHome(path: string): string {
   return path;
 }
 
+/** An account's CLI as the owner types it. The folder is named either way: their own terminal may have another one set. */
+export const inTerminal = (driver?: Pick<DriverConfig, 'command' | 'config_dir'>): string =>
+  driver?.config_dir ? `CLAUDE_CONFIG_DIR=${driver.config_dir} ${driver.command}` : `env -u CLAUDE_CONFIG_DIR ${driver?.command ?? 'claude'}`;
+
 export const configPath = (home: string) => join(home, 'config.json');
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);

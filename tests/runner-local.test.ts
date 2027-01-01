@@ -172,6 +172,15 @@ test('what is wrong with a call is said, and nothing is done', async (t) => {
   assert.deepEqual((await l.get('/state')).data.chats, []);
 });
 
+test('tasks the owner marked done on a card are written down in the chat', async (t) => {
+  const l = await local(t);
+  const { id } = (await l.post('/chats', { project: 'alpha', text: 'suggest 26 Merged.' })).data as Chat;
+  await l.idle(id);
+  assert.equal((await l.post(`/chats/${id}/done`, { tasks: [26] })).status, 200);
+  assert.equal(((await l.get(`/chats/${id}`)).data as ChatView).feed.at(-1)!.data.text, 'You marked #26 done.');
+  for (const bad of [{}, { tasks: [] }, { tasks: [0] }, { tasks: ['26'] }]) assert.equal((await l.post(`/chats/${id}/done`, bad)).status, 400, JSON.stringify(bad));
+});
+
 test('pictures go in with a message and come out as they were', async (t) => {
   const l = await local(t);
   const png = Buffer.from([137, 80, 78, 71, 1, 2, 3, 0, 255]);
