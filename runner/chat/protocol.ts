@@ -9,6 +9,8 @@
 //   - A `system/init` line comes before every turn, not only the first.
 //   - `mcp_status` says how its tool servers are before any message: `connected`, `pending`,
 //     `needs-auth`, `failed`. Those that the settings do not allow are not in the list.
+//   - It keeps the connections it began with. `mcp_reconnect` has it look again: a sign-in made in
+//     another terminal meanwhile, or a server added there, is found without a new process.
 import type { DriverConfig } from '../config.ts';
 import { CHAT_SERVER, chatTools } from './suggest.ts';
 
@@ -62,6 +64,8 @@ const request = (request_id: string, body: object) => line({ type: 'control_requ
 export const initializeLine = (id: string) => request(id, { subtype: 'initialize' });
 /** Asks how the tool servers are; it answers before the first message too. */
 export const serversLine = (id: string) => request(id, { subtype: 'mcp_status' });
+/** Has it connect to a tool server again. */
+export const reconnectLine = (id: string, server: string) => request(id, { subtype: 'mcp_reconnect', serverName: server });
 export const interruptLine = (id: string) => request(id, { subtype: 'interrupt' });
 /** Takes back a message that was not read yet. The answer says whether it was in time. */
 export const cancelLine = (id: string, uuid: string) => request(id, { subtype: 'cancel_async_message', message_uuid: uuid });

@@ -24,7 +24,7 @@ The owner asked a chat in the desktop app: "You can close tasks that are already
 **Tasks that look done.** The agent looks at the tasks as they are now, then shows a card:
 
 ```
-The agent thinks these are done
+The agent thinks these are done. Untick what is not.
 ☑ #26 PM app running on the server         Open
       You confirmed it, and it has been monitored since.
 ☐ #22 Mac disk nearly full                 Open
@@ -32,7 +32,7 @@ The agent thinks these are done
       You have 1 comment you haven't sent: Claude won't see it.
   #14 Support and resistance zones         Open
       Building: only a task that waits for your review can be marked done.
-[Mark 1 done]
+[Mark done]
 ```
 
 - Title and state come from Plan desk, with the owner's sign-in, never from the agent. Only the reason is the agent's.
@@ -43,7 +43,7 @@ The agent thinks these are done
 ## Approach
 
 - **Is it connected?** The CLI answers `mcp_status` on its two-way line before the first message (seen with 2.1.358: `connected`, `needs-auth`, `pending`, `failed`). `pending` is asked again for five seconds at most. Each turn's `init` line says it too. A CLI without `mcp_status` changes nothing: the chat goes on, and the `init` line tells.
-- **Signed in meanwhile:** while an account is not connected, its CLI is started again for the next message, unless the agent is at work.
+- **Signed in meanwhile:** while an account is not connected, its CLI is asked to connect again (`mcp_reconnect`) before each message, unless the agent is at work. It finds a sign-in made in another terminal, and a server added there, within 50 ms (tried with 2.1.358). Starting the CLI again would find them too, but ends what the agent left running, such as a dev server.
 - **No button that signs in:** `claude mcp login` refuses to run without a terminal.
 - **The card's tool** is the chat's own, `suggest_done` of the server `plandesk-chat`: a small program of the runner that each chat's CLI starts (`runner/chat/tools.ts`). Plan desk's own `pm` server is not it, as every other Claude session would see a tool there whose card is only in this app. The tool changes nothing and knows nothing; the runner writes the call into the chat's feed as a `suggest` entry, and the page makes the card of that.
 - **Marking done** is the call of the task page's button, `POST /api/tasks/<id>/done`, from the page through the main process. The runner only writes down that it happened (`POST /chats/<id>/done` on its socket).

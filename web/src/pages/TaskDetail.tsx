@@ -915,7 +915,6 @@ function TaskView({ d, refreshError }: { d: TaskPage; refreshError: string | nul
   // While there are steps to test, they come right after the description: they are what the page asks of you.
   const testing = task.status === 'needs_review' && currentSteps(d).length > 0;
   const reply = useReply(d, {
-    testing,
     // Everything still being typed, saved before a preview or a send so the text includes it.
     flush: async () => {
       await answers.flush();

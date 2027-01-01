@@ -7,8 +7,9 @@
 //   suggest <id> <why> (names a task that looks done; more of them after a |)
 // FAKE_CHAT is a JSON object: `dir` (its sessions and a line for each start), `mute` (answers no
 // initialize), `deaf` (takes no notice of an interrupt), `resetsAt`, `old` (knows no mcp_status).
-// How its tool servers are is in <dir>/servers.json, by name: {"pm": "needs-auth"}. Of a list, each
-// question takes the next, and the last one stays. Without the file all is connected.
+// How its tool servers are is in <dir>/servers.json, by name: {"pm": "needs-auth"}. Like the real one it
+// keeps what it began with until it is asked to connect again. Of a list, each question takes the
+// next, and the last one stays. Without the file all is connected.
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -26,10 +27,14 @@ const session = resumed ?? flag('--session-id') ?? 'none';
 const store = join(spec.dir, `session-${(process.env.CLAUDE_CONFIG_DIR ?? 'default').replace(/\W/g, '_')}-${session}`);
 appendFileSync(join(spec.dir, 'starts.jsonl'), `${JSON.stringify({ args, cwd: process.cwd(), pid: process.pid, session, resumed: resumed !== null, configDir: process.env.CLAUDE_CONFIG_DIR ?? null, branch: process.env.PLANDESK_TASK_BRANCH ?? null })}\n`);
 
-let asked = 0;
-function servers(): { name: string; status: string }[] {
+type Said = Record<string, string>;
+const look = (): Said | Said[] => {
   const file = join(spec.dir, 'servers.json');
-  const said = existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Record<string, string> | Record<string, string>[]) : { pm: 'connected' };
+  return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Said | Said[]) : { pm: 'connected' };
+};
+let asked = 0;
+let said = look();
+function servers(): { name: string; status: string }[] {
   const now = Array.isArray(said) ? said[Math.min(asked++, said.length - 1)] : said;
   return Object.entries(now).map(([name, status]) => ({ name, status }));
 }
@@ -187,6 +192,10 @@ input.on('line', (line) => {
   } else if (m.type === 'control_request' && m.request.subtype === 'mcp_status') {
     const response = spec.old ? { subtype: 'error', request_id: m.request_id, error: 'Unknown request' } : { subtype: 'success', request_id: m.request_id, response: { mcpServers: servers() } };
     say({ type: 'control_response', response });
+  } else if (m.type === 'control_request' && m.request.subtype === 'mcp_reconnect') {
+    said = look();
+    const status = Object.fromEntries(servers().map((s) => [s.name, s.status]))[m.request.serverName];
+    say({ type: 'control_response', response: status === 'connected' && !spec.old ? { subtype: 'success', request_id: m.request_id } : { subtype: 'error', request_id: m.request_id, error: `Server status: ${status}` } });
   } else if (m.type === 'control_request' && m.request.subtype === 'interrupt') {
     if (spec.deaf) return;
     say({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { still_queued: queue.map((q) => q.uuid) } } });

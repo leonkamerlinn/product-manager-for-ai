@@ -2,7 +2,7 @@
 // here are as Claude Code 2.1.358 printed them, shortened.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { answerLine, cancelLine, chatArgs, initializeLine, interruptLine, readLine, serversLine, userLine } from '../runner/chat/protocol.ts';
+import { answerLine, cancelLine, chatArgs, initializeLine, interruptLine, readLine, reconnectLine, serversLine, userLine } from '../runner/chat/protocol.ts';
 
 const driver = { command: 'claude', permission_mode: 'auto', mcp_server: 'pm', strict_mcp: false } as const;
 
@@ -44,6 +44,7 @@ test('what is written to it: one JSON line each', () => {
   };
   assert.deepEqual(parse(initializeLine('i1')), { type: 'control_request', request_id: 'i1', request: { subtype: 'initialize' } });
   assert.deepEqual(parse(serversLine('m1')), { type: 'control_request', request_id: 'm1', request: { subtype: 'mcp_status' } });
+  assert.deepEqual(JSON.parse(reconnectLine('m2', 'pm')), { type: 'control_request', request_id: 'm2', request: { subtype: 'mcp_reconnect', serverName: 'pm' } });
   assert.deepEqual(parse(interruptLine('x1')), { type: 'control_request', request_id: 'x1', request: { subtype: 'interrupt' } });
   assert.deepEqual(parse(cancelLine('c1', 'u1')), { type: 'control_request', request_id: 'c1', request: { subtype: 'cancel_async_message', message_uuid: 'u1' } });
   assert.deepEqual(parse(userLine('u1', 'two\nlines', [{ media_type: 'image/png', data: 'AAAA' }])), {

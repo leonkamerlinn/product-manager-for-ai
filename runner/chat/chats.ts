@@ -17,7 +17,7 @@ import { allowedServersOf, runSettings } from '../runSettings.ts';
 import { copyState, repairCopies } from '../oldCopies.ts';
 import { awayReason, copyInto, ensureChatWorktree, git, notIgnored, originUrl, removeChatWorktree, repoIsThere } from '../worktree.ts';
 import { startCli, type Cli, type CliEnd } from './cli.ts';
-import { answerLine, cancelLine, chatArgs, initializeLine, interruptLine, readLine, refuseLine, serversLine, userLine, type ChatQuestion, type Image, type Servers } from './protocol.ts';
+import { answerLine, cancelLine, chatArgs, initializeLine, interruptLine, readLine, reconnectLine, refuseLine, serversLine, userLine, type ChatQuestion, type Image, type Servers } from './protocol.ts';
 import { allOf, changedPaths, discardFiles, dropSnapshots, keepFiles, restoreSnapshot, takeSnapshot } from './snapshot.ts';
 import { chatStore } from './store.ts';
 import { CHAT_SERVER, SUGGEST } from './suggest.ts';
@@ -375,24 +375,27 @@ export function createChats(deps: ChatsDeps): Chats {
     });
   }
 
-  /** How the tool servers are; null from a CLI that does not say it. */
-  function askServers(l: Live): Promise<Servers | null> {
-    const id = randomUUID();
-    return new Promise((done) => {
-      l.waiting.set(id, (_ok, servers) => done(servers ?? null));
-      l.cli?.write(serversLine(id));
-    });
-  }
-
-  /** Looks whether the agent has Plan desk's tools before it gets a message, so that it need not find out by itself. */
-  async function lookForDesk(l: Live, cli: Cli): Promise<void> {
+  /** Looks whether the agent has Plan desk's tools before it gets a message, so that it need not find out by itself. `again`: the process is asked to connect first. */
+  async function lookForDesk(l: Live, cli: Cli, again = false): Promise<void> {
     const end = Date.now() + SERVERS_MS;
-    for (;;) {
+    /** null when it does not say it: an older CLI, one that is gone, or no answer in time. */
+    const asked = async (lineOf: (id: string) => string): Promise<Servers | null> => {
+      const id = randomUUID();
       let late: ReturnType<typeof setTimeout> | undefined;
-      const servers = await Promise.race([askServers(l), cli.done.then(() => null), new Promise<null>((r) => (late = setTimeout(() => r(null), Math.max(0, end - Date.now()))))]);
+      const answer = new Promise<Servers | null>((done) => {
+        l.waiting.set(id, (_ok, servers) => done(servers ?? null));
+        late = setTimeout(() => done(null), Math.max(0, end - Date.now()));
+      });
+      cli.write(lineOf(id));
+      const servers = await Promise.race([answer, cli.done.then(() => null)]);
       clearTimeout(late);
-      if (!servers || l.cli !== cli) return;
-      if (deskIs(l, servers) || Date.now() > end) return;
+      l.waiting.delete(id);
+      return servers;
+    };
+    if (again) await asked((id) => reconnectLine(id, accountOf(l.chat.account).mcp_server));
+    while (l.cli === cli) {
+      const servers = await asked(serversLine);
+      if (!servers || l.cli !== cli || deskIs(l, servers) || Date.now() > end) return;
       await new Promise((r) => setTimeout(r, SERVERS_EVERY_MS));
     }
   }
@@ -505,10 +508,14 @@ export function createChats(deps: ChatsDeps): Chats {
     const { chat } = l;
     if (l.cli && chat.worktree && existsSync(chat.worktree)) {
       const ours = l.inTurn || (await copyState(repoOf(chat.project).path, chat.worktree)) === 'ours';
-      // A process keeps the sign-ins it began with: one without Plan desk's tools makes way, when it is at nothing.
-      const without = chat.desk !== undefined && chat.desk !== 'connected' && !l.inTurn && !chat.queued.some((q) => l.sent.has(q.uuid));
       // It is there. Nothing of the repository is changed, which a task may hold for as long as a fetch takes.
-      if (ours && l.startedWith === wanted(chat) && !without) return;
+      if (ours && l.startedWith === wanted(chat)) {
+        // The owner may have signed the account in since. An agent at work is not kept waiting for that.
+        const idle = !l.inTurn && !chat.queued.some((q) => l.sent.has(q.uuid));
+        if (l.cli && idle && chat.desk && chat.desk !== 'connected') await lookForDesk(l, l.cli, true);
+        if (l.halted) throw new Halted();
+        return;
+      }
       if (!ours) {
         // Before the copy is moved from under it.
         leave(l);

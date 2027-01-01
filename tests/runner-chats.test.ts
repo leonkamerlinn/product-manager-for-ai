@@ -598,19 +598,15 @@ test('an account that is not signed in to Plan desk: the chat says so first, and
   const first = last(texts(feed, 'text'));
   assert.match(first, /^\[From Plan desk: You cannot see or change Plan desk's tasks in this chat[^\]]*\]\n\nrecall$/);
 
-  // Said once. The next message asks again, in a process that looks at the sign-in anew.
+  // Said once. Each message looks again.
   await d.say(id, 'say Hello.');
   assert.equal(notes(d, id).length, 1);
-  assert.equal(d.starts().length, 2);
-  assert.equal(d.starts()[1].resumed, true);
 
   servers(d, { pm: 'connected', 'plandesk-chat': 'connected' });
   assert.match(await heard(d, id), /\[From Plan desk: You have Plan desk's tools now[^\]]*\]\n\nrecall$/);
   assert.deepEqual(notes(d, id).slice(1), ['The claude2 account is connected to Plan desk now.']);
   assert.equal(d.chats.view(id).chat.desk, 'connected');
-  const count = d.starts().length;
-  await d.say(id, 'say Again.');
-  assert.equal(d.starts().length, count, 'connected: the process stays');
+  assert.equal(d.starts().length, 1, 'in the same process: what the agent left running there goes on');
 });
 
 test('an account that does not know Plan desk, and a Plan desk that does not answer, have words of their own', async (t) => {
@@ -640,15 +636,32 @@ test('a server that is still connecting is waited for; a CLI that cannot say it 
   assert.match(await heard(old, b.id), /You cannot see or change Plan desk's tasks/);
 });
 
-test('an agent at work is not ended to look at the sign-in again', async (t) => {
+test('an agent at work is not kept waiting for it: the message after that looks again', async (t) => {
   const d = desk(t);
   servers(d, { pm: 'needs-auth' });
   const { id } = d.chats.create({ project: 'alpha', text: 'hang' });
   await until(() => d.chats.view(id).feed.some((e) => e.kind === 'you'), 'the agent to read it');
+  servers(d, { pm: 'connected' });
   d.chats.send(id, { text: 'say Corrected.' });
   await d.state(id, 'idle');
-  assert.deepEqual(texts(d.chats.view(id).feed, 'text'), ['Corrected.']);
-  assert.equal(d.starts().length, 1);
+  assert.deepEqual([texts(d.chats.view(id).feed, 'text'), d.chats.view(id).chat.desk], [['Corrected.'], 'signed-out']);
+  await d.say(id, 'say Hi.');
+  assert.equal(d.chats.view(id).chat.desk, 'connected');
+});
+
+test('a stop while it is looked at whether the tasks are there: the message comes back at once', async (t) => {
+  const d = desk(t);
+  servers(d, { pm: 'pending' });
+  const { id } = d.chats.create({ project: 'alpha', text: 'say Hi.' });
+  await until(() => d.starts().length === 1, 'the process to start');
+  await new Promise((r) => setTimeout(r, 300));
+  const at = Date.now();
+  assert.equal((await d.chats.halt(id))?.text, 'say Hi.');
+  await d.state(id, 'stopped');
+  servers(d, { pm: 'connected' });
+  await d.say(id, 'say Hello.');
+  assert.ok(Date.now() - at < 4000, 'it did not wait for the end of the look');
+  assert.deepEqual(texts(d.chats.view(id).feed, 'text'), ['Hello.']);
 });
 
 test('another account is looked at for itself', async (t) => {

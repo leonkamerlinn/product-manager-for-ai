@@ -44,7 +44,7 @@ export interface Reply {
  * and the server refuses the send if that text changed after you saw it.
  * `flush` saves any answer, result or comment still being typed, so the preview includes it.
  */
-export function useReply(detail: TaskDetail, { testing, flush }: { testing: boolean; flush: () => Promise<void> }): Reply {
+export function useReply(detail: TaskDetail, { flush }: { flush: () => Promise<void> }): Reply {
   const { task } = detail;
   const [kind, setKind] = useState<MessageKind | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
