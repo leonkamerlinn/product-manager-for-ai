@@ -66,7 +66,7 @@ Every push to the `main` branch deploys the hosted app.
 | **Claude** | Claude Code, or Claude on claude.ai, connected over MCP | Only what the 16 MCP tools allow: read released tasks, plan, build after acceptance, report, file new drafts |
 | **The helper** | A separate model called through OpenRouter, inside the web UI | Only returns text to the browser. It explains and suggests. It cannot write anything and never talks to Claude |
 | **The app** | One Node.js server with a SQLite database | Holds all state and enforces every rule for both the browser and Claude |
-| **The runner** (optional) | A program on the owner's Mac (section 22) | Starts Claude Code for one step of one task. It reads the work queue and reports what runs. It cannot answer, accept or mark done |
+| **The runner** (optional) | A program on the owner's Mac (section 22) | Starts Claude Code for one step of one task. It reads the work queue and reports what runs. It closes tasks when the owner asks for that in a chat of the desktop app. It cannot answer or accept |
 
 The app is not a general project-management suite. There are no teams, no assignees, no due dates, no sprints and no integrations with design tools.
 

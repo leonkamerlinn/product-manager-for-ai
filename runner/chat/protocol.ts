@@ -12,7 +12,7 @@
 //   - It keeps the connections it began with. `mcp_reconnect` has it look again: a sign-in made in
 //     another terminal meanwhile, or a server added there, is found without a new process.
 import type { DriverConfig } from '../config.ts';
-import { CHAT_SERVER, chatTools } from './suggest.ts';
+import { CHAT_SERVER, chatTools } from './close.ts';
 
 export interface Image {
   media_type: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
@@ -40,6 +40,9 @@ export function chatArgs(o: {
   /** What the agent is told besides the messages. */
   told: string;
   serverUrl: string;
+  /** The runner's socket, and the chat's number: its own tool goes there. */
+  socket: string;
+  chat: number;
 }): string[] {
   const { driver } = o;
   const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--replay-user-messages'];
@@ -48,7 +51,7 @@ export function chatArgs(o: {
   if (o.effort) args.push('--effort', o.effort);
   args.push('--permission-mode', driver.permission_mode, '--permission-prompt-tool', 'stdio', '--allowedTools', `mcp__${driver.mcp_server},mcp__${CHAT_SERVER}`);
   args.push('--settings', o.settings, '--append-system-prompt', o.told);
-  const servers: Record<string, object> = { [CHAT_SERVER]: { type: 'stdio', ...chatTools() } };
+  const servers: Record<string, object> = { [CHAT_SERVER]: { type: 'stdio', ...chatTools(o.socket, o.chat) } };
   if (driver.strict_mcp) {
     args.push('--strict-mcp-config');
     servers[driver.mcp_server] = { type: 'http', url: `${o.serverUrl.replace(/\/+$/, '')}/mcp` };

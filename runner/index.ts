@@ -13,6 +13,7 @@ import { account, find, repositories } from './github.ts';
 import { startedByAgent } from './guard.ts';
 import { install, uninstall } from './launchd.ts';
 import { runnerAnswers, socketPath, startLocalApi, type LocalApi } from './local/server.ts';
+import { createDesks } from './desks.ts';
 import { createRunner } from './loop.ts';
 import { repairCopies } from './oldCopies.ts';
 import { notePlace, readPlaces } from './places.ts';
@@ -178,8 +179,9 @@ async function run(): Promise<number> {
     const client = createClient({ server: serving.server, token: tokenSource(home, serving.server) });
     // The desktop app follows both over the socket.
     let api: LocalApi | null = null;
-    const runner = createRunner({ home, config: serving, client, runnerId: runnerId(home), host: host(), version: version(), log, onServerChange: changed, onStatus: () => api?.publish({ type: 'state' }) });
-    const chats = createChats({ home, config: runner.config, limits: runner.limits, onEvent: (e) => api?.publish(e), log });
+    const desks = createDesks({ home, config: () => runner.config(), onChange: () => api?.publish({ type: 'state' }), log });
+    const runner = createRunner({ home, config: serving, client, runnerId: runnerId(home), host: host(), version: version(), log, onServerChange: changed, desks, onStatus: () => api?.publish({ type: 'state' }) });
+    const chats = createChats({ home, config: runner.config, limits: runner.limits, desks, closeTasks: client.closeTasks, socket: socketPath(home), onEvent: (e) => api?.publish(e), log });
     await chats.start().catch((e: Error) => log(`The chats could not be taken up again: ${e.message}`));
     // The tasks run without it too.
     api = await startLocalApi({ home, runner, chats, log }).catch((e: Error) => {
@@ -190,7 +192,9 @@ async function run(): Promise<number> {
       const projects = Object.keys(serving.repos);
       log(`The runner is up: ${host()} serves ${projects.length ? projects.join(', ') : 'no project yet (use "add <path>")'} at ${serving.server}.`);
     });
+    desks.start();
     const next = await Promise.race([ending.then(() => null), another]);
+    desks.stop();
     if (!next) log(`Got ${await ending}: stopping.`);
     await up.catch(() => {});
     await api?.close();

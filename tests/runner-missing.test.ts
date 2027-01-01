@@ -70,7 +70,7 @@ test('the runner notes where its projects are', async (t) => {
 
 test('a chat of such a project takes no message, and loses none', async (t) => {
   const w = await world(t);
-  const chats = createChats({ home: w.home, config: () => loadConfig(w.home), limits: { until: () => 0, note: () => {} }, onEvent: () => {}, env: { FAKE_CLAUDE: '{}' }, startMs: 200 });
+  const chats = createChats({ home: w.home, config: () => loadConfig(w.home), limits: { until: () => 0, note: () => {} }, closeTasks: async () => [], socket: '/nowhere', onEvent: () => {}, env: { FAKE_CLAUDE: '{}' }, startMs: 200 });
   t.after(() => chats.stop());
   const chat = chats.create({ project: 'alpha', text: 'say Hello.' });
   await until(() => chats.list()[0].state === 'failed', 'the stand-in, which is none for chats, to end');

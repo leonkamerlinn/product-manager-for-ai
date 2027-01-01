@@ -4,7 +4,7 @@ import { href } from '../nav.ts';
 import { suggestion } from '../builders.ts';
 import { pendingCheck } from '../checks.ts';
 import { useProjectInfo } from '../projects.ts';
-import { unseen, unsentOf } from '../unsent.ts';
+import { unseen, unsentOf } from '../../../server/domain/unsent.ts';
 import { AutoDoneInfo, CheckDoneInfo, ReplyInfo } from './Explanations.tsx';
 import type { Message, MessageKind, TaskDetail } from '../../../server/domain/types.ts';
 

@@ -1,6 +1,22 @@
 # A chat and your tasks: design
 
-Approved on 2027-01-01.
+Approved on 2027-01-01. **Changed the same day** by the owner: the agent closes and rearranges tasks itself when they ask for it in a chat, and the window says whether an account is connected. What is new stands first; the card with **Mark done** further down is gone.
+
+## Since then: it closes them itself
+
+The owner: "if I say check the plan desk tasks and close the tasks if they are finished or irrelevant, or rearrange them, then it should be able to do it."
+
+- **The rule now:** an agent in a chat closes tasks when the owner asks for it there. An agent that works on a task still cannot, nor can any other Claude session: Plan desk's `pm` server has no such tool.
+- **How:** the chat's own tool is `close_tasks` (`runner/chat/close.ts`), each task with "finished" or "not needed any more" and a reason. Its program asks the runner on its socket, the runner asks the server (`POST /runner/close-tasks`), and `closeAsked` in `server/domain/tasks.ts` decides: one that waits for the review and is finished is done, any other is closed.
+- **Left to the owner,** with the reason on the card: an agent is working on it; something the owner wrote there is not sent; their last check has no answer yet. Drafts they have not sent stay out of sight.
+- **A way back:** a card shows each task with **Undo** (the task page's "Reopen", with the owner's sign-in), and **Undo all**. The task itself keeps a note of who closed it and why. What is undone the agent hears with the next message.
+- **Only during a turn:** the runner takes the call only while that chat's agent answers a message.
+- **What this widens:** the runner's sign-in could not close tasks before. It can now, and so could a program on this Mac that uses it. Everything it closes can be reopened.
+- **Rearranging** needed no new tool: `set_priority`, `set_hold` and `tag_task` were there, and the agent is now told to use them when asked. When a closed task held up others, the tool's answer names them, as a closed task never becomes done.
+
+**Connected or not, before any message.** The first version spoke up only when something was wrong, so an account that worked looked the same as one nobody had looked at. `runner/desks.ts` asks each account's CLI for `mcp_status`, with Plan desk's server alone, no hooks and no session kept (about 2 seconds, no message, no cost): every five minutes, and every minute while it is not connected. A chat that finds it out sooner says so. It stands beside the account in the message box and at the bottom left.
+
+# The first version
 
 ## Context
 

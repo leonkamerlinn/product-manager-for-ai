@@ -1,21 +1,46 @@
-// The program behind the chat's own tool (suggest.ts). Each chat's CLI starts one and ends it. It
-// knows nothing and reaches nothing: the card is made of the call itself, from the chat's feed.
+// The program behind the chat's own tool (close.ts). Each chat's CLI starts one and ends it. It asks
+// the runner, which closes the tasks with its own sign-in and writes down in the chat what came of it.
+import { request } from 'node:http';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { CHAT_SERVER, SUGGEST_TOOL, suggestInput } from './suggest.ts';
+import type { ClosedTask } from '../../server/domain/types.ts';
+import { CHAT_SERVER, CLOSE_TOOL, closedText, closeInput } from './close.ts';
+
+const [socketPath, chat] = process.argv.slice(2);
+
+const ask = (body: string) =>
+  new Promise<{ tasks?: ClosedTask[]; message?: string }>((done, fail) => {
+    const req = request({ socketPath, method: 'POST', path: `/chats/${chat}/close-tasks`, headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } }, (res) => {
+      let said = '';
+      res.setEncoding('utf8');
+      res.on('data', (part: string) => (said += part));
+      res.on('error', fail);
+      res.on('end', () => {
+        try {
+          done(JSON.parse(said));
+        } catch {
+          fail(new Error('The runner gave no answer.'));
+        }
+      });
+    });
+    req.on('error', fail);
+    req.end(body);
+  });
 
 const server = new McpServer({ name: CHAT_SERVER, version: '1' });
 server.registerTool(
-  SUGGEST_TOOL,
+  CLOSE_TOOL,
   {
-    title: 'Suggest tasks that are done',
+    title: 'Close tasks',
     description:
-      "Shows the owner a card in this chat with Plan desk tasks that look done, each with your reason. The owner unticks what they disagree with and marks the rest done with one press. Use it when the owner asks you to close tasks or mark them done. First look at the tasks as they are now with Plan desk's own tools (peek_tasks). Name only tasks that wait for the owner's review: no other can be marked done.",
-    inputSchema: suggestInput,
-    annotations: { readOnlyHint: true },
+      "Closes Plan desk tasks, in any project. Use it only when the owner asks you in this chat to close tasks, mark them done or tidy them up, and only for tasks you have looked at as they are now (peek_tasks). One that waits for the owner's review and is finished is marked done; any other is closed with your reason. The owner sees each on a card and can undo it. A task that an agent works on, or on which the owner has something they have not sent, is not closed: the answer says so.",
+    inputSchema: closeInput,
+    annotations: { destructiveHint: false, idempotentHint: true },
   },
-  async () => ({
-    content: [{ type: 'text', text: 'The owner sees the card now. Nothing is marked done yet: that happens when they press the button, and you hear of it with their next message. Do not say that the tasks are done or closed, and do not list them again.' }],
-  }),
+  async ({ tasks }) => {
+    const { tasks: closed, message } = await ask(JSON.stringify({ tasks })).catch((e: Error) => ({ tasks: undefined, message: e.message }));
+    if (closed) return { content: [{ type: 'text', text: closedText(closed) }] };
+    return { isError: true, content: [{ type: 'text', text: `It did not work: ${message} Look with peek_tasks how the tasks are before you try again.` }] };
+  },
 );
 await server.connect(new StdioServerTransport());

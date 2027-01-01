@@ -175,6 +175,12 @@ test("claude's refused and failing tool calls are recorded, and its last call is
   const s = server.problems.summary();
   assert.equal(s.claude_last_call?.what, 'list_tasks');
   assert.equal(s.claude_last_call?.project, 'demo');
+  // A session that only connects, as the runner's look at an account does every few minutes, is no call.
+  const other = new Client({ name: 'looks', version: '1.0.0' });
+  await other.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`)));
+  await other.listTools();
+  await other.close();
+  assert.equal(server.problems.summary().claude_last_call?.what, 'list_tasks');
 
   // A tool that throws unexpectedly: same answer to Claude as before, and an error on the page.
   const db = openDb(':memory:');

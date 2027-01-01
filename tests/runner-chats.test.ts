@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import { createChats, type Chats, type ChatEvent, type Limits } from '../runner/chat/chats.ts';
 import { defaultConfig, type RepoConfig, type RunnerConfig } from '../runner/config.ts';
 import type { FeedEntry } from '../runner/feed.ts';
+import type { DeskState } from '../runner/desks.ts';
+import type { ToClose } from '../server/domain/types.ts';
 import { withRepoLock } from '../runner/lock.ts';
 import { isolateGit, makeRepoWithRemote, sh, tmp } from './support/git.ts';
 import { alive, fakeClaudeCommand, until } from './support/runner.ts';
@@ -38,10 +40,12 @@ function desk(t: TestContext, o: { repo?: Partial<RepoConfig>; fake?: object; qu
   };
   const events: ChatEvent[] = [];
   const limited = new Map<string, number>();
+  const found: [string, DeskState][] = [];
+  const toClose: ToClose[] = [];
   const limits: Limits = { until: (p) => limited.get(p) ?? 0, note: (p, until) => void limited.set(p, until) };
   const all: Chats[] = [];
   const make = () => {
-    const chats = createChats({ home, config: () => config, limits, onEvent: (e) => events.push(e), env: { FAKE_CHAT: JSON.stringify({ dir, ...o.fake }) }, quietMs: o.quietMs ?? 60_000, interruptMs: o.interruptMs ?? 5000, startMs: o.startMs ?? 10_000 });
+    const chats = createChats({ home, config: () => config, limits, desks: { told: (...said) => void found.push(said) }, closeTasks: async (tasks) => (toClose.push(...tasks), tasks.map((x) => ({ id: x.id, title: `Task ${x.id}`, project: 'alpha', why: x.why, status: 'done', refused: null, waiting: [] }))), socket: join(home, 'runner.sock'), onEvent: (e) => events.push(e), env: { FAKE_CHAT: JSON.stringify({ dir, ...o.fake }) }, quietMs: o.quietMs ?? 60_000, interruptMs: o.interruptMs ?? 5000, startMs: o.startMs ?? 10_000 });
     all.push(chats);
     return chats;
   };
@@ -64,7 +68,7 @@ function desk(t: TestContext, o: { repo?: Partial<RepoConfig>; fake?: object; qu
     const chat = chats.create({ project: 'alpha', text });
     return state(chat.id, 'idle');
   };
-  return { repo, remote, home, dir, config, events, limited, make, chats, starts, state, say, begin };
+  return { repo, remote, home, dir, config, events, limited, found, toClose, make, chats, starts, state, say, begin };
 }
 const kinds = (feed: FeedEntry[]) => feed.map((e) => e.kind);
 const texts = (feed: FeedEntry[], kind: string) => feed.filter((e) => e.kind === kind).map((e) => String(e.data.text));
@@ -607,6 +611,7 @@ test('an account that is not signed in to Plan desk: the chat says so first, and
   assert.deepEqual(notes(d, id).slice(1), ['The claude2 account is connected to Plan desk now.']);
   assert.equal(d.chats.view(id).chat.desk, 'connected');
   assert.equal(d.starts().length, 1, 'in the same process: what the agent left running there goes on');
+  assert.deepEqual(d.found, [['claude2', 'signed-out'], ['claude2', 'signed-out'], ['claude2', 'connected']], 'each look is told on, for what the app says of the account');
 });
 
 test('an account that does not know Plan desk, and a Plan desk that does not answer, have words of their own', async (t) => {
@@ -723,17 +728,25 @@ test('another account is looked at for itself', async (t) => {
   assert.match(notes(d, id)[1], / env -u CLAUDE_CONFIG_DIR .* mcp login pm$/);
 });
 
-test('tasks that look done are an entry of their own, and the agent hears what the owner marked', async (t) => {
+test('the agent closes tasks only while it is at work; the chat keeps what came of it, and the agent hears what was reopened', async (t) => {
   const d = desk(t);
-  const { id } = await d.begin('suggest 26 It is merged. | 22 Cleaned up.\nsay On the card.');
+  const { id } = d.chats.create({ project: 'alpha', text: 'hang' });
+  await until(() => d.chats.view(id).feed.some((e) => e.kind === 'you'), 'the agent to read it');
+  const asked = [{ id: 26, finished: true, why: 'It is live.' }];
+  const closed = await d.chats.closeTasks(id, asked);
+  assert.deepEqual([d.toClose, closed.map((x) => x.status)], [asked, ['done']]);
   const { feed, told } = d.chats.view(id);
-  assert.deepEqual(kinds(feed), ['you', 'suggest', 'result', 'text', 'turn']);
-  assert.deepEqual(feed[1].data.tasks, [{ id: 26, why: 'It is merged.' }, { id: 22, why: 'Cleaned up.' }]);
-  assert.match(told, /mcp__plandesk-chat__suggest_done/);
+  assert.deepEqual([feed.at(-1)!.kind, feed.at(-1)!.data], ['closed', { tasks: closed }]);
+  assert.match(told, /mcp__plandesk-chat__close_tasks/);
+  assert.match(told, /set_priority, set_hold/);
+  await d.chats.halt(id);
+  await d.state(id, 'stopped');
+  await assert.rejects(d.chats.closeTasks(id, asked), /not at work/);
+  assert.equal(d.toClose.length, 1);
 
-  d.chats.markedDone(id, [26]);
-  assert.deepEqual(d.chats.view(id).feed.at(-1)!.data, { text: 'You marked #26 done.', done: [26] });
-  assert.match(await heard(d, id), /\[From Plan desk: The owner marked task #26 done\.\]/);
-  d.chats.markedDone(id, [22, 24, 25]);
-  assert.equal(last(notes(d, id)), 'You marked #22, #24 and #25 done.');
+  d.chats.reopened(id, [26]);
+  assert.deepEqual(d.chats.view(id).feed.at(-1)!.data, { text: 'You reopened #26.', reopened: [26] });
+  assert.match(await heard(d, id), /\[From Plan desk: The owner reopened task #26: leave it open\.\]/);
+  d.chats.reopened(id, [22, 24, 25]);
+  assert.equal(last(notes(d, id)), 'You reopened #22, #24 and #25.');
 });

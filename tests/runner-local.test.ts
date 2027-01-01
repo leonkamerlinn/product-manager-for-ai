@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { createChats, type Chat, type ChatView } from '../runner/chat/chats.ts';
 import { defaultConfig, loadConfig, saveConfig } from '../runner/config.ts';
 import type { Runner } from '../runner/loop.ts';
-import { startLocalApi, type LocalApi } from '../runner/local/server.ts';
+import { socketPath, startLocalApi, type LocalApi } from '../runner/local/server.ts';
 import type { RunnerStatus } from '../runner/status.ts';
 import { startServer } from '../server/app.ts';
 import { isolateGit, makeRepoWithRemote, tmp } from './support/git.ts';
@@ -73,7 +73,7 @@ async function local(t: TestContext) {
     sync: async () => void asked.push('sync'),
   };
   let api: LocalApi | null = null;
-  const chats = createChats({ home, config: () => loadConfig(home), limits: { until: () => 0, note: () => {} }, onEvent: (e) => api?.publish(e), env: { FAKE_CHAT: JSON.stringify({ dir }) } });
+  const chats = createChats({ home, config: () => loadConfig(home), limits: { until: () => 0, note: () => {} }, closeTasks: async (tasks) => tasks.map((x) => ({ id: x.id, title: `Task ${x.id}`, project: 'alpha', why: x.why, status: x.finished ? 'done' : 'closed', refused: null, waiting: [] })), socket: socketPath(home), onEvent: (e) => api?.publish(e), env: { FAKE_CHAT: JSON.stringify({ dir }) } });
   api = await startLocalApi({ home, runner, chats });
   t.after(async () => {
     await api!.close();
@@ -172,13 +172,24 @@ test('what is wrong with a call is said, and nothing is done', async (t) => {
   assert.deepEqual((await l.get('/state')).data.chats, []);
 });
 
-test('tasks the owner marked done on a card are written down in the chat', async (t) => {
+test("the chat's own tool closes tasks through the socket, and what the owner reopens is written down", async (t) => {
   const l = await local(t);
-  const { id } = (await l.post('/chats', { project: 'alpha', text: 'suggest 26 Merged.' })).data as Chat;
+  const { id } = (await l.post('/chats', { project: 'alpha', text: 'close 26 done It is live. | 14 drop Nobody needs it.\nsay Closed.' })).data as Chat;
   await l.idle(id);
-  assert.equal((await l.post(`/chats/${id}/done`, { tasks: [26] })).status, 200);
-  assert.equal(((await l.get(`/chats/${id}`)).data as ChatView).feed.at(-1)!.data.text, 'You marked #26 done.');
-  for (const bad of [{}, { tasks: [] }, { tasks: [0] }, { tasks: ['26'] }]) assert.equal((await l.post(`/chats/${id}/done`, bad)).status, 400, JSON.stringify(bad));
+  const { feed } = (await l.get(`/chats/${id}`)).data as ChatView;
+  assert.deepEqual(feed.map((e) => e.kind), ['you', 'tool', 'closed', 'result', 'text', 'turn']);
+  assert.deepEqual(feed[2].data.tasks, [
+    { id: 26, title: 'Task 26', project: 'alpha', why: 'It is live.', status: 'done', refused: null, waiting: [] },
+    { id: 14, title: 'Task 14', project: 'alpha', why: 'Nobody needs it.', status: 'closed', refused: null, waiting: [] },
+  ]);
+  assert.match(String(feed[3].data.text), /^#26 is marked done\.\n#14 is closed\./);
+
+  const late = await l.post(`/chats/${id}/close-tasks`, { tasks: [{ id: 26, finished: true, why: 'x' }] });
+  assert.deepEqual([late.status, late.data.message], [409, 'The agent of this chat is not at work.']);
+  assert.equal((await l.post(`/chats/${id}/reopened`, { tasks: [26] })).status, 200);
+  assert.equal(((await l.get(`/chats/${id}`)).data as ChatView).feed.at(-1)!.data.text, 'You reopened #26.');
+  for (const bad of [{}, { tasks: [] }, { tasks: [0] }, { tasks: ['26'] }]) assert.equal((await l.post(`/chats/${id}/reopened`, bad)).status, 400, JSON.stringify(bad));
+  assert.equal((await l.post(`/chats/${id}/close-tasks`, { tasks: [{ id: 26 }] })).status, 400);
 });
 
 test('pictures go in with a message and come out as they were', async (t) => {

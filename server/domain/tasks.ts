@@ -32,6 +32,7 @@ import type {
   Builds,
   CheckAnswer,
   ClaudeView,
+  ClosedTask,
   Comment,
   Delivery,
   EffortLevel,
@@ -69,11 +70,14 @@ import type {
   TestResult,
   TestStep,
   TestStepInput,
+  ToClose,
 } from './types.ts';
+import { unsentOf } from './unsent.ts';
 import {
   AGENT_MODELS,
   AGENT_PROFILES,
   BUILDERS,
+  CLOSE_MAX,
   CHECK_KINDS,
   DELIVERIES,
   EFFORT_LEVELS,
@@ -1738,6 +1742,64 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     return getTask(taskId);
   }
 
+  /** What keeps an agent from closing the task, though the user asked it to: on its page they would be asked first, or refused. */
+  function leftToUser(task: Task, finished: boolean): string | null {
+    const { id, status } = task;
+    if (status === 'done' || status === 'closed') return `It is ${status} already.`;
+    if (one("SELECT 1 AS x FROM task_runtime WHERE task_id = ? AND state = 'running'", id)) return 'An agent is working on it. Stop it first.';
+    const unsent = unsentOf({
+      task,
+      tests: stepsOf(id),
+      comments: all<Comment>('SELECT * FROM comments WHERE task_id = ?', id),
+      reply_images: all<ReplyImage>('SELECT * FROM reply_images WHERE task_id = ?', id),
+    });
+    if (unsent) return `${unsent.words}.`;
+    return finished && status === 'needs_review' && pendingCheck(id) ? "Claude hasn't answered your last check yet." : null;
+  }
+
+  /**
+   * The user asked an agent in a chat to close tasks. One that waits for their review and is finished
+   * is done; any other is closed. Each can be reopened. What is left to the user holds up no other.
+   */
+  function closeAsked(raw: unknown): ClosedTask[] {
+    const refuse = (message: string) => {
+      throw new DomainError('invalid_input', message);
+    };
+    if (!Array.isArray(raw) || !raw.length || raw.length > CLOSE_MAX) return refuse(`Name 1 to ${CLOSE_MAX} tasks.`);
+    const asked = new Map<number, ToClose>();
+    for (const t of raw as Partial<ToClose>[]) {
+      if (typeof t?.id !== 'number' || !Number.isInteger(t.id) || t.id < 1) return refuse('Each task needs its number.');
+      if (typeof t.finished !== 'boolean') return refuse(`Task ${t.id}: say whether it is finished.`);
+      const why = typeof t.why === 'string' ? t.why.trim() : '';
+      if (!why || why.length > 2000) return refuse(`Task ${t.id}: say why, in at most 2000 characters.`);
+      if (!asked.has(t.id)) asked.set(t.id, { id: t.id, finished: t.finished, why });
+    }
+    return [...asked.values()].map(({ id, finished, why }): ClosedTask => {
+      const out: ClosedTask = { id, title: '', project: '', why, status: null, refused: null, waiting: [] };
+      try {
+        const task = getTask(id);
+        visibleToClaude(task);
+        out.title = task.title;
+        out.project = one<Project>('SELECT * FROM projects WHERE id = ?', task.project_id)!.name;
+        out.refused = leftToUser(task, finished);
+        if (out.refused) return out;
+        const done = finished && task.status === 'needs_review';
+        // They asked for it, and the chat shows it: this is no news. A note before it may be.
+        const last = one<{ id: number | null }>("SELECT MAX(id) AS id FROM progress WHERE task_id = ? AND kind = 'task_note'", id)!.id ?? 0;
+        const note = insert("INSERT INTO progress (task_id, kind, text, created_at) VALUES (?, 'task_note', ?, ?)", id, `Claude ${done ? 'marked this done' : 'closed this'} in a chat, because you asked it to: ${why}`, now());
+        if (last <= notesSeen(id)) seeNotes(id, note);
+        if (done) markDone(id);
+        else closeTask(id, why);
+        out.status = done ? 'done' : 'closed';
+        if (!done) out.waiting = all<{ id: number }>(`SELECT t.id FROM task_waits_for w JOIN tasks t ON t.id = w.task_id WHERE w.other_id = ? AND t.status IN (${HOLDABLE.map((s) => `'${s}'`).join(', ')}) ORDER BY t.id`, id).map((t) => t.id);
+      } catch (e) {
+        if (!(e instanceof DomainError)) throw e;
+        out.refused = e.message;
+      }
+      return out;
+    });
+  }
+
   // ---------- views ----------
   /** The rows of the user's lists: each task with its project's name and what the lists show about it. */
   function summaries(where: string, ...params: SQLInputValue[]): TaskSummary[] {
@@ -2837,6 +2899,7 @@ export function createDomain(db: DatabaseSync, opts: { uploadsDir: string; today
     picturesOf,
     handInResult,
     runnerPrompt,
+    closeAsked,
     setHold,
     seeNotes,
     relatedTasks,

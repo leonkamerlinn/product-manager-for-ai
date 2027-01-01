@@ -7,7 +7,7 @@ import { answerLine, cancelLine, chatArgs, initializeLine, interruptLine, readLi
 const driver = { command: 'claude', permission_mode: 'auto', mcp_server: 'pm', strict_mcp: false } as const;
 
 test('the arguments: two-way, questions to the runner, its own settings and what the agent is told', () => {
-  const args = chatArgs({ driver, session: 'abc', resume: false, model: 'opus', effort: 'high', settings: '/s.json', told: 'You are in a chat.', serverUrl: 'https://desk.example/' });
+  const args = chatArgs({ driver, session: 'abc', resume: false, model: 'opus', effort: 'high', settings: '/s.json', told: 'You are in a chat.', serverUrl: 'https://desk.example/', socket: '/home/runner.sock', chat: 7 });
   const of = (f: string) => args[args.indexOf(f) + 1];
   assert.equal(args[0], '-p');
   assert.equal(of('--input-format'), 'stream-json');
@@ -26,9 +26,10 @@ test('the arguments: two-way, questions to the runner, its own settings and what
   const own = JSON.parse(of('--mcp-config')).mcpServers;
   assert.deepEqual(Object.keys(own), ['plandesk-chat'], "the account's own servers stay as they are");
   assert.equal(own['plandesk-chat'].command, process.execPath);
-  assert.match(own['plandesk-chat'].args.at(-1), /runner\/chat\/tools\.ts$/);
+  assert.match(own['plandesk-chat'].args.at(-3), /runner\/chat\/tools\.ts$/);
+  assert.deepEqual(own['plandesk-chat'].args.slice(-2), ['/home/runner.sock', '7']);
 
-  const again = chatArgs({ driver: { ...driver, strict_mcp: true }, session: 'abc', resume: true, model: null, effort: null, settings: '/s.json', told: 'x', serverUrl: 'https://desk.example/' });
+  const again = chatArgs({ driver: { ...driver, strict_mcp: true }, session: 'abc', resume: true, model: null, effort: null, settings: '/s.json', told: 'x', serverUrl: 'https://desk.example/', socket: '/home/runner.sock', chat: 7 });
   assert.equal(again[again.indexOf('--resume') + 1], 'abc');
   assert.equal(again.includes('--session-id') || again.includes('--model') || again.includes('--effort'), false);
   assert.ok(again.includes('--strict-mcp-config'));

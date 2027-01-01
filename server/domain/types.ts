@@ -48,6 +48,28 @@ export type Delivery = (typeof DELIVERIES)[number];
 /** What a handed-in build waits for: see hand_ins in db.ts. */
 export const NEXT_STEPS = ['verify', 'review', 'fix', 'finish', 'deliver', 'over'] as const;
 export type NextStep = (typeof NEXT_STEPS)[number];
+/** A task that an agent in a chat closes because the owner asked it to. */
+export interface ToClose {
+  id: number;
+  /** false: it is not needed any more. */
+  finished: boolean;
+  why: string;
+}
+/** What came of that. */
+export interface ClosedTask {
+  id: number;
+  /** '' when the agent may not see it, or there is none. */
+  title: string;
+  project: string;
+  why: string;
+  /** null: it was not closed; `refused` says why, to the owner. */
+  status: 'done' | 'closed' | null;
+  refused: string | null;
+  /** Tasks on hold until this one is done, which it will not be: it is closed. */
+  waiting: number[];
+}
+export const CLOSE_MAX = 50;
+
 /** Something the reviewer sent a build back for. */
 export interface ReviewProblem {
   file: string;

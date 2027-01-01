@@ -168,7 +168,7 @@ export function makeCalls(o: {
     },
     keepChanges: (n, paths) => link.call('POST', `/chats/${id(n)}/keep`, { paths }),
     discardChanges: (n, paths) => link.call('POST', `/chats/${id(n)}/discard`, { paths }),
-    tasksMarkedDone: (n, tasks) => link.call('POST', `/chats/${id(n)}/done`, { tasks }),
+    tasksReopened: (n, tasks) => link.call('POST', `/chats/${id(n)}/reopened`, { tasks }),
     async closeChat(n) {
       const chat = (await link.call<ChatView>('GET', `/chats/${id(n)}`)).chat;
       // The runner refuses this too, but by then the owner's terminals would be closed.

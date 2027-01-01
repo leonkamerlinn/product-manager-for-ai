@@ -350,7 +350,7 @@ export function createAuth({ db, publicUrl, ownerPassword, problems }: AuthOptio
   /** What the owner allows depends on what was asked for: a runner's token, or a Claude session's. */
   function consentPage(id: string, clientName: string, params: AuthorizationParams, error?: string): string {
     const wants = params.scopes?.includes(RUNNER_SCOPE)
-      ? 'wants to run agents for your tasks. It can read the work queue and report run status. It cannot answer questions, accept plans or mark tasks done.'
+      ? 'wants to run agents for your tasks. It can read the work queue, report run status, and close tasks when you ask for that in a chat. It cannot answer questions or accept plans.'
       : 'wants to read and plan your tasks.';
     return page(
       'Connect',

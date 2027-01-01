@@ -8,6 +8,7 @@ import type { Limits } from './chat/chats.ts';
 import { notTaken, ServerError, type Delivery, type HelloBody, type Queue, type RunnerClient, type RunnerItem, type Runtime, type RuntimeBody } from './client.ts';
 import { startOf, stopLeftovers, writeChildren, type Child } from './children.ts';
 import { expandHome, inTerminal, watchConfig, type RunnerConfig } from './config.ts';
+import type { Desks, DeskState } from './desks.ts';
 import { ClaudeDriver, sessionGone, type AgentDriver, type RunningAgent, type StreamFacts } from './drivers.ts';
 import { followEvents, type Down } from './events.ts';
 import { hasWork, noRun, runStep, type RunDeps, type RunOutcome } from './run.ts';
@@ -88,6 +89,8 @@ export interface RunnerDeps {
   choreRetryMs?: number[];
   /** How long a run may take. Default: the config's `run_timeout_minutes`. */
   runTimeoutMs?: number;
+  /** Which accounts reach Plan desk, for `status`. */
+  desks?: Pick<Desks, 'of'>;
   /** What `status` says may have changed (the desktop app's window follows it). */
   onStatus?: () => void;
   log?: (line: string) => void;
@@ -294,6 +297,11 @@ export function createRunner(deps: RunnerDeps): Runner {
     connectionDetail = message;
   }
 
+  const deskOf = (name: string): { desk?: DeskState } => {
+    const desk = deps.desks?.of(name);
+    return desk ? { desk } : {};
+  };
+
   function status(): RunnerStatus {
     const t = now();
     return {
@@ -327,6 +335,7 @@ export function createRunner(deps: RunnerDeps): Runner {
         ...stateOf(name),
         limited_until: (limited[name] ?? 0) > t ? iso(limited[name]) : null,
         ...(name === ANTIGRAVITY && { models }),
+        ...deskOf(name),
       })),
       config_error: configError,
       last_problem: lastProblem,

@@ -90,15 +90,16 @@ test('an input of one text is that text, not the braces around it', () => {
   assert.deepEqual(steps.kind === 'steps' && steps.steps.map((s) => [s.words, s.subject]), [['Reading the skill', 'tdd'], ['Using pm x', '{"a":"b","c":1}']]);
 });
 
-test('tasks that look done are a card; what the owner marked stays on it, and only the newest can be pressed', () => {
-  const card = (id: string, ...tasks: number[]) => e('suggest', { id, tasks: tasks.map((n) => ({ id: n, why: `Why ${n}` })) });
-  const blocks = blocksOf([card('a', 26, 22), e('result', { id: 'a', ok: true, text: 'The owner sees it.' }), e('note', { text: 'You marked #26 done.', done: [26] }), e('text', { text: 'One more.' }), card('b', 22)], null);
-  assert.deepEqual(blocks.map((b) => b.kind), ['suggest', 'note', 'text', 'suggest'], 'the answer to the tool says nothing to the owner');
+test('what the agent closed is a card; what the owner reopened since stays on it', () => {
+  const card = (...ids: number[]) => e('closed', { tasks: ids.map((id) => ({ id, title: `Task ${id}`, project: 'shop', why: `Why ${id}`, status: 'done', refused: null, waiting: [] })) });
+  const blocks = blocksOf([e('tool', { id: 'a', name: 'mcp__plandesk-chat__close_tasks', summary: '{"tasks":[]}' }), card(26, 22), e('result', { id: 'a', ok: true, text: '#26 is marked done.' }), e('note', { text: 'You reopened #26.', reopened: [26] }), e('text', { text: 'Again.' }), card(26)], null);
+  assert.deepEqual(blocks.map((b) => b.kind), ['steps', 'closed', 'note', 'text', 'closed']);
+  assert.deepEqual(blocks[0].kind === 'steps' && blocks[0].steps.map((s) => [s.words, s.subject, s.out]), [['Closed tasks', '', '#26 is marked done.']]);
   assert.deepEqual(
-    blocks.flatMap((b) => (b.kind === 'suggest' ? [[b.tasks.map((x) => x.id), b.marked, b.newest]] : [])),
-    [[[26, 22], [26], false], [[22], [], true]],
+    blocks.flatMap((b) => (b.kind === 'closed' ? [[b.tasks.map((x) => x.id), b.reopened]] : [])),
+    [[[26, 22], [26]], [[26], []]],
   );
-  assert.deepEqual(blocksOf([e('suggest', { id: 'a', tasks: 'all' })], null), [], 'nothing to show');
+  assert.deepEqual(blocksOf([e('closed', { tasks: 'all' })], null), [], 'nothing to show');
 });
 
 test('a note with a command says which part of it that is', () => {

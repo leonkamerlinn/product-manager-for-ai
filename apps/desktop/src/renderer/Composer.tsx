@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { AGENT_MODELS, EFFORT_LEVELS } from '../../../../server/domain/types.ts';
 import type { Image, Setup } from '../shared/bridge.ts';
 import { remember, remembered, runner, store, tell } from './desk.ts';
-import { clock, Icon } from './parts.tsx';
+import { clock, Icon, Reach } from './parts.tsx';
 import { elsewhere } from './view.ts';
 
 const TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
@@ -28,10 +28,11 @@ async function read(file: File): Promise<Image | null> {
   return { media_type: file.type, data: btoa(binary) };
 }
 
-/** Which account, model and effort. */
+/** Which account, model and effort, and whether that account's agents reach the owner's tasks. */
 export function AgentPicker({ value, onChange, disabled }: { value: Required<Setup>; onChange: (v: Required<Setup>) => void; disabled?: boolean }) {
   const view = runner.use();
   const now = Date.now();
+  const desk = view?.status?.profiles.find((p) => p.name === value.account)?.desk;
   const account = (name: string) => {
     const p = view?.status?.profiles.find((x) => x.name === name);
     if (p?.limited_until && Date.parse(p.limited_until) > now) return `${name}, limit until ${clock(p.limited_until)}`;
@@ -62,6 +63,7 @@ export function AgentPicker({ value, onChange, disabled }: { value: Required<Set
           </option>
         ))}
       </select>
+      {desk && <Reach state={desk} />}
     </>
   );
 }
@@ -206,15 +208,16 @@ export function Composer(p: {
             }}
           />
           <AgentPicker value={p.setup} onChange={p.onSetup} disabled={p.busy} />
-          <span className="grow" />
-          {p.onStop && (
-            <button type="button" className="btn" onClick={p.onStop}>
-              Stop
+          <span className="row send">
+            {p.onStop && (
+              <button type="button" className="btn" onClick={p.onStop}>
+                Stop
+              </button>
+            )}
+            <button type="button" className="btn ink" disabled={empty || sending || !!p.off} title={p.busy ? 'The agent reads it at its next step. ⌘⏎ stops it and sends at once.' : undefined} onClick={() => void send(false)}>
+              Send
             </button>
-          )}
-          <button type="button" className="btn ink" disabled={empty || sending || !!p.off} title={p.busy ? 'The agent reads it at its next step. ⌘⏎ stops it and sends at once.' : undefined} onClick={() => void send(false)}>
-            Send
-          </button>
+          </span>
         </div>
       </div>
     </div>
